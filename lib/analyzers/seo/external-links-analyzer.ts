@@ -491,14 +491,6 @@ class ExternalLinksAnalyzer {
     delete (stats as Partial<typeof stats>).uniqueDomains;
 
     // Site-wide issues
-    if (stats.suspiciousLinksTotal > 0) {
-      issues.push({
-        message: 'Suspicious external links detected',
-        detail: `${stats.suspiciousLinksTotal} potentially suspicious external links found across the site. Review and add nofollow where appropriate.`,
-        severity: SEVERITY.HIGH,
-      });
-    }
-
     if (stats.brokenLinksTotal > 0) {
       issues.push({
         message: 'Broken external links across site',

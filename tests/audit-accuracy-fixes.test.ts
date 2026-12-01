@@ -9,7 +9,7 @@ void describe('audit accuracy fixes', () => {
   void it('keeps a millisecond threshold whole in finding params', () => {
     const d = deriveCode('Some pages have FCP more than 1800ms');
     assert.deepStrictEqual(d.params.numbers, [1800]);
-    assert.strictEqual(deriveCode('Some pages have TTFB more than 800ms').params.numbers?.[0], 800);
+    assert.deepStrictEqual(deriveCode('Some pages have TTFB more than 800ms').params.numbers, [800]);
     assert.deepStrictEqual(deriveCode('Some pages have CLS more than 0.1').params.numbers, [0.1]);
     assert.strictEqual(deriveCode('Some pages have more than 10 H2 tags').code, 'some-pages-have-more-than-h2-tags');
   });

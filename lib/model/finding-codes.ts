@@ -121,6 +121,11 @@ export function deriveCode(title: string): DerivedCode {
   return { code, params, explicit };
 }
 
+/** Derived check types whose title today gives `untyped`; a code that only re-derives differently is kept. */
+export function staleDerivedCheckTypes<T extends { title: string }>(rows: readonly T[]): T[] {
+  return rows.filter((r) => deriveCode(r.title).code === UNTYPED);
+}
+
 /** A finding's id: UUID-shaped, derived from audit, code and params, so it survives reloads. */
 export function findingId(auditId: string, code: string, params: unknown): string {
   const h = createHash('sha256')

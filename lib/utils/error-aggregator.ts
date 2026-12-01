@@ -283,9 +283,9 @@ class ErrorAggregator {
     for (const [key, detail] of Object.entries(this.#analysis.details)) {
       if (!isSiteLevelFinding(key)) continue;
       // a site-wide validator can report the same title as the per-page analyzer (one more row than pages)
+      if (detail.count > totalPages) detail.count = totalPages;
       const pages = Math.min(detail.count || detail.examples?.length || 0, totalPages);
       if (pages < Math.max(5, totalPages / 2)) continue;
-      if (detail.count > pages) detail.count = pages;
       const sample = [...(detail.examples ?? [])].sort(compareExamplesWorstFirst)[0];
       detail.examples = [
         `Site-wide: ${pages} of ${totalPages} crawled pages — one shared template, header or setting, so one fix covers every page.`,

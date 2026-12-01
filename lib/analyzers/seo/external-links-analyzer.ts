@@ -11,11 +11,11 @@ import type { Issue, PageInfo } from '../../types';
 // Known spam/low-quality domains (simplified list)
 const SUSPICIOUS_PATTERNS = [
   /^(?:www\.)?(?:bit\.ly|tinyurl|goo\.gl|t\.co)/i, // URL shorteners
-  // whole host labels only: "loan" inside "homeloans-co" or "credit" inside "creditunion" is a lender, not spam
-  /(?:^|[.-])(?:casino|gambling|poker|slots|betting)(?:[.-]|$)/i,
-  /(?:^|[.-])(?:payday|forex|bitcoin|crypto)(?:[.-]|$)/i,
-  /(?:^|[.-])(?:pharma|viagra|cialis|pills)(?:[.-]|$)/i,
-  /(?:^|[.-])(?:xxx|porn)(?:[.-]|$)/i,
+  // no "loan", "credit" or "adult": lenders, credit unions and adult-education sites are not spam
+  /casino|gambling|poker|slots|betting/i,
+  /payday|forex|bitcoin|crypto/i,
+  /pharma|viagra|cialis|pills/i,
+  /xxx|porn/i,
 ];
 
 // Domains that should typically have nofollow

@@ -4,6 +4,10 @@ import { deriveCode } from '../lib/model/finding-codes';
 import { categorize } from '../lib/phase2/categorize';
 import { ErrorAggregator } from '../lib/utils/error-aggregator';
 import { SEVERITY } from '../lib/constants';
+import { IndexabilityValidator } from '../lib/analyzers/site-wide/indexability-validator';
+import type { PageInfo } from '../lib/types';
+
+const NOINDEX_IN_SITEMAP = 'Pages in sitemap are marked noindex';
 
 void describe('audit accuracy fixes', () => {
   void it('keeps a millisecond threshold whole in finding params', () => {
@@ -28,5 +32,40 @@ void describe('audit accuracy fixes', () => {
     const d = agg.getRawData().details['Tracking cookies without consent banner'];
     assert.ok(d.count <= 6, `count ${d.count}`);
     assert.strictEqual(d.siteWide?.pages, 6);
+  });
+
+  void it('reports a noindex sitemap page reached through a redirect', () => {
+    const out = IndexabilityValidator.validateIndexabilityCrawlability(
+      {
+        'https://s.test/a': {
+          status: 200,
+          hasRedirects: true,
+          indexability: { isIndexable: false, hasNoindexTag: true, statusCode: 200 },
+        },
+      } as unknown as Record<string, PageInfo>,
+      { 'https://s.test/a': {} },
+    );
+    const issue = out.issues.find((i) => i.message === NOINDEX_IN_SITEMAP);
+    assert.ok(issue, 'a 200 page behind a same-resource redirect must be reported');
+    assert.ok(issue.detail?.includes('https://s.test/a'));
+  });
+
+  void it('skips redirect stubs and error pages in noindex-in-sitemap', () => {
+    const out = IndexabilityValidator.validateIndexabilityCrawlability(
+      {
+        'https://s.test/stub': {
+          status: 301,
+          redirectOnly: true,
+          hasRedirects: true,
+          indexability: { isIndexable: false, hasNoindexTag: true, statusCode: 301 },
+        },
+        'https://s.test/gone': {
+          status: 404,
+          indexability: { isIndexable: false, hasNoindexTag: true, statusCode: 404 },
+        },
+      } as unknown as Record<string, PageInfo>,
+      { 'https://s.test/stub': {}, 'https://s.test/gone': {} },
+    );
+    assert.ok(!out.issues.some((i) => i.message === NOINDEX_IN_SITEMAP));
   });
 });

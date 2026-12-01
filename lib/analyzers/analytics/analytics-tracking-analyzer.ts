@@ -38,7 +38,7 @@ class AnalyticsTrackingAnalyzer {
     const htmlContent = parsedPage.toString();
 
     // 1. Check for Google Analytics 4 (GA4)
-    const ga4Matches = htmlContent.match(/G-[A-Z0-9]{10,}/g);
+    const ga4Matches = htmlContent.match(/\bG-[A-Z0-9]{10,12}\b/g);
     if (ga4Matches) {
       analyticsData.hasGA4 = true;
       analyticsData.trackingIds.ga4 = [...new Set(ga4Matches)];

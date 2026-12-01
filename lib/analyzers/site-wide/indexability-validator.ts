@@ -130,7 +130,14 @@ class IndexabilityValidator {
     console.log(`Non-indexable: ${stats.nonIndexable} pages`);
 
     // Report 1: Pages with noindex in sitemap (critical issue)
-    const noindexInSitemap = stats.noindexPages.filter((p) => inSitemap(p.url));
+    // An error page or a redirect source that carries noindex is a broken or moved URL, reported by
+    // the sitemap 4xx / 3xx findings; it is not a live page the site wants kept out of the index.
+    const noindexInSitemap = stats.noindexPages.filter((p) => {
+      if (!inSitemap(p.url)) return false;
+      const page = allPages[p.url];
+      const status = page?.indexability?.statusCode ?? page?.status ?? 200;
+      return status < 300 && !page?.hasRedirects && !page?.redirectOnly;
+    });
 
     if (noindexInSitemap.length > 0) {
       const urlList = noindexInSitemap

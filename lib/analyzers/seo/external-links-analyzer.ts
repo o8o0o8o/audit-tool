@@ -11,10 +11,11 @@ import type { Issue, PageInfo } from '../../types';
 // Known spam/low-quality domains (simplified list)
 const SUSPICIOUS_PATTERNS = [
   /^(?:www\.)?(?:bit\.ly|tinyurl|goo\.gl|t\.co)/i, // URL shorteners
-  /casino|gambling|poker|slots|betting/i,
-  /payday|loan|credit|forex|bitcoin|crypto/i,
-  /pharma|viagra|cialis|pills/i,
-  /adult|xxx|porn/i,
+  // whole host labels only: "loan" inside "homeloans-co" or "credit" inside "creditunion" is a lender, not spam
+  /(?:^|[.-])(?:casino|gambling|poker|slots|betting)(?:[.-]|$)/i,
+  /(?:^|[.-])(?:payday|forex|bitcoin|crypto)(?:[.-]|$)/i,
+  /(?:^|[.-])(?:pharma|viagra|cialis|pills)(?:[.-]|$)/i,
+  /(?:^|[.-])(?:xxx|porn)(?:[.-]|$)/i,
 ];
 
 // Domains that should typically have nofollow
@@ -129,7 +130,7 @@ class ExternalLinksAnalyzer {
           issues.push({
             message: 'Suspicious external link without nofollow',
             detail: `Link to "${domain}" appears suspicious and lacks nofollow. Add rel="nofollow" to avoid passing link equity.`,
-            severity: SEVERITY.HIGH,
+            severity: SEVERITY.LOW,
           });
         }
       }

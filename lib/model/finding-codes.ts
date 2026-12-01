@@ -23,13 +23,20 @@ export const CHECK_TYPES: readonly CheckTypeSeed[] = checkTypesSeed as CheckType
 const EXPLICIT = new Set(CHECK_TYPES.map((c) => c.code));
 
 /** Old code → current code, for renamed or re-derived findings. */
-export const CHECK_TYPE_ALIASES: Readonly<Record<string, string>> = {};
+export const CHECK_TYPE_ALIASES: Readonly<Record<string, string>> = {
+  // number parsing used to cut "1800ms" into "180" + "0ms"
+  ...Object.fromEntries(
+    ['ttfb', 'fcp', 'lcp', 'tbt', 'inp', 'tti'].map((m) => [`some-pages-have-${m}-more-than-0ms`, `some-pages-have-${m}-more-than-ms`]),
+  ),
+};
 
 export const UNTYPED = 'untyped';
 
 const URL_RE = /\bhttps?:\/\/[^\s"'<>)]+/gi;
 const QUOTED_RE = /"([^"]*)"/g;
-const NUMBER_RE = /(?<![A-Za-z])\d+(?:[.,]\d+)?%?(?![A-Za-z])/g;
+// A number is one whole token: no digit or letter directly before it, and none after it, except a
+// unit (ms, s, px, kb, mb), so "1800ms" gives 1800 — a bare backtrack used to give "180" + "0ms".
+const NUMBER_RE = /(?<![A-Za-z\d])\d+(?:[.,]\d+)?%?(?:(?=(?:ms|px|kb|mb|s)(?![A-Za-z]))|(?![A-Za-z\d]))/g;
 
 function stripHtml(s: string): string {
   return s

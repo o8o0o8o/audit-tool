@@ -116,11 +116,12 @@ class ConnectionTimingAnalyzer {
     }
 
     // Slow document TTFB
-    if (navTiming && navTiming.ttfb > 600) {
+    // above THRESHOLDS.TTFB the vitals check already reports this page ("Some pages have TTFB more than …")
+    if (navTiming && navTiming.ttfb > 600 && navTiming.ttfb <= THRESHOLDS.TTFB) {
       issues.push({
         message: 'Slow server response time (TTFB)',
         detail: `<a href="${url}">${url}</a> server response took ${navTiming.ttfb}ms. Optimize server-side processing, use caching, or consider a CDN.`,
-        severity: navTiming.ttfb > 1000 ? SEVERITY.HIGH : SEVERITY.MEDIUM,
+        severity: SEVERITY.MEDIUM,
       });
     }
 

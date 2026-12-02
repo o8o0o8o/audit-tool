@@ -732,18 +732,12 @@ class CrawlerEngine {
     const browserIssues = issueTracker.results();
     await issueTracker.cleanup();
 
-    // Capture response headers for freshness analysis
+    // Capture every response header (Playwright gives lowercase names). The security, CSP,
+    // Permissions-Policy, cross-origin, X-Robots-Tag, Content-Language and technology checks all
+    // read them; keeping only the freshness headers made each of those see "missing" on every
+    // site. They live in memory only: stripMetaAndResponse() drops them before a page is saved.
     const responseHeaders: Record<string, string | undefined> = {};
-    if (response) {
-      const headers = response.headers();
-      responseHeaders['last-modified'] = headers['last-modified'];
-      responseHeaders['cache-control'] = headers['cache-control'];
-      responseHeaders['etag'] = headers['etag'];
-      responseHeaders['age'] = headers['age'];
-      responseHeaders['date'] = headers['date'];
-      responseHeaders['expires'] = headers['expires'];
-      responseHeaders['content-type'] = headers['content-type'];
-    }
+    if (response) Object.assign(responseHeaders, response.headers());
 
     // Capture the served HTML (pre-JS response body) — the floor of what every
     // crawler sees. Used by the pagination analyzer to tell server-rendered list

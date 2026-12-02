@@ -24,6 +24,14 @@ const SENSITIVE_FEATURES = [
   'accelerometer',
 ];
 
+/** Misspellings of Permissions-Policy seen on live sites (all ignored by browsers). */
+const MISSPELLED_PERMISSIONS_POLICY = [
+  'permission-policy',
+  'permissions-policies',
+  'permission-policies',
+  'permissions_policy',
+];
+
 class PermissionsPolicyAnalyzer {
   static analyze(pageData: PageInfo, _url: string) {
     const issues: Issue[] = [];
@@ -52,10 +60,13 @@ class PermissionsPolicyAnalyzer {
     info.hasFeaturePolicy = fpHeader.length > 0;
 
     if (!info.hasPermissionsPolicy && !info.hasFeaturePolicy) {
+      // A misspelled name ("Permission-Policy") is sent by real sites; browsers ignore it.
+      const misspelled = MISSPELLED_PERMISSIONS_POLICY.find((name) => (getHeader(headers, name) ?? '').length > 0);
       issues.push({
         message: 'Missing Permissions-Policy header',
-        detail:
-          'No Permissions-Policy header found. This header controls which browser features (camera, microphone, geolocation, payment) the page can use. Add it to restrict unnecessary API access.',
+        detail: misspelled
+          ? `The page sends a "${misspelled}" header, which is not a real header name: browsers ignore it, so no Permissions-Policy is in force. Rename it to "Permissions-Policy" (plural) and keep its value.`
+          : 'No Permissions-Policy header found. This header controls which browser features (camera, microphone, geolocation, payment) the page can use. Add it to restrict unnecessary API access.',
         severity: SEVERITY.MEDIUM,
       });
       return { issues, warnings, info };

@@ -13,9 +13,17 @@ class LinkDepthAnalyzer {
    * @param {Object} pages - All pages data
    * @param {Object} incomingLinks - Map of incoming links { targetUrl: [sourceUrls] }
    * @param {string} origin - Site origin URL
+   * @param options.sampledCrawl - only part of the site was crawled (a quick scan, or a page cap /
+   *   `--limit` that left sitemap URLs out). A page's linkers may simply not have been crawled, so
+   *   "no internal links point here" / "unreachable from the homepage" cannot be claimed.
    * @returns {Object} Analysis results with issues and metrics
    */
-  static analyze(pages: Record<string, PageInfo>, incomingLinks: Record<string, string[] | unknown>, origin: string) {
+  static analyze(
+    pages: Record<string, PageInfo>,
+    incomingLinks: Record<string, string[] | unknown>,
+    origin: string,
+    options: { sampledCrawl?: boolean } = {},
+  ) {
     const issues: Issue[] = [];
     const warnings: Issue[] = [];
 
@@ -83,7 +91,7 @@ class LinkDepthAnalyzer {
     // When many pages are orphaned it is one listing/navigation pattern, not
     // per-page neglect, so it is reported at MEDIUM.
     const orphanSeverity = orphanPages.length > Math.max(10, totalPages * 0.25) ? SEVERITY.MEDIUM : SEVERITY.HIGH;
-    for (const url of orphanPages) {
+    for (const url of options.sampledCrawl ? [] : orphanPages) {
       const parent = LinkDepthAnalyzer.crawledParent(url, pages);
       const parentNote = parent
         ? ` Its parent listing <a href="${parent}">${shortenUrl(parent)}</a> does not link to it in the HTML (check for a JS-only "Load more" or filter).`
@@ -131,7 +139,7 @@ class LinkDepthAnalyzer {
     // and folding it into the orphan count claimed it had no links at all.
     const orphanSet = new Set(orphanPages.map(normalizeUrlForComparison));
     const unreachablePages = allUnreachable.filter((url) => !orphanSet.has(normalizeUrlForComparison(url)));
-    if (allUnreachable.length > 0) {
+    if (!options.sampledCrawl && allUnreachable.length > 0) {
       // Guard against a degraded link graph: if the homepage's outgoing links
       // weren't captured (SPA / client-rendered nav), BFS reaches almost
       // nothing and the whole site looks orphaned. When the unreachable share

@@ -35,6 +35,14 @@ const SENSITIVE_COMMENT_PATTERNS = [
   /\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b/, // IP addresses
 ];
 
+/** `server` values that only name the CDN or hosting edge in front of the site, with no version. */
+const CDN_SERVER_NAME =
+  /^(cloudflare|cloudfront|amazons3|akamaighost|akamainetstorage|vercel|netlify|google frontend|gws|gse|sffe|github\.com|fly\/[a-f0-9]+|bunnycdn[\w-]*|keycdn[\w-]*|cdn77[\w-]*)$/i;
+
+function isCdnServerName(h: { name: string; value: string }): boolean {
+  return h.name === 'server' && CDN_SERVER_NAME.test(h.value.trim());
+}
+
 class InformationDisclosureAnalyzer {
   static analyze(pageData: PageInfo, parsedPage: ParsedPage, _url: string) {
     const issues: Issue[] = [];
@@ -76,8 +84,12 @@ class InformationDisclosureAnalyzer {
         detail: `Server header reveals "${info.serverHeader}". Version information helps attackers target known vulnerabilities. Configure server to omit version details.`,
         severity: SEVERITY.MEDIUM,
       });
-    } else if (info.disclosedHeaders.length > 0) {
-      const disclosed = info.disclosedHeaders.map((h) => `${h.name}: ${h.value}`).join(', ');
+    } else if (info.disclosedHeaders.some((h) => !isCdnServerName(h))) {
+      // A CDN or hosting platform naming itself ("server: cloudflare") tells an attacker nothing about the origin.
+      const disclosed = info.disclosedHeaders
+        .filter((h) => !isCdnServerName(h))
+        .map((h) => `${h.name}: ${h.value}`)
+        .join(', ');
       warnings.push({
         message: 'Server technology disclosed in response headers',
         detail: `Headers reveal server technology: ${disclosed}. Consider removing these headers to reduce the attack surface.`,

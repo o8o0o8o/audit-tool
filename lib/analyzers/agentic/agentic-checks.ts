@@ -37,6 +37,7 @@ const INTERACTIVE_ROLES = new Set(['button', 'link', 'menuitem', 'tab', 'checkbo
 const NATIVE_INTERACTIVE = new Set(['a', 'button', 'input', 'select', 'textarea', 'summary', 'label', 'option']);
 const UNLABELED_INPUT_TYPES = new Set(['hidden', 'submit', 'button', 'reset', 'image']);
 const SAMPLE_LIMIT = 5;
+const FORM_FIELDS = new Set(['input', 'select', 'textarea']);
 
 function describe(el: HTMLElement): string {
   const id = el.getAttribute('id');
@@ -60,6 +61,24 @@ function hasAccessibleName(root: HTMLElement, el: HTMLElement): boolean {
   return el.querySelectorAll('img').some((img) => hasNonEmptyAttr(img, 'alt'));
 }
 
+const HIDDEN_STYLE = /(^|;)\s*(display\s*:\s*none|visibility\s*:\s*hidden)\s*(!important)?\s*(;|$)/i;
+
+/**
+ * Not rendered or kept out of the accessibility tree, as far as the HTML shows: the `hidden`
+ * attribute, an inline `display:none` / `visibility:hidden`, or `aria-hidden="true"` on the
+ * element or an ancestor. Screen readers and agents never meet these elements (reCAPTCHA's
+ * `display:none` response textarea), so they need no name. Rules in stylesheets are not seen.
+ */
+function isHiddenInMarkup(el: HTMLElement): boolean {
+  for (let n: HTMLElement | null = el; n && n.tagName; n = n.parentNode as HTMLElement | null) {
+    if (n.getAttribute('hidden') !== undefined) return true;
+    if (n.getAttribute('aria-hidden')?.trim().toLowerCase() === 'true') return true;
+    const style = n.getAttribute('style');
+    if (style && HIDDEN_STYLE.test(style)) return true;
+  }
+  return false;
+}
+
 function isTabbable(el: HTMLElement): boolean {
   const tabindex = el.getAttribute('tabindex');
   return tabindex !== undefined && Number(tabindex) >= 0;
@@ -76,6 +95,7 @@ function result(offenders: string[]): AgenticCheckResult {
 
 /** Links, buttons, interactive roles and tabbable elements an agent must be able to name. */
 export function checkInteractiveNames(root: HTMLElement): AgenticCheckResult {
+  const labelFor = labelForIds(root);
   const offenders = root
     .querySelectorAll('a[href], button, [role], [tabindex]')
     .filter((el) => {
@@ -83,7 +103,10 @@ export function checkInteractiveNames(root: HTMLElement): AgenticCheckResult {
       const tag = el.tagName.toLowerCase();
       const hasInteractiveRole = role !== undefined && INTERACTIVE_ROLES.has(role);
       const interactive = tag === 'a' || tag === 'button' || hasInteractiveRole || isTabbable(el);
-      return interactive && !hasAccessibleName(root, el);
+      if (!interactive || isHiddenInMarkup(el)) return false;
+      // Form fields are named by their label: judged by the form-label check, not by their (empty) text.
+      if (FORM_FIELDS.has(tag)) return !isLabelledFormField(root, el, labelFor);
+      return !hasAccessibleName(root, el);
     })
     .map(describe);
   return result(offenders);
@@ -102,27 +125,37 @@ export function checkInteractiveRoles(root: HTMLElement, hints?: ComputedHints):
   return result([...new Set([...offenders, ...(hints?.pointerSelectors ?? [])])]);
 }
 
-export function checkFormLabels(root: HTMLElement): AgenticCheckResult {
-  const labelFor = new Set(
+function labelForIds(root: HTMLElement): Set<string | undefined> {
+  return new Set(
     root
       .querySelectorAll('label[for]')
       .filter((l) => l.textContent.trim())
       .map((l) => l.getAttribute('for')),
   );
+}
+
+/** A form field named by a `<label>`, `aria-label`, `aria-labelledby` or `title`. A placeholder alone is not a label. */
+function isLabelledFormField(root: HTMLElement, el: HTMLElement, labelFor: Set<string | undefined>): boolean {
+  const id = el.getAttribute('id');
+  if (id && labelFor.has(id)) return true;
+  if (hasNonEmptyAttr(el, 'aria-label') || hasNonEmptyAttr(el, 'title') || labelledByText(root, el)) return true;
+  let parent = el.parentNode;
+  while (parent) {
+    if (parent.tagName?.toLowerCase() === 'label' && parent.textContent.trim()) return true;
+    parent = parent.parentNode;
+  }
+  return false;
+}
+
+export function checkFormLabels(root: HTMLElement): AgenticCheckResult {
+  const labelFor = labelForIds(root);
   const offenders = root
     .querySelectorAll('input, select, textarea')
     .filter((el) => {
       const type = (el.getAttribute('type') ?? 'text').toLowerCase();
       if (el.tagName.toLowerCase() === 'input' && UNLABELED_INPUT_TYPES.has(type)) return false;
-      const id = el.getAttribute('id');
-      if (id && labelFor.has(id)) return false;
-      if (hasNonEmptyAttr(el, 'aria-label') || hasNonEmptyAttr(el, 'title') || labelledByText(root, el)) return false;
-      let parent = el.parentNode;
-      while (parent) {
-        if (parent.tagName?.toLowerCase() === 'label' && parent.textContent.trim()) return false;
-        parent = parent.parentNode;
-      }
-      return true;
+      if (isHiddenInMarkup(el)) return false;
+      return !isLabelledFormField(root, el, labelFor);
     })
     .map(describe);
   return result(offenders);

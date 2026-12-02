@@ -7,6 +7,7 @@ import { SEVERITY, THRESHOLDS } from '../../constants';
 import { incrementCounter, hasSSRIndicators, detectLazyLoading as sharedDetectLazyLoading, hasRobotsDirective, formatBytes } from '../../utils';
 import { TechnologyDetector } from './technology-detector';
 import type { ParsedPage, Issue, PageInfo } from '../../types';
+import { isInsideConsentUi } from '../../utils/consent-ui';
 
 class TechnicalSEOAnalyzer {
   /**
@@ -244,6 +245,8 @@ class TechnicalSEOAnalyzer {
     // Inline styles
     const styles = parsedPage.querySelectorAll('style');
     for (const style of styles) {
+      // A consent manager's injected stylesheet (OneTrust's ~110 KB <style id="onetrust-style">) is not the site's CSS.
+      if (isInsideConsentUi(style)) continue;
       inlineCssSize += (style.textContent || '').length;
     }
 

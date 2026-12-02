@@ -833,6 +833,8 @@ class SEOData {
         probeUncrawledSitemapUrls: !this.#lead && !this.#page,
         sitemapUrlsBeyondLimit: this.#sitemapUrlsBeyondLimit,
         singlePage: this.#page !== null,
+        // Lead scans load a fixed sample; a page cap or --limit leaves sitemap URLs out.
+        sampledCrawl: this.#lead || this.#sitemapUrlsBeyondLimit.length > 0,
       },
     );
 

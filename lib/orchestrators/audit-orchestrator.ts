@@ -781,7 +781,13 @@ class AuditOrchestrator {
     /** `probeUncrawledSitemapUrls`: check a sample of sitemap URLs the crawl never reached (not in lead scans). */
     /** `sitemapUrlsBeyondLimit`: sitemap URLs `--limit` cut before the crawl, probed with the rest. */
     /** `singlePage`: one page was crawled; skip the checks that compare pages or read the link graph. */
-    options: { probeUncrawledSitemapUrls?: boolean; sitemapUrlsBeyondLimit?: string[]; singlePage?: boolean } = {},
+    /** `sampledCrawl`: only part of the site was crawled (lead scan, page cap, `--limit`); no orphan claims. */
+    options: {
+      probeUncrawledSitemapUrls?: boolean;
+      sitemapUrlsBeyondLimit?: string[];
+      singlePage?: boolean;
+      sampledCrawl?: boolean;
+    } = {},
   ) {
     // Load analysis config for analyzers that support configurable thresholds
     const config = loadConfig();
@@ -830,7 +836,10 @@ class AuditOrchestrator {
       },
       {
         name: 'Link Depth & Architecture',
-        run: () => LinkDepthAnalyzer.analyze(pageData.pages, pageData.incomingLinks ?? {}, origin),
+        run: () =>
+          LinkDepthAnalyzer.analyze(pageData.pages, pageData.incomingLinks ?? {}, origin, {
+            sampledCrawl: options.sampledCrawl === true,
+          }),
       },
       {
         name: 'URL Architecture (Site-Wide)',
@@ -1013,8 +1022,9 @@ class AuditOrchestrator {
     // they read the fully-reloaded page set, not a partially-evicted one.
     // A single-page audit reports "not in sitemap" itself (#crawlSinglePage); "no incoming links"
     // means nothing on one page, where no other page was crawled.
+    // A sampled crawl (quick scan, page cap, --limit) did not load the pages that may link here.
     if (!options.singlePage) {
-      AuditOrchestrator.#reportOrphanedPages(pageData.pages, saveError);
+      if (!options.sampledCrawl) AuditOrchestrator.#reportOrphanedPages(pageData.pages, saveError);
       AuditOrchestrator.#reportPagesMissingFromSitemap(pageData.pages, sitemapUrls, saveError);
     }
     await AuditOrchestrator.#reconcileSitemapStatusCodes(

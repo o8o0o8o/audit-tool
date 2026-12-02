@@ -45,13 +45,21 @@ const SENSITIVE_PATHS = [
 ];
 
 // Common problematic patterns
-const PROBLEMATIC_PATTERNS = [
-  { pattern: '/*?', description: 'Blocks all URLs with query parameters' },
+const PROBLEMATIC_PATTERNS: Array<{ pattern: string; description: string; exact?: RegExp }> = [
+  // Only the bare rule blocks every query string: "/*?gclid=" blocks just URLs whose query starts with gclid=.
+  { pattern: '/*?', description: 'Blocks all URLs with query parameters', exact: /^\/?\*\?\**\$?$/ },
   { pattern: '/*.php', description: 'Blocks all PHP files' },
   { pattern: '/search', description: 'Blocks search pages (may affect internal search indexing)' },
   { pattern: '/tag', description: 'Blocks tag pages' },
   { pattern: '/category', description: 'Blocks category pages' },
 ];
+
+/** What a Disallow path blocks that a site rarely means to block (descriptions of the matching patterns). */
+export function problematicDisallowPatterns(disallowPath: string): string[] {
+  return PROBLEMATIC_PATTERNS.filter((p) =>
+    p.exact ? p.exact.test(disallowPath) : disallowPath.includes(p.pattern) || disallowPath === p.pattern,
+  ).map((p) => p.description);
+}
 
 interface RobotsRules {
   allow: string[];
@@ -520,14 +528,12 @@ class RobotsParser {
       for (const disallowPath of rules.disallow) {
         if (!disallowPath) continue;
 
-        for (const problematic of PROBLEMATIC_PATTERNS) {
-          if (disallowPath.includes(problematic.pattern) || disallowPath === problematic.pattern) {
-            result.errors.push({
-              message: 'Potentially problematic disallow pattern',
-              detail: `User-agent "${userAgent}": "Disallow: ${disallowPath}" - ${problematic.description}`,
-              severity: SEVERITY.LOW,
-            });
-          }
+        for (const description of problematicDisallowPatterns(disallowPath)) {
+          result.errors.push({
+            message: 'Potentially problematic disallow pattern',
+            detail: `User-agent "${userAgent}": "Disallow: ${disallowPath}" - ${description}`,
+            severity: SEVERITY.LOW,
+          });
         }
       }
     }

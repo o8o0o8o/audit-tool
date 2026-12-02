@@ -24,6 +24,9 @@ type ConflictPage = TitleConflictPage | H1ConflictPage;
 const KEYWORD_EXTRA_STOPWORDS = ['once', 'before', 'above', 'below', 'between', 'through', 'during', 'under', 'again', 'further', 'get', 'best', 'top', 'free', 'guide', 'tips', 'ways', 'things'];
 const STOPWORDS = new Set([...STOP_WORDS, ...KEYWORD_EXTRA_STOPWORDS]);
 
+/** Separators between a title's parts ("Topic | Brand", "Topic – Section", "Topic: Subtopic"). */
+const TITLE_SEPARATOR = /\s*[|•·–—»:]\s*|\s+-\s+/;
+
 class KeywordCannibalisationAnalyzer {
   /**
    * Detect brand name from domain
@@ -50,8 +53,8 @@ class KeywordCannibalisationAnalyzer {
     }
 
     if (dominantHost) {
-      // e.g. "ringgo.co.uk" -> "ringgo"
-      const domainPart = dominantHost.split('.')[0];
+      // e.g. "ringgo.co.uk" -> "ringgo"; "www.mammoet.com" -> "mammoet" (a www./m. prefix is not the brand)
+      const domainPart = dominantHost.replace(/^(www\d*|m)\./i, '').split('.')[0];
       if (domainPart && domainPart.length >= 3) {
         brandWords.add(domainPart.toLowerCase());
       }
@@ -237,19 +240,23 @@ class KeywordCannibalisationAnalyzer {
   static extractKeywords(text: string, brandWords: Set<string> = new Set()): string[] {
     if (!text) return [];
 
-    // Normalize text
-    const normalized = text
-      .toLowerCase()
-      .replace(/[^\w\s-]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
+    const normalize = (part: string) =>
+      part
+        .toLowerCase()
+        .replace(/[^\w\s-]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
 
     // Drop the brand token(s) up front. Titles commonly carry a "… | Brand"
     // suffix, which would otherwise spawn spurious brand-trailing phrases
     // ("case study focusreactive", "migration focusreactive") that appear to
     // cannibalise across the whole site — noise, not a real shared target
     // keyword.
-    const words = normalized.split(' ').filter((w) => w.length > 2 && !brandWords.has(w));
+    const wordsOf = (part: string) =>
+      normalize(part)
+        .split(' ')
+        .filter((w) => w.length > 2 && !brandWords.has(w));
+    const words = wordsOf(text);
     const keywords = new Set<string>();
 
     // Single significant words (4+ chars, not stopwords)
@@ -259,16 +266,20 @@ class KeywordCannibalisationAnalyzer {
       }
     }
 
-    // 2- and 3-word phrases. A phrase whose FIRST or LAST token is a stopword
-    // ("visual editing and", "headless cms for") is a junk n-gram, not a target
-    // keyword — reject it at the boundaries. Interior stopwords stay ("migrate
-    // from wix"). This also closes the old gap where 3-word phrases were added
-    // with no stopword check at all.
-    for (let n = 2; n <= 3; n++) {
-      for (let i = 0; i + n <= words.length; i++) {
-        const phraseWords = words.slice(i, i + n);
-        if (this.isStopword(phraseWords[0]) || this.isStopword(phraseWords[n - 1])) continue;
-        keywords.add(phraseWords.join(' '));
+    // 2- and 3-word phrases, never across a title separator: in "Refinery
+    // turnarounds services | Mammoet Group" the words either side of "|" are not
+    // one phrase ("services mammoet"). A phrase whose FIRST or LAST token is a
+    // stopword ("visual editing and", "headless cms for") is a junk n-gram, not
+    // a target keyword — reject it at the boundaries. Interior stopwords stay
+    // ("migrate from wix").
+    for (const segment of text.split(TITLE_SEPARATOR)) {
+      const segmentWords = wordsOf(segment);
+      for (let n = 2; n <= 3; n++) {
+        for (let i = 0; i + n <= segmentWords.length; i++) {
+          const phraseWords = segmentWords.slice(i, i + n);
+          if (this.isStopword(phraseWords[0]) || this.isStopword(phraseWords[n - 1])) continue;
+          keywords.add(phraseWords.join(' '));
+        }
       }
     }
 

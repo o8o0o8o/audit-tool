@@ -893,6 +893,16 @@ function isNonContentPage(url: string): boolean {
 }
 
 /**
+ * A privacy-policy link in the languages sites are commonly published in, by its address or its
+ * text: privacy (en, nl, it), Datenschutz (de), confidentialité / données personnelles (fr),
+ * privacidad (es), privacidade (pt), prywatność (pl), integritet (sv), personvern (no),
+ * privatliv (da), tietosuoja (fi), osobních údajů (cs), gizlilik (tr), конфиденциальност (ru),
+ * プライバシー / 個人情報 (ja), 隐私 / 隱私 (zh), 개인정보 (ko). Accents are optional in addresses.
+ */
+const PRIVACY_LINK =
+  /privacy|datenschutz|confidentialit[eé]|donn[eé]es[-_ ]personnelles|privacidad|privacidade|prywatno[sś][cć]|integritet|personvern|privatliv|tietosuoja|osobn[ií]ch[-_ ][uú]daj|gizlilik|конфиденциальност|プライバシー|個人情報|隐私|隱私|개인정보/i;
+
+/**
  * Detect important page links (about, contact, privacy, terms, etc.)
  * from parsed HTML. Used by E-E-A-T, cookie consent, and analytics analyzers.
  */
@@ -924,7 +934,7 @@ function detectImportantPageLinks(parsedPage: {
     if (/contact|get.in.touch/i.test(href) || /contact/i.test(text)) {
       result.hasContactInfo = true;
     }
-    if (/privacy/i.test(href) || /privacy/i.test(text)) {
+    if (PRIVACY_LINK.test(href) || PRIVACY_LINK.test(text)) {
       result.hasPrivacyPolicy = true;
     }
     if (/terms|tos|conditions/i.test(href) || /terms/i.test(text)) {

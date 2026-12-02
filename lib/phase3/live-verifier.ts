@@ -36,6 +36,7 @@ import { PaginationAnalyzer } from '../analyzers/seo/pagination-analyzer';
 import { withTimeout } from '../crawler/resilience';
 import { isFetchAllowed } from '../../validators';
 import { PhaseProgress } from '../utils/phase-progress';
+import { xRobotsDirectives } from '../utils';
 import { isVisualFinding } from '../phase2/categorize';
 import {
   fetchTextFile,
@@ -441,6 +442,21 @@ function registrable(host: string): string {
 }
 
 /**
+ * Response headers by lowercased name. Repeats are joined with ", " as Playwright's `allHeaders()`
+ * does, except X-Robots-Tag and Set-Cookie, joined with "\n": comma-joined, an unnamed X-Robots-Tag
+ * directive would fall into the bot group of the header before it (see `xRobotsDirectives`).
+ */
+export function responseHeaderMap(entries: Array<{ name: string; value: string }>): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const { name, value } of entries) {
+    const key = name.toLowerCase();
+    const separator = key === 'x-robots-tag' || key === 'set-cookie' ? '\n' : ', ';
+    map[key] = key in map ? `${map[key]}${separator}${value}` : value;
+  }
+  return map;
+}
+
+/**
  * Load one URL and capture a rich, single-pass signal bundle. Returns null when
  * the page can't be loaded (network error / non-HTML), which routes the finding
  * to `unverified` rather than a false refutation.
@@ -600,7 +616,7 @@ async function captureOne(
     // checkers. Stable + server-rendered, so they confirm AND refute.
     let headers: Record<string, string> = {};
     try {
-      headers = await response.allHeaders();
+      headers = responseHeaderMap(await response.headersArray());
     } catch {
       /* leave empty → header checkers stay unverified, never refute on absence */
     }
@@ -1733,7 +1749,7 @@ const CHECKERS: LiveChecker[] = [
     kind: 'noindex',
     match: (t) => /marked noindex|in sitemap.*noindex|noindex directive|page is noindex|noindexed/.test(t),
     check: (s) => {
-      const headerNoindex = /noindex/i.test(s.headers['x-robots-tag'] ?? '');
+      const headerNoindex = xRobotsDirectives(s.headers['x-robots-tag']).has('noindex');
       return s.hasNoindexMeta || headerNoindex
         ? confirmed(`page declares noindex (${s.hasNoindexMeta ? 'meta robots' : 'X-Robots-Tag header'})`)
         : refuted('no noindex directive (meta robots or X-Robots-Tag) on the page now');
@@ -1776,9 +1792,11 @@ const CHECKERS: LiveChecker[] = [
     check: (s) =>
       Object.keys(s.headers).length === 0
         ? unverifiable('response headers unavailable on this fetch', 'unreachable')
-        : /noindex/i.test(s.headers['x-robots-tag'] ?? '')
+        : xRobotsDirectives(s.headers['x-robots-tag']).has('noindex')
           ? confirmed('X-Robots-Tag response header still includes noindex')
-          : refuted('no noindex in the X-Robots-Tag header now (header absent or changed)'),
+          : refuted(
+              'no noindex for Google in the X-Robots-Tag header now (header absent, changed, or naming another bot)',
+            ),
   },
   {
     kind: 'permissions-policy',

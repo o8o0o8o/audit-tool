@@ -858,6 +858,36 @@ function hasRobotsDirective(directiveString: string, directive: string): boolean
   return directiveString.toLowerCase().includes(directive.toLowerCase());
 }
 
+const VALUED_ROBOTS_DIRECTIVES = new Set([
+  'unavailable_after',
+  'max-snippet',
+  'max-image-preview',
+  'max-video-preview',
+]);
+
+/**
+ * Directive names an X-Robots-Tag header gives Google's main crawler: those with no bot name plus
+ * those after `googlebot:`. Repeated headers (joined with newlines) each start unnamed.
+ * https://developers.google.com/search/docs/crawling-indexing/robots-meta-tag#xrobotstag
+ */
+function xRobotsDirectives(header: string | null | undefined): Set<string> {
+  const directives = new Set<string>();
+  for (const line of (header ?? '').toLowerCase().split('\n')) {
+    let group: string | null = null;
+    for (const token of line.split(',')) {
+      let directive = token.trim();
+      const named = /^([a-z][a-z0-9_-]*)\s*:\s*(.*)$/.exec(directive);
+      if (named && !VALUED_ROBOTS_DIRECTIVES.has(named[1])) {
+        group = named[1];
+        directive = named[2];
+      }
+      const name = directive.split(':')[0].trim();
+      if (name && (group === null || group === 'googlebot')) directives.add(name);
+    }
+  }
+  return directives;
+}
+
 /**
  * Count words in a text string.
  */
@@ -1317,6 +1347,7 @@ export {
   extractMetaTags,
   truncateText,
   hasRobotsDirective,
+  xRobotsDirectives,
   getFileNameFromUrl,
   isSameDomain,
   isFirstPartyHost,

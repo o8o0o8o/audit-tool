@@ -118,6 +118,7 @@ import { browserIssueFindings, trackBrowserIssues } from '../analyzers/seo/brows
 import { axeIssues } from '../analyzers/accessibility/axe-findings';
 import { PaginationAnalyzer } from '../analyzers/seo/pagination-analyzer';
 import { RepresentativeSampler } from './representative-sampler';
+import { stopAtPageBudget } from './page-cap';
 
 import type { Issue } from '../types';
 
@@ -957,8 +958,8 @@ class CrawlerEngine {
         // passes, including a redirect and the page it leads to.
         const maxPages = this.#options.maxPages;
         const budgetLeft = maxPages ? maxPages - results.pageData.processedPages.size : Infinity;
-        if (budgetLeft <= 0) {
-          console.log(`   Page budget of ${maxPages} reached; ${pagesToCrawl.length - batchStart} URL(s) not loaded.`);
+        if (stopAtPageBudget(results.pageData, pagesToCrawl.slice(batchStart), maxPages, isMaskedUrl)) {
+          console.log(`   Page budget of ${maxPages} reached; ${results.pageData.urlsLeftUnloaded} URL(s) not loaded.`);
           break;
         }
 
@@ -984,6 +985,7 @@ class CrawlerEngine {
               return { url, skipped: true };
             }
 
+            results.pageData.crawlFinished = false;
             const startTime = Date.now();
             const pageResult = await this.#crawlSinglePage({
               url,

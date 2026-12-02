@@ -13,6 +13,7 @@
 import { SEVERITY } from '../../constants';
 import type { Issue, PageInfo } from '../../types';
 import { escapeHtml } from '../../reports/html-utils';
+import { xRobotsDirectives } from '../../utils';
 
 export const CRAWL_GRAPH_MESSAGES = {
   canonicalLoop: 'Canonical loop between pages',
@@ -98,8 +99,10 @@ export function isRedirecting(page: PageInfo, requestedUrl: string): boolean {
 
 export function isNoindex(page: PageInfo): boolean {
   if (page.noindex || page.indexability?.hasNoindexTag) return true;
-  const robots = `${page.metaRobots ?? ''} ${page.indexability?.metaRobots ?? ''} ${page.indexability?.xRobotsTag ?? ''}`;
-  return /\b(noindex|none)\b/i.test(robots);
+  const metaRobots = `${page.metaRobots ?? ''} ${page.indexability?.metaRobots ?? ''}`;
+  if (/\b(noindex|none)\b/i.test(metaRobots)) return true;
+  const header = xRobotsDirectives(page.indexability?.xRobotsTag);
+  return header.has('noindex') || header.has('none');
 }
 
 type TargetState = 'redirect' | 'error' | 'noindex' | null;

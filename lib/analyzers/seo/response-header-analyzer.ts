@@ -8,7 +8,7 @@
  */
 
 import { SEVERITY } from '../../constants';
-import { getHeader, shortenUrl } from '../../utils';
+import { getHeader, shortenUrl, xRobotsDirectives } from '../../utils';
 import type { Issue, PageInfo } from '../../types';
 
 interface ParsedLink {
@@ -119,16 +119,17 @@ class ResponseHeaderAnalyzer {
           return colonIdx >= 0 ? trimmed.slice(colonIdx + 1).trim() : trimmed;
         });
 
-      if (directives.some((d: string) => d === 'noindex')) {
+      const googleDirectives = xRobotsDirectives(xRobotsTag);
+      if (googleDirectives.has('noindex')) {
         info.noindexViaHeader = true;
       }
-      if (directives.some((d: string) => d === 'nofollow')) {
+      if (googleDirectives.has('nofollow')) {
         info.nofollowViaHeader = true;
       }
-      if (directives.some((d: string) => d === 'nosnippet')) {
+      if (googleDirectives.has('nosnippet')) {
         info.nosnippetViaHeader = true;
       }
-      if (directives.some((d: string) => d === 'noarchive')) {
+      if (googleDirectives.has('noarchive')) {
         info.noarchiveViaHeader = true;
       }
 

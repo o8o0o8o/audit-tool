@@ -19,7 +19,25 @@ import { PermissionsPolicyAnalyzer } from '../lib/analyzers/security/permissions
 import { CrossOriginPolicyAnalyzer } from '../lib/analyzers/security/cross-origin-policy-analyzer';
 import { SecurityAnalyzer } from '../lib/analyzers/security/security-analyzer';
 import { InformationDisclosureAnalyzer } from '../lib/analyzers/security/information-disclosure-analyzer';
-import { readFileSync } from 'node:fs';
+import { IndexabilityAnalyzer } from '../lib/analyzers/seo/indexability-analyzer';
+import { ResponseHeaderAnalyzer } from '../lib/analyzers/seo/response-header-analyzer';
+import { isNoindex } from '../lib/analyzers/site-wide/crawl-graph-checks';
+import { noindexCandidates } from '../lib/leads/sales-signals';
+import type { RunData } from '../lib/leads/run-data';
+import { checkFindingSignals, responseHeaderMap, type LiveSignals } from '../lib/phase3/live-verifier';
+import {
+  discoveryPassUrls,
+  isPartialCrawl,
+  recordUrlsLeft,
+  resumeLosesFrontier,
+  stopAtPageBudget,
+} from '../lib/crawler/page-cap';
+import { AuditOrchestrator } from '../lib/orchestrators/audit-orchestrator';
+import { ProgressManager, type ProgressResults } from '../lib/orchestrators/progress-manager';
+import { FileManager } from '../lib/storage/file-manager';
+import { SEVERITY } from '../lib/constants';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { PageInfo } from '../lib/types';
 
@@ -287,5 +305,260 @@ void describe('response headers reach the header checks', () => {
   void it('Permissions-Policy: the mammoet misspelling is named', () => {
     const r = PermissionsPolicyAnalyzer.analyze({ responseHeaders: MAMMOET_HEADERS } as unknown as PageInfo, '');
     assert.match(r.issues[0]?.detail ?? '', /"permission-policy"/);
+  });
+});
+
+void describe('X-Robots-Tag per bot: indexability', () => {
+  const analyze = (header: string) =>
+    IndexabilityAnalyzer.analyzeIndexability(
+      null as never,
+      parse('<html><head><meta name="robots" content="index, follow"></head><body></body></html>') as never,
+      'https://x.com/',
+      200,
+      { 'x-robots-tag': header },
+    );
+
+  for (const header of ['GPTBot: noindex', 'googlebot-news: noindex']) {
+    void it(`"${header}" leaves the page indexable for Google`, async () => {
+      const r = await analyze(header);
+      assert.strictEqual(r.isIndexable, true);
+      assert.strictEqual(r.hasNoindexTag, false);
+      assert.ok(!r.blockingFactors.includes('X-Robots-Tag: noindex'));
+    });
+  }
+  for (const header of ['noindex', 'googlebot: noindex', 'unavailable_after: 25 Jun 2030 15:00:00 PST, noindex']) {
+    void it(`"${header}" makes the page non-indexable`, async () => {
+      const r = await analyze(header);
+      assert.strictEqual(r.isIndexable, false);
+      assert.ok(r.blockingFactors.includes('X-Robots-Tag: noindex'));
+    });
+  }
+});
+
+void describe('X-Robots-Tag per bot: robots conflict', () => {
+  const conflicts = (header: string) => {
+    const issues: Array<{ message?: string; severity?: string }> = [];
+    TechnicalSEOAnalyzer.checkRobotsTagConflicts(
+      { meta: [{ robots: 'index, follow' }], response: { headers: { 'x-robots-tag': header } } } as unknown as PageInfo,
+      issues as never,
+    );
+    return issues.filter((i) => i.message === 'Conflicting robots directives');
+  };
+  void it('a header noindex for another bot is no conflict', () => {
+    assert.deepStrictEqual(conflicts('GPTBot: noindex'), []);
+  });
+  void it('an unnamed header noindex against meta index is a HIGH conflict', () => {
+    assert.strictEqual(conflicts('noindex')[0]?.severity, SEVERITY.HIGH);
+  });
+});
+
+void describe('X-Robots-Tag per bot: other readers', () => {
+  const url = 'https://x.com/';
+  const headerFlags = (header: string) =>
+    ResponseHeaderAnalyzer.analyze({ response: { headers: { 'x-robots-tag': header } } } as unknown as PageInfo, url)
+      .info;
+  const graphPage = (header: string) => ({ indexability: { xRobotsTag: header.toLowerCase() } }) as unknown as PageInfo;
+  const leadRun = (header: string) =>
+    ({
+      metadata: { leadScan: { home: url, selected: [] } },
+      pages: { [url]: { url, status: 200, indexability: { xRobotsTag: header.toLowerCase() } } },
+    }) as unknown as RunData;
+
+  void it('a header naming another bot sets no noindex or nofollow', () => {
+    const info = headerFlags('GPTBot: noindex, nofollow');
+    assert.ok(!info.noindexViaHeader);
+    assert.ok(!info.nofollowViaHeader);
+    assert.strictEqual(isNoindex(graphPage('GPTBot: noindex, nofollow')), false);
+    assert.deepStrictEqual(noindexCandidates(leadRun('GPTBot: noindex, nofollow')), []);
+  });
+  void it('an unnamed header noindex is still read as noindex', () => {
+    assert.strictEqual(headerFlags('noindex').noindexViaHeader, true);
+    assert.strictEqual(isNoindex(graphPage('noindex')), true);
+    assert.strictEqual(noindexCandidates(leadRun('noindex')).length, 1);
+  });
+});
+
+void describe('X-Robots-Tag per bot: live verify', () => {
+  const titles = ['Page is noindexed', 'X-Robots-Tag header contains noindex'];
+  const signals = (header: string) =>
+    ({
+      finalUrl: 'https://x.com/',
+      status: 200,
+      hasNoindexMeta: false,
+      headers: { 'x-robots-tag': header },
+    }) as unknown as LiveSignals;
+
+  void it('a header noindex for another bot does not confirm', () => {
+    for (const t of titles)
+      assert.notStrictEqual(checkFindingSignals(t, signals('GPTBot: noindex')).status, 'confirmed', t);
+  });
+  void it('an unnamed or googlebot header noindex confirms', () => {
+    for (const header of ['noindex', 'googlebot: noindex']) {
+      for (const t of titles) assert.strictEqual(checkFindingSignals(t, signals(header)).status, 'confirmed', t);
+    }
+  });
+  void it('an unnamed noindex sent after a header naming another bot confirms', () => {
+    const headers = responseHeaderMap([
+      { name: 'X-Robots-Tag', value: 'GPTBot: noindex' },
+      { name: 'x-robots-tag', value: 'noindex' },
+    ]);
+    for (const t of titles)
+      assert.strictEqual(checkFindingSignals(t, { ...signals(''), headers } as LiveSignals).status, 'confirmed', t);
+  });
+});
+
+const o = 'https://x.com';
+const notMasked = () => false;
+const orphanFindings = (sampledCrawl: boolean) => {
+  const found: string[] = [];
+  const pages = { [`${o}/b/`]: { foundIn: 'sitemap', hasIncomingLinks: false } } as unknown as Record<string, PageInfo>;
+  AuditOrchestrator.reportOrphanedPages(pages, (message) => void found.push(message), { sampledCrawl });
+  return found;
+};
+const fullCrawl = { lead: false, sitemapUrlsHeld: 0, urlsLeftUnloaded: 0, frontierLost: false };
+
+void describe('partial crawl stopped at its page budget', () => {
+  const processed = Array.from({ length: 100 }, (_, i) => `${o}/p${i}`);
+  const masked = `${o}/masked`;
+
+  void it('the budget stop counts only the queued URLs not loaded and not masked', () => {
+    const pageData = { processedPages: new Set(processed), urlsLeftUnloaded: undefined as number | undefined };
+    const rest = [...processed, `${o}/n1`, `${o}/n2`, `${o}/n3`, masked];
+    assert.strictEqual(
+      stopAtPageBudget(pageData, rest, 100, (u) => u === masked),
+      true,
+    );
+    assert.strictEqual(pageData.urlsLeftUnloaded, 3);
+  });
+  void it('a budget reached with only loaded URLs queued leaves nothing', () => {
+    const pageData = { processedPages: new Set(processed), urlsLeftUnloaded: undefined as number | undefined };
+    assert.strictEqual(stopAtPageBudget(pageData, processed, 100, notMasked), true);
+    assert.strictEqual(pageData.urlsLeftUnloaded, 0);
+  });
+  void it('under the budget the crawl goes on', () => {
+    const pageData = { processedPages: new Set(processed.slice(1)), urlsLeftUnloaded: undefined as number | undefined };
+    assert.strictEqual(stopAtPageBudget(pageData, [`${o}/n1`], 100, notMasked), false);
+    assert.strictEqual(pageData.urlsLeftUnloaded, undefined);
+  });
+  void it('--limit cuts the found URLs; those loaded meanwhile are not counted', () => {
+    const collected = new Set(Array.from({ length: 25 }, (_, i) => `${o}/f${i}`));
+    const { toCrawl, cutByLimit } = discoveryPassUrls(collected, { limit: 10, processed: [] });
+    assert.strictEqual(toCrawl.length, 10);
+    assert.strictEqual(cutByLimit.length, 15);
+    const pageData = { processedPages: new Set(cutByLimit.slice(0, 2)) };
+    assert.strictEqual(recordUrlsLeft(pageData, cutByLimit, notMasked), 13);
+  });
+  void it('partial when a lead scan, held sitemap URLs, URLs left or a lost frontier; full otherwise', () => {
+    assert.strictEqual(isPartialCrawl({ ...fullCrawl, lead: true }), true);
+    assert.strictEqual(isPartialCrawl({ ...fullCrawl, sitemapUrlsHeld: 4 }), true);
+    assert.strictEqual(isPartialCrawl({ ...fullCrawl, urlsLeftUnloaded: 3 }), true);
+    assert.strictEqual(isPartialCrawl({ ...fullCrawl, frontierLost: true }), true);
+    assert.strictEqual(isPartialCrawl(fullCrawl), false);
+  });
+  void it('no orphan claims when URLs were left; still made on a full crawl that used its budget', () => {
+    assert.deepStrictEqual(orphanFindings(isPartialCrawl({ ...fullCrawl, urlsLeftUnloaded: 3 })), []);
+    assert.deepStrictEqual(orphanFindings(isPartialCrawl(fullCrawl)), [
+      'Some pages have no incoming links from other pages',
+    ]);
+
+    const pages = { [`${o}/`]: { status: 200 }, [`${o}/b/`]: { status: 200 } } as unknown as Record<string, PageInfo>;
+    const orphans = (urlsLeftUnloaded: number) => {
+      const r = LinkDepthAnalyzer.analyze(structuredClone(pages), {}, o, {
+        sampledCrawl: isPartialCrawl({ ...fullCrawl, urlsLeftUnloaded }),
+      });
+      return [...r.issues, ...r.warnings].filter((i) => /^Orphan page|^Page unreachable/.test(i.message ?? ''));
+    };
+    assert.deepStrictEqual(orphans(3), []);
+    assert.ok(orphans(0).some((i) => (i.detail ?? '').includes('/b/')));
+  });
+});
+
+void describe('partial crawl after a resume', () => {
+  void it('the checkpoint keeps the crawl state', async () => {
+    const fm = new FileManager('x.com', mkdtempSync(join(tmpdir(), 'resume-state-')), 'run');
+    const results = {
+      robots: {},
+      sitemaps: {},
+      timing: {},
+      pageData: {
+        pages: {},
+        processedPages: new Set<string>(),
+        totalWithoutError: 0,
+        totalWithError: 0,
+        byError: {},
+        attempts: {},
+        urlsLeftUnloaded: 3,
+        crawlFinished: true,
+        frontierLost: true,
+      },
+      analysis: { overall: [], details: {}, bySeverity: {}, summary: {} },
+    } as unknown as ProgressResults;
+    new ProgressManager(fm).saveProgress(results);
+    const { results: restored } = await new ProgressManager(fm).loadProgress('x.com', fm.runDir);
+    assert.strictEqual(restored.pageData.urlsLeftUnloaded, 3);
+    assert.strictEqual(restored.pageData.crawlFinished, true);
+    assert.strictEqual(restored.pageData.frontierLost, true);
+  });
+  void it('a crawl that ran to the end leaves a checkpoint that resumes as a full crawl', async () => {
+    const fm = new FileManager('x.com', mkdtempSync(join(tmpdir(), 'crawl-finished-')), 'run');
+    const pm = new ProgressManager(fm);
+    const results = {
+      robots: {},
+      sitemaps: { urls: { [`${o}/`]: { loc: `${o}/` } }, total: 1 },
+      timing: {},
+      pageData: {
+        pages: {} as Record<string, PageInfo>,
+        processedPages: new Set<string>(),
+        totalWithoutError: 0,
+        totalWithError: 0,
+        byError: {},
+        attempts: {},
+      },
+      analysis: { overall: [], details: {}, bySeverity: {}, summary: {} },
+    };
+    const saveData = async () => pm.saveProgress(results as unknown as ProgressResults);
+    await AuditOrchestrator.analyzePages({
+      results,
+      crawlerEngine: {
+        // Like CrawlerEngine.crawlPages, which saves a checkpoint at the end of each pass.
+        crawlPages: async () => {
+          results.pageData.pages[`${o}/`] = { url: `${o}/`, status: 200 } as PageInfo;
+          results.pageData.processedPages.add(`${o}/`);
+          await saveData();
+          return { alternatesErrors: [], isMultiLang: false, failedPages: [] };
+        },
+        finalizeIncomingLinks: () => {},
+      },
+      incomingLinksTracking: new Map(),
+      saveError: () => {},
+      saveData,
+      resultsDir: fm.runDir,
+      origin: o,
+    });
+    const { results: restored } = await new ProgressManager(fm).loadProgress('x.com', fm.runDir);
+    const frontierLost = resumeLosesFrontier({
+      restoredPages: restored.pageData.processedPages.size,
+      crawlFinished: restored.pageData.crawlFinished === true,
+    });
+    assert.strictEqual(restored.pageData.processedPages.size, 1);
+    assert.strictEqual(frontierLost, false);
+  });
+  void it('a checkpoint saved mid-crawl lost the link frontier', () => {
+    assert.strictEqual(resumeLosesFrontier({ restoredPages: 120, crawlFinished: false }), true);
+    assert.strictEqual(resumeLosesFrontier({ restoredPages: 120, crawlFinished: true }), false);
+    assert.strictEqual(resumeLosesFrontier({ restoredPages: 0, crawlFinished: false }), false);
+  });
+  void it('a resume of an unfinished crawl with nothing held or counted is partial', () => {
+    const frontierLost = resumeLosesFrontier({ restoredPages: 100, crawlFinished: false });
+    const sampled = isPartialCrawl({ ...fullCrawl, frontierLost });
+    assert.strictEqual(sampled, true);
+    assert.deepStrictEqual(orphanFindings(sampled), []);
+  });
+  void it('a resume of a finished crawl is partial only if it left URLs', () => {
+    const frontierLost = resumeLosesFrontier({ restoredPages: 100, crawlFinished: true });
+    assert.strictEqual(isPartialCrawl({ ...fullCrawl, urlsLeftUnloaded: 3, frontierLost }), true);
+    const sampled = isPartialCrawl({ ...fullCrawl, frontierLost });
+    assert.strictEqual(sampled, false);
+    assert.deepStrictEqual(orphanFindings(sampled), ['Some pages have no incoming links from other pages']);
   });
 });

@@ -19,12 +19,19 @@ interface BatchInfo {
   stats?: { compressedSizeMB: number };
 }
 
+/** How far the crawl got (`CrawlResults.pageData`); a `--proceed` run cannot work it out again. */
+interface CrawlState {
+  urlsLeftUnloaded?: number;
+  crawlFinished?: boolean;
+  frontierLost?: boolean;
+}
+
 interface ManifestData {
   version: number;
   format: string;
   domain: string;
   created: string;
-  progress: {
+  progress: CrawlState & {
     processedPages: string[];
     totalWithoutError: number;
     totalWithError: number;
@@ -116,7 +123,7 @@ export interface ProgressResults {
   singlePage?: unknown;
   /** The page cap stopped the crawl (`PageCapInfo`). */
   pageCap?: unknown;
-  pageData: {
+  pageData: CrawlState & {
     pages: Record<string, PageInfo>;
     processedPages: Set<string> | string[];
     totalWithoutError: number;
@@ -258,6 +265,9 @@ class ProgressManager {
         byError: manifestData.progress.byError,
         attempts: manifestData.progress.attempts,
         incomingLinks: incomingLinksData.incomingLinks,
+        urlsLeftUnloaded: manifestData.progress.urlsLeftUnloaded,
+        crawlFinished: manifestData.progress.crawlFinished,
+        frontierLost: manifestData.progress.frontierLost,
       },
       analysis: errorAggregator.getRawData(),
     };
@@ -608,6 +618,9 @@ class ProgressManager {
         totalWithError: results.pageData.totalWithError,
         byError: results.pageData.byError,
         attempts: results.pageData.attempts,
+        urlsLeftUnloaded: results.pageData.urlsLeftUnloaded,
+        crawlFinished: results.pageData.crawlFinished,
+        frontierLost: results.pageData.frontierLost,
       },
 
       files: {

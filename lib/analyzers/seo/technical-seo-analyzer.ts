@@ -4,7 +4,14 @@
  */
 
 import { SEVERITY, THRESHOLDS } from '../../constants';
-import { incrementCounter, hasSSRIndicators, detectLazyLoading as sharedDetectLazyLoading, hasRobotsDirective, formatBytes } from '../../utils';
+import {
+  incrementCounter,
+  hasSSRIndicators,
+  detectLazyLoading as sharedDetectLazyLoading,
+  hasRobotsDirective,
+  xRobotsDirectives,
+  formatBytes,
+} from '../../utils';
 import { TechnologyDetector } from './technology-detector';
 import type { ParsedPage, Issue, PageInfo } from '../../types';
 import { isInsideConsentUi } from '../../utils/consent-ui';
@@ -409,9 +416,10 @@ class TechnicalSEOAnalyzer {
     if (metaRobots && xRobotsTag) {
       // Check for conflicts
       const metaNoindex = hasRobotsDirective(metaRobots, 'noindex');
-      const headerNoindex = hasRobotsDirective(xRobotsTag, 'noindex');
+      const headerDirectives = xRobotsDirectives(xRobotsTag);
+      const headerNoindex = headerDirectives.has('noindex');
       const metaIndex = hasRobotsDirective(metaRobots, 'index') && !metaNoindex;
-      const headerIndex = hasRobotsDirective(xRobotsTag, 'index') && !headerNoindex;
+      const headerIndex = headerDirectives.has('index') && !headerNoindex;
 
       if ((metaNoindex && headerIndex) || (metaIndex && headerNoindex)) {
         issues.push({

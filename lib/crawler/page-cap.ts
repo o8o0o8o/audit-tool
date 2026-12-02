@@ -114,3 +114,69 @@ export function templateCounts(urls: Iterable<string>): Map<string, number> {
   }
   return counts;
 }
+
+/**
+ * Adds to `pageData.urlsLeftUnloaded` the distinct `urls` not loaded yet and not masked; returns
+ * what it added.
+ */
+export function recordUrlsLeft(
+  pageData: { processedPages: Iterable<string>; urlsLeftUnloaded?: number },
+  urls: Iterable<string>,
+  isMasked: (url: string) => boolean,
+): number {
+  const processed = new Set(pageData.processedPages);
+  let left = 0;
+  for (const url of new Set(urls)) {
+    if (!processed.has(url) && !isMasked(url)) left++;
+  }
+  pageData.urlsLeftUnloaded = (pageData.urlsLeftUnloaded ?? 0) + left;
+  return left;
+}
+
+/** True when the crawl has used its page budget; the queued URLs it will not load are then recorded. */
+export function stopAtPageBudget(
+  pageData: { processedPages: Set<string>; urlsLeftUnloaded?: number },
+  queuedRest: string[],
+  maxPages: number | null | undefined,
+  isMasked: (url: string) => boolean,
+): boolean {
+  if (!maxPages || pageData.processedPages.size < maxPages) return false;
+  recordUrlsLeft(pageData, queuedRest, isMasked);
+  return true;
+}
+
+/** The URLs found through links that the second pass loads, and those `--limit` cut. */
+export function discoveryPassUrls(
+  collected: Set<string>,
+  opts: { limit?: number | null; coverageOrder?: boolean; processed: Iterable<string> },
+): { toCrawl: string[]; cutByLimit: string[] } {
+  if (opts.limit) {
+    const all = Array.from(collected);
+    return { toCrawl: all.slice(0, opts.limit), cutByLimit: all.slice(opts.limit) };
+  }
+  const toCrawl = opts.coverageOrder
+    ? orderForCoverage(collected, { seen: templateCounts(opts.processed) })
+    : Array.from(collected);
+  return { toCrawl, cutByLimit: [] };
+}
+
+/**
+ * A resumed run cannot find again the links on pages loaded before the restart (they are skipped),
+ * so a checkpoint saved before its crawl finished leaves the run with an unknown rest.
+ */
+export function resumeLosesFrontier(checkpoint: { restoredPages: number; crawlFinished: boolean }): boolean {
+  return checkpoint.restoredPages > 0 && !checkpoint.crawlFinished;
+}
+
+/**
+ * Only part of the site was loaded, so no page may be called orphaned or unreachable. Loading
+ * exactly the page budget with nothing left queued is a full crawl.
+ */
+export function isPartialCrawl(crawl: {
+  lead: boolean;
+  sitemapUrlsHeld: number;
+  urlsLeftUnloaded: number;
+  frontierLost: boolean;
+}): boolean {
+  return crawl.lead || crawl.sitemapUrlsHeld > 0 || crawl.urlsLeftUnloaded > 0 || crawl.frontierLost;
+}

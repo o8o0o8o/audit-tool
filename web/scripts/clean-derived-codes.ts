@@ -8,13 +8,13 @@
 import { eq, inArray, sql } from 'drizzle-orm';
 import { closeDb, getDb } from '../db/client';
 import { auditDocuments, checkTypeAliases, checkTypes, findings } from '../db/schema';
-import { UNTYPED, deriveCode } from '@model/finding-codes';
+import { UNTYPED, staleDerivedCheckTypes } from '@model/finding-codes';
 
 async function main(): Promise<void> {
   const db = getDb();
   const apply = process.argv.includes('--apply');
   const derived = await db.select().from(checkTypes).where(eq(checkTypes.derived, true));
-  const bad = derived.filter((c) => deriveCode(c.title).code !== c.code);
+  const bad = staleDerivedCheckTypes(derived);
   if (!bad.length) {
     console.log(`${derived.length} derived check types, none to clean`);
     await closeDb();

@@ -1387,11 +1387,6 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
     fix: 'Internal links point to noindex/blocked pages. Either make those pages indexable, or remove the links.',
     resources: [],
   },
-  'Suspicious external links detected': {
-    effort: '30 minutes',
-    fix: 'External links to potentially spammy or low-quality domains. Add rel="nofollow" or remove.',
-    resources: [],
-  },
   'Affiliate link without sponsored/nofollow': {
     effort: '10 minutes',
     fix: 'Mark affiliate links with rel="sponsored" (or rel="nofollow"). Required by Google\'s policies.',

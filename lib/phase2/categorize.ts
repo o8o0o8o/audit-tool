@@ -182,6 +182,9 @@ export function isVisualFinding(message: string): boolean {
 export function categorize(message: string): Section {
   // Visual findings say "image", so they must win over the Performance image rule.
   if (isVisualFinding(message)) return 'ux';
+  // axe-core findings are accessibility by definition; their rule text ("Images must have
+  // alternative text") would otherwise hit the Performance image rule.
+  if (/^accessibility \(axe\):/i.test(message.replace(/<[^>]*>/g, '').trim())) return 'accessibility';
   // Agentic findings (form labels, llms.txt) would otherwise land in Accessibility / SEO.
   if (isAgenticFinding(message.replace(/<[^>]*>/g, ''))) return 'agentic';
   // Strip embedded URLs first so a cited example URL ("… — https://site/page")

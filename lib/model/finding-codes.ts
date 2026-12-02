@@ -29,7 +29,12 @@ export const UNTYPED = 'untyped';
 
 const URL_RE = /\bhttps?:\/\/[^\s"'<>)]+/gi;
 const QUOTED_RE = /"([^"]*)"/g;
-const NUMBER_RE = /(?<![A-Za-z])\d+(?:[.,]\d+)?%?(?![A-Za-z])/g;
+// Names the code. Stored codes and code filters depend on it, so it must not change: it cuts
+// "1800ms" into "180" + "0ms", which is where `some-pages-have-ttfb-more-than-0ms` comes from.
+const CODE_NUMBER_RE = /(?<![A-Za-z])\d+(?:[.,]\d+)?%?(?![A-Za-z])/g;
+// Fills `params.numbers`. A number is one whole token: no digit or letter directly before it, and
+// none after it, except a unit (ms, s, px, kb, mb, any case), so "1800ms" gives 1800.
+const NUMBER_RE = /(?<![A-Za-z\d])\d+(?:[.,]\d+)?%?(?:(?=(?:ms|px|kb|mb|s)(?![A-Za-z]))|(?![A-Za-z\d]))/gi;
 
 function stripHtml(s: string): string {
   return s
@@ -57,7 +62,7 @@ export function isStableTitle(title: string): boolean {
   // a trailing "(24 pages)" is a count, not part of the name
   const body = text.replace(/\(\s*\d+(?:\s+[a-z][a-z-]{0,15})?\s*\)\s*$/i, '');
   const digits = body.replace(/[^0-9]/g, '').length;
-  const tokens = body.match(NUMBER_RE)?.length ?? 0;
+  const tokens = body.match(CODE_NUMBER_RE)?.length ?? 0;
   return tokens <= 2 && digits <= Math.max(6, body.replace(/\s/g, '').length * 0.15);
 }
 
@@ -87,10 +92,8 @@ export function deriveCode(title: string): DerivedCode {
     text = text.slice(0, trailing.index);
   }
   const numbers = (text.match(NUMBER_RE) ?? []).map((n) => Number(n.replace('%', '').replace(',', '.')));
-  if (numbers.length) {
-    params.numbers = numbers;
-    text = text.replace(NUMBER_RE, ' ');
-  }
+  if (numbers.length) params.numbers = numbers;
+  text = text.replace(CODE_NUMBER_RE, ' ');
   text = text
     .replace(/%/g, ' ')
     .replace(/\(\s*[A-Z][A-Z0-9_-]*\s*\)/g, ' ')
@@ -108,10 +111,14 @@ export function deriveCode(title: string): DerivedCode {
     .slice(0, 100)
     .replace(/-$/, '');
   if (!code) code = UNTYPED;
-  code = CHECK_TYPE_ALIASES[code] ?? code;
   const explicit = EXPLICIT.has(code);
   if (!explicit && !isStableTitle(title)) code = UNTYPED;
   return { code, params, explicit };
+}
+
+/** Derived check types whose title today gives `untyped`; a code that only re-derives differently is kept. */
+export function staleDerivedCheckTypes<T extends { title: string }>(rows: readonly T[]): T[] {
+  return rows.filter((r) => deriveCode(r.title).code === UNTYPED);
 }
 
 /** A finding's id: UUID-shaped, derived from audit, code and params, so it survives reloads. */

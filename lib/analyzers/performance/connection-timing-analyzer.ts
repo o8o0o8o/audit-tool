@@ -47,15 +47,18 @@ interface NavigationTimingResult {
   protocol: string;
 }
 
+const isVitalsSlowTtfb = (vitalsTtfb: number | undefined) => vitalsTtfb != null && vitalsTtfb > THRESHOLDS.TTFB;
+
 class ConnectionTimingAnalyzer {
   /**
    * Analyze connection timing
    * @param {Object} chromePage - Playwright page object
    * @param {Object} requests - Network requests
    * @param {string} url - Page URL
+   * @param {number} [vitalsTtfb] - Lab vitals TTFB of the page; undefined without --perf
    * @returns {Object} Analysis results
    */
-  static async analyze(chromePage: ChromePage, requests: NetworkRequest[], url: string) {
+  static async analyze(chromePage: ChromePage, requests: NetworkRequest[], url: string, vitalsTtfb?: number) {
     const issues: Issue[] = [];
     const warnings: Issue[] = [];
 
@@ -116,7 +119,8 @@ class ConnectionTimingAnalyzer {
     }
 
     // Slow document TTFB
-    if (navTiming && navTiming.ttfb > 600) {
+    // the vitals check ("Some pages have TTFB more than …") runs only with --perf; skip just the pages it reported
+    if (navTiming && navTiming.ttfb > 600 && !isVitalsSlowTtfb(vitalsTtfb)) {
       issues.push({
         message: 'Slow server response time (TTFB)',
         detail: `<a href="${url}">${url}</a> server response took ${navTiming.ttfb}ms. Optimize server-side processing, use caching, or consider a CDN.`,
@@ -348,7 +352,7 @@ class ConnectionTimingAnalyzer {
         // dns timing tracked but not currently used for site-wide reporting
         if ((page.timingData.document?.ttfb ?? 0) > 600) {
           pagesWithSlowTtfb++;
-          slowTtfbUrls.push(url);
+          if (!isVitalsSlowTtfb(page.TTFB)) slowTtfbUrls.push(url);
         }
         for (const origin of page.timingData.uniqueOrigins ?? []) {
           totalUniqueOrigins.add(origin);

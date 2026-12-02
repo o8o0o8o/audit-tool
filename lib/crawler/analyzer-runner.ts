@@ -294,7 +294,7 @@ export async function runAnalyzers(
       FontLoadingAnalyzer.analyze(chromePage, parsedPage, analyzerRequests, url),
       ThirdPartyAnalyzer.analyze(chromePage, analyzerRequests, url, options.origin),
       CriticalPathAnalyzer.analyze(chromePage, parsedPage, analyzerRequests, pageData.metrics ?? {}, url),
-      ConnectionTimingAnalyzer.analyze(chromePage, analyzerRequests, url),
+      ConnectionTimingAnalyzer.analyze(chromePage, analyzerRequests, url, pageData.TTFB),
 
       // Advanced
       PaginationAnalyzer.analyze(chromePage, parsedPage, url, servedHtml),

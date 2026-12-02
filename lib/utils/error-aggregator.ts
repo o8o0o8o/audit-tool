@@ -282,7 +282,9 @@ class ErrorAggregator {
     if (totalPages <= 0) return collapsed;
     for (const [key, detail] of Object.entries(this.#analysis.details)) {
       if (!isSiteLevelFinding(key)) continue;
-      const pages = detail.count || detail.examples?.length || 0;
+      // a site-wide validator can report the same title as the per-page analyzer (one more row than pages)
+      if (detail.count > totalPages) detail.count = totalPages;
+      const pages = Math.min(detail.count || detail.examples?.length || 0, totalPages);
       if (pages < Math.max(5, totalPages / 2)) continue;
       const sample = [...(detail.examples ?? [])].sort(compareExamplesWorstFirst)[0];
       detail.examples = [

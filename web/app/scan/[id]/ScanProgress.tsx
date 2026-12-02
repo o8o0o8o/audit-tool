@@ -49,7 +49,7 @@ export function ScanProgress({ auditId, initial }: { auditId: string; initial: V
           {view.processed ?? 0} of {view.total} pages
         </p>
       ) : (
-        <p className="progress-count">Waiting for a worker</p>
+        <p className="progress-count">Audit in progress</p>
       )}
     </div>
   );

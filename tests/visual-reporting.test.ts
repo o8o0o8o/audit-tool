@@ -47,7 +47,7 @@ function visualDetails(): Record<string, ReturnType<typeof detail>> {
   return Object.fromEntries(VISUAL_MESSAGES.map((m) => [m, detail(m)]));
 }
 
-function artifacts(details: Record<string, unknown>, visual: boolean | undefined): AuditArtifacts {
+function artifacts(details: Record<string, unknown>, visual: boolean | undefined, extra: Record<string, unknown> = {}): AuditArtifacts {
   return {
     runDir: fs.mkdtempSync(path.join(os.tmpdir(), 'visual-p2-')),
     manifest: {
@@ -60,13 +60,13 @@ function artifacts(details: Record<string, unknown>, visual: boolean | undefined
       evidence: null,
     },
     analysis: { overall: Object.keys(details), details, bySeverity: {}, summary: {} },
-    metadata: { sitemaps: { total: 1 }, ...(visual === undefined ? {} : { visual }) },
+    metadata: { sitemaps: { total: 1 }, ...(visual === undefined ? {} : { visual }), ...extra },
     repoAnalysis: null,
   } as unknown as AuditArtifacts;
 }
 
 /** Write a legacy single-file audit plus metadata.json into a fresh run dir; return the rendered HTML. */
-function renderHtml(details: Record<string, unknown>, visual: boolean | undefined): string {
+function renderHtml(details: Record<string, unknown>, visual: boolean | undefined, extra: Record<string, unknown> = {}): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'visual-html-'));
   const auditFile = path.join(dir, 'audit.json');
   fs.writeFileSync(
@@ -86,7 +86,7 @@ function renderHtml(details: Record<string, unknown>, visual: boolean | undefine
       analysis: { overall: Object.keys(details), details, bySeverity: {}, summary: {} },
     }),
   );
-  if (visual !== undefined) fs.writeFileSync(path.join(dir, 'metadata.json'), JSON.stringify({ visual }));
+  if (visual !== undefined) fs.writeFileSync(path.join(dir, 'metadata.json'), JSON.stringify({ visual, ...extra }));
   const out = path.join(dir, 'site.test.html');
   generateHTML(auditFile, 'site.test', out);
   return fs.readFileSync(out, 'utf8');
@@ -243,6 +243,19 @@ void describe('empty-state note', () => {
     assert.ok(!buildReportMarkdown(artifacts({}, undefined)).includes(NOTE));
     assert.ok(!buildReportMarkdown(artifacts(visualDetails(), true)).includes(NOTE));
   });
+
+  void it('note: a public scan shows only the headline, without the flag or the list of checks', () => {
+    const DETAIL = 'found no broken images';
+    assert.ok(renderHtml({}, true).includes(DETAIL));
+    assert.ok(buildReportMarkdown(artifacts({}, true)).includes(DETAIL));
+    const html = renderHtml({}, true, { publicProfile: true });
+    assert.ok(html.includes(NOTE));
+    assert.ok(!html.includes(DETAIL));
+    assert.ok(!html.includes('--visual</code>'));
+    const md = buildReportMarkdown(artifacts({}, true, { publicProfile: true }));
+    assert.ok(md.includes('**No UI issues found**'));
+    assert.ok(!md.includes(DETAIL));
+  });
 });
 
 void describe('resume, config and batch forwarding', () => {
@@ -271,6 +284,12 @@ void describe('resume, config and batch forwarding', () => {
     assert.equal(buildCheckpointMetadata({ ...base, visual: true }).visual, true);
     assert.equal(buildCheckpointMetadata(base).visual, false);
     assert.equal(checkpointVisual(buildCheckpointMetadata({ ...base, visual: true })), true);
+  });
+
+  void it('resume: the checkpoint metadata records a public scan only when it is one', () => {
+    const base = { robots: {}, sitemaps: {}, pageData: { pages: {}, processedPages: [] } } as unknown as ProgressResults;
+    assert.equal(buildCheckpointMetadata({ ...base, publicProfile: true }).publicProfile, true);
+    assert.ok(!('publicProfile' in buildCheckpointMetadata(base)));
   });
 
   void it('resume: .seoauditrc visual is loaded, validated and overridden by the CLI', () => {

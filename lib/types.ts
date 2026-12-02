@@ -1819,6 +1819,8 @@ export interface SEODataOptions {
   page?: string | null;
   /** Passive site probes (`--passive`, implied by `--lead`). */
   passive?: boolean;
+  /** `--profile=public`: a public scan of the audit platform; recorded in metadata so the reports can shorten their notes. */
+  publicProfile?: boolean;
   /** Base folder for the run (default `audit-results`; lead scans use `lead-results`). */
   resultsBase?: string;
 }

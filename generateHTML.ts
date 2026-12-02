@@ -152,13 +152,19 @@ const DEFAULT_BODY_ORDER: HtmlSectionId[] = [
   'pages-table',
 ];
 
-/** Whether the run's visual analyzers ran — `visual` in the run's metadata (absent ⇒ false). */
-function readVisualFlag(file: string): boolean {
+/**
+ * Whether the run's visual analyzers ran (`visual`) and whether it was a platform public scan
+ * (`publicProfile`), from the run's metadata (absent ⇒ false).
+ */
+function readRunFlags(file: string): { visual: boolean; publicProfile: boolean } {
   try {
-    const metadata = FileManager.readJsonFile(path.join(path.dirname(file), 'metadata.json.gz')) as { visual?: unknown } | null;
-    return metadata?.visual === true;
+    const metadata = FileManager.readJsonFile(path.join(path.dirname(file), 'metadata.json.gz')) as {
+      visual?: unknown;
+      publicProfile?: unknown;
+    } | null;
+    return { visual: metadata?.visual === true, publicProfile: metadata?.publicProfile === true };
   } catch {
-    return false;
+    return { visual: false, publicProfile: false };
   }
 }
 
@@ -347,7 +353,9 @@ function generateHTML(
   if (!isComparison && !loadError) {
     // A checks filter that excludes UX findings leaves the visual check out of this report entirely.
     const visualInReport = !selection.checks || matchesChecks(VISUAL_FINDING_MESSAGES[0], 'ux', selection.checks);
-    (jsonData as Record<string, unknown>).visual = visualInReport && readVisualFlag(file);
+    const flags = readRunFlags(file);
+    (jsonData as Record<string, unknown>).visual = visualInReport && flags.visual;
+    if (flags.publicProfile) (jsonData as Record<string, unknown>).publicProfile = true;
   }
   if ((selection.checks || selection.rescore) && !loadError) {
     if (selection.checks) filterFindingsByChecks(jsonData as Record<string, unknown>, selection.checks);

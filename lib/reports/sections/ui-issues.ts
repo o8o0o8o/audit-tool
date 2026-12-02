@@ -16,7 +16,7 @@ import type { VisualShot } from '../../crawler/visual-shot-capture';
 import { VISUAL_FINDING_MESSAGES } from '../../phase2/categorize';
 import { escapeHtml } from '../../utils';
 import { getSeverityBadge } from '../html-utils';
-import { NO_UI_ISSUES_TEXT } from './issues-detail';
+import { noUiIssuesHtml } from './issues-detail';
 
 /** Pages shown with screenshots per finding; the rest are listed as links. */
 const PAGES_WITH_SHOTS_PER_FINDING = 6;
@@ -159,7 +159,7 @@ export function getUiIssues(data: ReportSectionData): string {
   const findings = collectUiFindings(data.pages, analysis?.details ?? {});
   const body = findings.length
     ? findings.map((f) => renderFinding(f, data.runDir)).join('')
-    : `<div style="border:1px solid var(--color-success);border-radius:var(--radius-lg);padding:10px 14px;font-size:var(--font-size-sm);"><strong>${NO_UI_ISSUES_TEXT}.</strong> The visual check found no broken images or media, unrendered template text, placeholder copy, garbled characters or clipped text.</div>`;
+    : `<div style="border:1px solid var(--color-success);border-radius:var(--radius-lg);padding:10px 14px;font-size:var(--font-size-sm);">${noUiIssuesHtml(data.jsonData, { flag: false })}</div>`;
   return `<div id="ui-issues" class="issues-section">${STYLES}
     <h2 style="margin:0 0 16px;font-size:var(--font-size-lg);color:var(--gray-800);">UI Issues (${findings.length})</h2>
     ${body}

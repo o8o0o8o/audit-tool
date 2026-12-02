@@ -100,6 +100,8 @@ class SEOData {
   #page: string | null;
   /** Passive site probes (`--passive`, implied by `--lead`). */
   #passive: boolean;
+  /** `--profile=public`: the platform's public scans. */
+  #publicProfile: boolean;
   /** Base folder of the run: `audit-results`, or `lead-results` for a lead scan. */
   #resultsBase: string;
   #requestCounter: RequestCounter | null = null;
@@ -150,6 +152,7 @@ class SEOData {
     this.#lead = options.lead ?? false;
     this.#page = options.page ?? null;
     this.#passive = options.passive ?? this.#lead;
+    this.#publicProfile = options.publicProfile ?? false;
     this.#resultsBase = options.resultsBase ?? DEFAULT_RESULTS_BASE;
 
     // Initialize incoming links tracking (Map<target, Set<source>>)
@@ -173,6 +176,7 @@ class SEOData {
       visual: this.#visual,
       agentic: this.#agentic,
       ...(this.#passive ? { passive: true } : {}),
+      ...(this.#publicProfile ? { publicProfile: true } : {}),
       ...(this.#page ? { singlePage: { url: this.#page } } : {}),
       pageData: {
         pages: {},
@@ -400,6 +404,7 @@ class SEOData {
       this.#results.agentic = agentic;
       if (this.#crawlerEngine) this.#crawlerEngine.agentic = agentic;
       if (this.#passive) this.#results.passive = true;
+      if (this.#publicProfile) this.#results.publicProfile = true;
       if (this.#page) this.#results.singlePage ??= { url: this.#page };
     } catch (error: unknown) {
       const err = error as Error;

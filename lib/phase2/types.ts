@@ -78,6 +78,8 @@ export interface MetadataData {
   cruxData?: unknown;
   /** True when the crawl ran the `--visual` analyzers on every page. */
   visual?: boolean;
+  /** True for a platform public scan (`--profile=public`). */
+  publicProfile?: boolean;
 }
 
 export interface AuditArtifacts {

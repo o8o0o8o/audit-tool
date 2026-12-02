@@ -47,6 +47,7 @@ interface MetadataData {
   cruxData?: unknown;
   visual?: boolean;
   passive?: boolean;
+  publicProfile?: boolean;
   leadScan?: unknown;
   singlePage?: unknown;
 }
@@ -87,6 +88,7 @@ export function buildCheckpointMetadata(results: ProgressResults) {
     // for missing / invalid).
     ...(results.aeo?.llmsTxt?.status ? { aeo: { llmsTxt: { status: results.aeo.llmsTxt.status } } } : {}),
     ...(results.passive ? { passive: true } : {}),
+    ...(results.publicProfile ? { publicProfile: true } : {}),
     ...(results.leadScan ? { leadScan: results.leadScan } : {}),
     ...(results.singlePage ? { singlePage: results.singlePage } : {}),
     // Only when the page cap stopped the crawl (`PageCapInfo`).
@@ -106,6 +108,8 @@ export interface ProgressResults {
   aeo?: { llmsTxt?: { status?: string } };
   /** `--passive` / `--lead`: the site probes ran in passive mode. */
   passive?: boolean;
+  /** `--profile=public`: a public scan of the audit platform. */
+  publicProfile?: boolean;
   /** `--lead`: page selection, sitemap sample and request counts of the lead scan. */
   leadScan?: unknown;
   /** `--page`: the single page audited (`SinglePageInfo`). */

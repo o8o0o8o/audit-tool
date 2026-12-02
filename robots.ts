@@ -477,6 +477,7 @@ async function audit() {
       lead: args.lead,
       page: args.page,
       passive: args.passive,
+      publicProfile: args.profile === 'public',
       resultsBase: args.lead ? LEAD_MODE.resultsBase : undefined,
     });
     _seoInstance = seo;

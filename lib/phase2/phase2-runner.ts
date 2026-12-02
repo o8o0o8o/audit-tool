@@ -1482,6 +1482,8 @@ export function resolveReportAgentic(artifacts: AuditArtifacts, selection: Repor
 }
 
 export const NO_UI_ISSUES_NOTE = '**No UI issues found.** The visual check (`--visual`) found no broken images or media, unrendered template text, placeholder copy, garbled characters or clipped text.';
+/** The same note on a platform public scan: the headline only, no CLI flag or list of checks. */
+export const NO_UI_ISSUES_NOTE_PUBLIC = '**No UI issues found**';
 
 /**
  * Empty-state note for the UX section: shown only when the crawl ran the visual
@@ -1496,7 +1498,8 @@ function buildVisualNote(
   if (checks && !matchesChecks(VISUAL_FINDING_MESSAGES[0], 'ux', checks)) return '';
   // Raw details, not the suppressed set: a deduped visual finding still means the page had UI issues.
   if (Object.keys(artifacts.analysis.details ?? {}).some(isVisualFinding)) return '';
-  return uxRendered ? `${NO_UI_ISSUES_NOTE}\n` : `## ${SECTION_TITLES.ux}\n\n${NO_UI_ISSUES_NOTE}\n`;
+  const note = artifacts.metadata.publicProfile === true ? NO_UI_ISSUES_NOTE_PUBLIC : NO_UI_ISSUES_NOTE;
+  return uxRendered ? `${note}\n` : `## ${SECTION_TITLES.ux}\n\n${note}\n`;
 }
 
 /**

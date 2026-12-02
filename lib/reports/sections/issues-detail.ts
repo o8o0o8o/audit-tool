@@ -16,11 +16,21 @@ import type { ReportSectionData, AnalysisDetail, FixRecommendation, ComparisonDa
 
 export const NO_UI_ISSUES_TEXT = 'No UI issues found';
 
+/**
+ * The "No UI issues found" line with what the visual check looked for. A platform public scan
+ * (`jsonData.publicProfile`) shows only the headline: no CLI flag, no list of checks.
+ */
+export function noUiIssuesHtml(jsonData: Record<string, unknown>, opts: { flag: boolean }): string {
+  if (jsonData.publicProfile === true) return `<strong>${NO_UI_ISSUES_TEXT}</strong>`;
+  const check = opts.flag ? 'The visual check (<code>--visual</code>)' : 'The visual check';
+  return `<strong>${NO_UI_ISSUES_TEXT}.</strong> ${check} found no broken images or media, unrendered template text, placeholder copy, garbled characters or clipped text.`;
+}
+
 /** Empty-state note shown when the `--visual` check ran and raised nothing, so a clean result reads as checked. */
 export function getVisualNote(jsonData: Record<string, unknown>, messages: Iterable<string>): string {
   if (jsonData.visual !== true) return '';
   for (const m of messages) if (isVisualFinding(m)) return '';
-  return `<div class="visual-check-note" style="border:1px solid var(--color-success);border-radius:var(--radius-lg);padding:10px 14px;margin-bottom:16px;font-size:var(--font-size-sm);"><strong>${NO_UI_ISSUES_TEXT}.</strong> The visual check (<code>--visual</code>) found no broken images or media, unrendered template text, placeholder copy, garbled characters or clipped text.</div>`;
+  return `<div class="visual-check-note" style="border:1px solid var(--color-success);border-radius:var(--radius-lg);padding:10px 14px;margin-bottom:16px;font-size:var(--font-size-sm);">${noUiIssuesHtml(jsonData, { flag: true })}</div>`;
 }
 
 /** Shared inline script for issue table filtering/expanding (used in both main and comparison reports) */

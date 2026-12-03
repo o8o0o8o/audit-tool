@@ -38,6 +38,7 @@ interface AnalyzeContext {
       incomingLinks?: Record<string, string[]>;
       urlsLeftUnloaded?: number;
       crawlFinished?: boolean;
+      crawlAborted?: { reason: string };
     };
   };
   crawlerEngine: {
@@ -302,11 +303,12 @@ class AuditOrchestrator {
       failedPages = [...discoveredData.failedPages, ...failedPages];
       recordUrlsLeft(results.pageData, cutByLimit, isMaskedUrl);
     }
-    results.pageData.crawlFinished = true;
+    // A crawl stopped by the pagination guard did not collect every link, so it resumes as unfinished.
+    results.pageData.crawlFinished = !results.pageData.crawlAborted;
 
     await AuditOrchestrator.#finishPageAnalysis(context, { alternatesErrors, isMultiLang, failedPages });
-    // A crash in the long post-crawl stretch resumes from this checkpoint, which must say the
-    // crawl finished, or the resume reads as one that lost its link frontier.
+    // A crash in the long post-crawl stretch resumes from this checkpoint, which must say whether
+    // the crawl finished, or a finished crawl reads on resume as one that lost its link frontier.
     await context.saveData?.();
   }
 

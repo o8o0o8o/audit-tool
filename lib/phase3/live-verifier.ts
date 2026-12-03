@@ -36,7 +36,7 @@ import { PaginationAnalyzer } from '../analyzers/seo/pagination-analyzer';
 import { withTimeout } from '../crawler/resilience';
 import { isFetchAllowed } from '../../validators';
 import { PhaseProgress } from '../utils/phase-progress';
-import { xRobotsDirectives } from '../utils';
+import { responseHeaderMap, xRobotsDirectives } from '../utils';
 import { isVisualFinding } from '../phase2/categorize';
 import {
   fetchTextFile,
@@ -439,21 +439,6 @@ export interface LiveSignals {
 function registrable(host: string): string {
   const parts = host.split('.');
   return parts.length <= 2 ? host : parts.slice(-2).join('.');
-}
-
-/**
- * Response headers by lowercased name. Repeats are joined with ", " as Playwright's `allHeaders()`
- * does, except X-Robots-Tag and Set-Cookie, joined with "\n": comma-joined, an unnamed X-Robots-Tag
- * directive would fall into the bot group of the header before it (see `xRobotsDirectives`).
- */
-export function responseHeaderMap(entries: Array<{ name: string; value: string }>): Record<string, string> {
-  const map: Record<string, string> = {};
-  for (const { name, value } of entries) {
-    const key = name.toLowerCase();
-    const separator = key === 'x-robots-tag' || key === 'set-cookie' ? '\n' : ', ';
-    map[key] = key in map ? `${map[key]}${separator}${value}` : value;
-  }
-  return map;
 }
 
 /**

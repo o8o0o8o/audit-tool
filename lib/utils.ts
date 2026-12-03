@@ -889,6 +889,21 @@ function xRobotsDirectives(header: string | null | undefined): Set<string> {
 }
 
 /**
+ * Response headers by lowercased name. Repeats are joined with ", " as Playwright's `allHeaders()`
+ * does, except X-Robots-Tag and Set-Cookie, joined with "\n": comma-joined, an unnamed X-Robots-Tag
+ * directive would fall into the bot group of the header before it (see `xRobotsDirectives`).
+ */
+function responseHeaderMap(entries: Array<{ name: string; value: string }>): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const { name, value } of entries) {
+    const key = name.toLowerCase();
+    const separator = key === 'x-robots-tag' || key === 'set-cookie' ? '\n' : ', ';
+    map[key] = key in map ? `${map[key]}${separator}${value}` : value;
+  }
+  return map;
+}
+
+/**
  * Count words in a text string.
  */
 function countWords(text: string): number {
@@ -1348,6 +1363,7 @@ export {
   truncateText,
   hasRobotsDirective,
   xRobotsDirectives,
+  responseHeaderMap,
   getFileNameFromUrl,
   isSameDomain,
   isFirstPartyHost,

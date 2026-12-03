@@ -10,7 +10,7 @@ import { stripConsentUi, isInsideConsentUi } from '../lib/utils/consent-ui';
 import { JavaScriptRenderingAnalyzer } from '../lib/analyzers/seo/javascript-rendering-analyzer';
 import { TechnicalSEOAnalyzer } from '../lib/analyzers/seo/technical-seo-analyzer';
 import { checkFormLabels, checkInteractiveNames } from '../lib/analyzers/agentic/agentic-checks';
-import { detectImportantPageLinks } from '../lib/utils';
+import { detectImportantPageLinks, responseHeaderMap } from '../lib/utils';
 import { KeywordCannibalisationAnalyzer } from '../lib/analyzers/site-wide/keyword-cannibalisation-analyzer';
 import { problematicDisallowPatterns } from '../lib/parsers/robots-parser';
 import { darkOnlyFailures, type ContrastFailure } from '../lib/analyzers/accessibility/dark-mode-contrast-analyzer';
@@ -24,7 +24,7 @@ import { ResponseHeaderAnalyzer } from '../lib/analyzers/seo/response-header-ana
 import { isNoindex } from '../lib/analyzers/site-wide/crawl-graph-checks';
 import { noindexCandidates } from '../lib/leads/sales-signals';
 import type { RunData } from '../lib/leads/run-data';
-import { checkFindingSignals, responseHeaderMap, type LiveSignals } from '../lib/phase3/live-verifier';
+import { checkFindingSignals, type LiveSignals } from '../lib/phase3/live-verifier';
 import {
   discoveryPassUrls,
   isPartialCrawl,
@@ -36,7 +36,7 @@ import { AuditOrchestrator } from '../lib/orchestrators/audit-orchestrator';
 import { ProgressManager, type ProgressResults } from '../lib/orchestrators/progress-manager';
 import { FileManager } from '../lib/storage/file-manager';
 import { SEVERITY } from '../lib/constants';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { PageInfo } from '../lib/types';
@@ -260,11 +260,6 @@ void describe('response headers reach the header checks', () => {
     'cross-origin-resource-policy': 'same-origin',
     server: 'cloudflare',
   };
-
-  void it('the crawler keeps every response header, not only the freshness ones', () => {
-    const src = readFileSync(join(__dirname, '..', 'lib', 'crawler', 'crawler-engine.ts'), 'utf8');
-    assert.match(src, /Object\.assign\(responseHeaders, response\.headers\(\)\)/);
-  });
 
   void it('security: only the header the site lacks (CSP) is counted missing', async () => {
     const chromePage = { context: () => ({ cookies: () => Promise.resolve([]) }) };

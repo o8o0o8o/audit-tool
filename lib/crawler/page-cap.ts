@@ -145,6 +145,18 @@ export function stopAtPageBudget(
   return true;
 }
 
+/** True when the crawl was asked to stop; the queued URLs it will not load are then recorded. */
+export function stopOnAbort(
+  pageData: { processedPages: Set<string>; urlsLeftUnloaded?: number },
+  queuedRest: string[],
+  aborted: boolean,
+  isMasked: (url: string) => boolean,
+): boolean {
+  if (!aborted) return false;
+  recordUrlsLeft(pageData, queuedRest, isMasked);
+  return true;
+}
+
 /** The URLs found through links that the second pass loads, and those `--limit` cut. */
 export function discoveryPassUrls(
   collected: Set<string>,

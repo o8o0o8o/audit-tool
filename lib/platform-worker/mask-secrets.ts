@@ -42,8 +42,15 @@ interface Span {
 }
 
 const HEADER_NAMES = 'proxy-authorization|authorization|set-cookie|cookie|x-api-key|x-auth-token|x-amz-security-token';
-const HEADER_LINE = new RegExp(`(?<![\\w-])(${HEADER_NAMES})\\\\?["']?\\s*:\\s*\\\\?["']?([^"'\\r\\n\\\\]*)`, 'gi');
-const HEADER_PAIR = new RegExp(`"name"\\s*:\\s*"(${HEADER_NAMES})"\\s*,\\s*"value"\\s*:\\s*"([^"\\\\]*)`, 'gi');
+// A value runs on across a JSON-escaped newline (the two characters `\n`): repeated Set-Cookie
+// headers are stored joined with "\n", and each cookie after the first must be masked too.
+const HEADER_LINE = new RegExp(
+  `(?<![\\w-])(${HEADER_NAMES})\\\\?["']?\\s*:\\s*\\\\?["']?((?:[^"'\\r\\n\\\\]|\\\\n)*)`,
+  'gi',
+);
+const HEADER_PAIR = new RegExp(`"name"\\s*:\\s*"(${HEADER_NAMES})"\\s*,\\s*"value"\\s*:\\s*"((?:[^"\\\\]|\\\\n)*)`, 'gi');
+/** The JSON escape that joins repeated headers; a span never includes it (spans hold no `\`). */
+const ESCAPED_NEWLINE = '\\n';
 const COOKIE_ATTRS = /^(path|domain|expires|max-age|samesite|secure|httponly|priority|partitioned|version)$/i;
 const TOKEN_CHARS = /^[A-Za-z0-9._~%+/=-]+$/;
 
@@ -67,14 +74,21 @@ function secretLike(v: string): boolean {
 function headerSpans(name: string, value: string, at: number, cs: number, out: Span[]): void {
   const n = name.toLowerCase();
   if (n === 'cookie' || n === 'set-cookie') {
-    for (const p of value.matchAll(/([^=;\s]+)=([^;]*)/g)) {
-      const v = p[2]!.trimEnd();
-      if (!v || COOKIE_ATTRS.test(p[1]!)) continue;
-      const s = at + p.index + p[1]!.length + 1;
-      out.push({ cs, s, e: s + v.length, id: n });
+    // One header per piece: "a=1; Path=/\nb=2" holds two cookies.
+    let offset = 0;
+    for (const piece of value.split(ESCAPED_NEWLINE)) {
+      for (const p of piece.matchAll(/([^=;\s]+)=([^;]*)/g)) {
+        const v = p[2]!.trimEnd();
+        if (!v || COOKIE_ATTRS.test(p[1]!)) continue;
+        const s = at + offset + p.index + p[1]!.length + 1;
+        out.push({ cs, s, e: s + v.length, id: n });
+      }
+      offset += piece.length + ESCAPED_NEWLINE.length;
     }
     return;
   }
+  // Other headers are not repeated; the value ends where an escape starts.
+  value = value.split('\\')[0]!;
   if (n === 'authorization' || n === 'proxy-authorization') {
     const m = /^((?:Bearer|Basic|Token|Digest|Negotiate|ApiKey)\s+)?(.*)$/i.exec(value)!;
     const rest = m[2]!.trimEnd();

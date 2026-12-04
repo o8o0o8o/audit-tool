@@ -1030,10 +1030,12 @@ class ProgressManager {
       };
     }
 
-    // Strip response object (headers are large and rarely used)
+    // Strip response headers (large, and they hold Set-Cookie values). Every reader runs during the
+    // crawl; a 200 HTML page has them removed there, but an error page returns before that step.
     if (page.response?.headers) {
       delete page.response;
     }
+    delete page.responseHeaders;
 
     // Strip redirect chain (keep only count and final status)
     if (page.redirectChain && Array.isArray(page.redirectChain)) {

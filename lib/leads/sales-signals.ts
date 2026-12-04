@@ -14,6 +14,7 @@ import { okPages, formatDateParts, type RunData, type RunPage } from './run-data
 import { trackingCookies, type TrackingCookie } from './tracking-cookies';
 import { isMoneyPath } from './page-selector';
 import { vendorOf } from './csp';
+import { xRobotsDirectives } from '../utils';
 import type { EolHit, StackProfile } from './types';
 
 /** Finding types the truth gate knows how to confirm. Anything else stays in the full audit. */
@@ -440,7 +441,7 @@ export function noindexCandidates(run: RunData): NoindexCandidate[] {
   for (const page of okPages(run)) {
     const meta = page.indexability?.metaRobots ?? null;
     const header = page.indexability?.xRobotsTag ?? null;
-    const noindex = page.indexability?.hasNoindexTag === true || /noindex/i.test(header ?? '');
+    const noindex = page.indexability?.hasNoindexTag === true || xRobotsDirectives(header).has('noindex');
     if (!noindex) continue;
     let pathname: string;
     try {

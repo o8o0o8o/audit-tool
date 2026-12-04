@@ -117,14 +117,25 @@ void test('dark mode: skipped when unsupported, emulation restored when scanned'
   const page: DarkModePage = {
     evaluate: <T>() => {
       n++;
+      // The light scan runs first and passes; the failure only exists with the dark scheme on.
+      const dark = emulated[emulated.length - 1] === 'dark';
       return Promise.resolve(
         (n === 1
           ? { mediaRules: 2, colorSchemeMeta: false, colorSchemeCss: false }
           : {
               checked: 10,
-              failures: [
-                { text: 'Hi <b>', selector: 'p', ratio: 1.8, fg: 'rgb(0, 0, 0)', bg: 'rgb(20, 20, 20)', large: false },
-              ],
+              failures: dark
+                ? [
+                    {
+                      text: 'Hi <b>',
+                      selector: 'p',
+                      ratio: 1.8,
+                      fg: 'rgb(0, 0, 0)',
+                      bg: 'rgb(20, 20, 20)',
+                      large: false,
+                    },
+                  ]
+                : [],
             }) as T,
       );
     },

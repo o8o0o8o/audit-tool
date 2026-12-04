@@ -1,4 +1,4 @@
-import { getHeader, normalizeUrlForComparison, hasRobotsDirective } from '../../utils';
+import { getHeader, normalizeUrlForComparison, hasRobotsDirective, xRobotsDirectives } from '../../utils';
 import type { ChromePage, ParsedPage } from '../../types';
 
 class IndexabilityAnalyzer {
@@ -57,13 +57,14 @@ class IndexabilityAnalyzer {
 
     if (xRobotsTag) {
       indexabilityData.xRobotsTag = xRobotsTag.toLowerCase();
+      const headerDirectives = xRobotsDirectives(xRobotsTag);
 
-      if (hasRobotsDirective(xRobotsTag, 'noindex')) {
+      if (headerDirectives.has('noindex')) {
         indexabilityData.isIndexable = false;
         indexabilityData.hasNoindexTag = true;
         indexabilityData.blockingFactors.push('X-Robots-Tag: noindex');
       }
-      if (hasRobotsDirective(xRobotsTag, 'nofollow')) {
+      if (headerDirectives.has('nofollow')) {
         indexabilityData.hasNofollowTag = true;
         indexabilityData.warnings.push('X-Robots-Tag: nofollow');
       }

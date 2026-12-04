@@ -858,6 +858,51 @@ function hasRobotsDirective(directiveString: string, directive: string): boolean
   return directiveString.toLowerCase().includes(directive.toLowerCase());
 }
 
+const VALUED_ROBOTS_DIRECTIVES = new Set([
+  'unavailable_after',
+  'max-snippet',
+  'max-image-preview',
+  'max-video-preview',
+]);
+
+/**
+ * Directive names an X-Robots-Tag header gives Google's main crawler: those with no bot name plus
+ * those after `googlebot:`. Repeated headers (joined with newlines) each start unnamed.
+ * https://developers.google.com/search/docs/crawling-indexing/robots-meta-tag#xrobotstag
+ */
+function xRobotsDirectives(header: string | null | undefined): Set<string> {
+  const directives = new Set<string>();
+  for (const line of (header ?? '').toLowerCase().split('\n')) {
+    let group: string | null = null;
+    for (const token of line.split(',')) {
+      let directive = token.trim();
+      const named = /^([a-z][a-z0-9_-]*)\s*:\s*(.*)$/.exec(directive);
+      if (named && !VALUED_ROBOTS_DIRECTIVES.has(named[1])) {
+        group = named[1];
+        directive = named[2];
+      }
+      const name = directive.split(':')[0].trim();
+      if (name && (group === null || group === 'googlebot')) directives.add(name);
+    }
+  }
+  return directives;
+}
+
+/**
+ * Response headers by lowercased name. Repeats are joined with ", " as Playwright's `allHeaders()`
+ * does, except X-Robots-Tag and Set-Cookie, joined with "\n": comma-joined, an unnamed X-Robots-Tag
+ * directive would fall into the bot group of the header before it (see `xRobotsDirectives`).
+ */
+function responseHeaderMap(entries: Array<{ name: string; value: string }>): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const { name, value } of entries) {
+    const key = name.toLowerCase();
+    const separator = key === 'x-robots-tag' || key === 'set-cookie' ? '\n' : ', ';
+    map[key] = key in map ? `${map[key]}${separator}${value}` : value;
+  }
+  return map;
+}
+
 /**
  * Count words in a text string.
  */
@@ -893,6 +938,16 @@ function isNonContentPage(url: string): boolean {
 }
 
 /**
+ * A privacy-policy link in the languages sites are commonly published in, by its address or its
+ * text: privacy (en, nl, it), Datenschutz (de), confidentialité / données personnelles (fr),
+ * privacidad (es), privacidade (pt), prywatność (pl), integritet (sv), personvern (no),
+ * privatliv (da), tietosuoja (fi), osobních údajů (cs), gizlilik (tr), конфиденциальност (ru),
+ * プライバシー / 個人情報 (ja), 隐私 / 隱私 (zh), 개인정보 (ko). Accents are optional in addresses.
+ */
+const PRIVACY_LINK =
+  /privacy|datenschutz|confidentialit[eé]|donn[eé]es[-_ ]personnelles|privacidad|privacidade|prywatno[sś][cć]|integritet|personvern|privatliv|tietosuoja|osobn[ií]ch[-_ ][uú]daj|gizlilik|конфиденциальност|プライバシー|個人情報|隐私|隱私|개인정보/i;
+
+/**
  * Detect important page links (about, contact, privacy, terms, etc.)
  * from parsed HTML. Used by E-E-A-T, cookie consent, and analytics analyzers.
  */
@@ -924,7 +979,7 @@ function detectImportantPageLinks(parsedPage: {
     if (/contact|get.in.touch/i.test(href) || /contact/i.test(text)) {
       result.hasContactInfo = true;
     }
-    if (/privacy/i.test(href) || /privacy/i.test(text)) {
+    if (PRIVACY_LINK.test(href) || PRIVACY_LINK.test(text)) {
       result.hasPrivacyPolicy = true;
     }
     if (/terms|tos|conditions/i.test(href) || /terms/i.test(text)) {
@@ -1307,6 +1362,8 @@ export {
   extractMetaTags,
   truncateText,
   hasRobotsDirective,
+  xRobotsDirectives,
+  responseHeaderMap,
   getFileNameFromUrl,
   isSameDomain,
   isFirstPartyHost,

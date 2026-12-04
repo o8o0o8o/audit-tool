@@ -191,6 +191,15 @@ export interface CrawlResults {
       series?: string;
     };
     truncatedPaginationSeries?: Record<string, number>;
+    /** Queued URLs a full audit did not load because of its page budget or `--limit`, across resumes. */
+    urlsLeftUnloaded?: number;
+    /**
+     * Both crawl passes of a full audit ran to the end. Cleared when a page is loaded, so a checkpoint
+     * saved mid-crawl does not read as finished; a resume that only skips loaded pages keeps it.
+     */
+    crawlFinished?: boolean;
+    /** Resumed from a checkpoint saved mid-crawl: links on pages loaded before the restart were not kept. */
+    frontierLost?: boolean;
   };
   cruxData?: CrUXFieldData | null;
   /** Effective throttle profile applied during the crawl — recorded so the live

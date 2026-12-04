@@ -173,6 +173,18 @@ export function scanTextContrast(): ContrastScan {
   return { checked, failures };
 }
 
+/**
+ * Dark-scheme failures the light scheme does not have. An element that fails with the same text
+ * and the same colours in both schemes is not a dark-theme problem: the (light) contrast check
+ * already reports it. Without a light scan every dark failure is kept.
+ */
+export function darkOnlyFailures(dark: ContrastScan, light: ContrastScan | null): ContrastScan {
+  if (!light) return dark;
+  const key = (f: ContrastFailure) => `${f.selector}|${f.text}|${f.fg}|${f.bg}`;
+  const inLight = new Set(light.failures.map(key));
+  return { checked: dark.checked, failures: dark.failures.filter((f) => !inLight.has(key(f))) };
+}
+
 export function darkModeContrastIssues(scan: ContrastScan): Issue[] {
   if (scan.failures.length === 0) return [];
   const examples = [...scan.failures]
@@ -201,6 +213,12 @@ export class DarkModeContrastAnalyzer {
       return { issues: [] as Issue[], warnings, info: null };
     }
     if (!supportsDarkMode(support)) return { issues: [] as Issue[], warnings, info: { support, scanned: false } };
+    let lightScan: ContrastScan | null;
+    try {
+      lightScan = await page.evaluate(scanTextContrast);
+    } catch {
+      lightScan = null;
+    }
     let scan: ContrastScan | null;
     try {
       await page.emulateMedia({ colorScheme: 'dark' });
@@ -215,10 +233,11 @@ export class DarkModeContrastAnalyzer {
         /* ignore */
       }
     }
+    const darkOnly = scan ? darkOnlyFailures(scan, lightScan) : null;
     return {
-      issues: scan ? darkModeContrastIssues(scan) : [],
+      issues: darkOnly ? darkModeContrastIssues(darkOnly) : [],
       warnings,
-      info: { support, scanned: !!scan, checked: scan?.checked ?? 0, failures: scan?.failures.length ?? 0 },
+      info: { support, scanned: !!scan, checked: scan?.checked ?? 0, failures: darkOnly?.failures.length ?? 0 },
     };
   }
 }

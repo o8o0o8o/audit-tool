@@ -6,6 +6,7 @@
 import { SEVERITY, THRESHOLDS } from '../../constants';
 import { getFileNameFromUrl, formatBytes } from '../../utils';
 import type { Issue, ChromePage, ParsedPage, PageInfo, NetworkRequest } from '../../types';
+import { isInsideConsentUi } from '../../utils/consent-ui';
 
 interface BlockingCSSEntry {
   href: string | undefined;
@@ -298,6 +299,8 @@ class CriticalPathAnalyzer {
     // Inline styles
     const styles = parsedPage.querySelectorAll('style');
     for (const style of styles) {
+      // A consent manager's injected stylesheet (OneTrust's ~110 KB <style id="onetrust-style">) is not the site's CSS.
+      if (isInsideConsentUi(style)) continue;
       const size = style.textContent?.length || 0;
       inlineCSSSize += size;
       inlineCSS.push({ size });

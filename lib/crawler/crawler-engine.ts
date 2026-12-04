@@ -34,7 +34,7 @@ import type {
 } from './crawler-types';
 
 import { SEVERITY, THRESHOLDS, VIEWPORT, CRAWL_SETTINGS, DEFAULT_USER_AGENT } from '../constants';
-import { analyzeUrlStructure, normalizeUrlForComparison } from '../utils';
+import { analyzeUrlStructure, normalizeUrlForComparison, responseHeaderMap } from '../utils';
 import { computeContentHash } from '../utils/content-hash';
 import { escapeHtml } from '../reports/html-utils';
 import { loadConfig } from '../config-loader';
@@ -84,6 +84,8 @@ function pageBudgetMs(url: string, origin: string): number {
  *  to avoid OOM from an unbounded or decompression-bomb response. */
 const BUFFERABLE_RESOURCE_TYPES = new Set(['document', 'script', 'stylesheet', 'xhr', 'fetch']);
 
+const HEADERS_TIMEOUT_MS = 5000;
+
 // Extracted modules
 import {
   getBackoffDelay,
@@ -118,6 +120,7 @@ import { browserIssueFindings, trackBrowserIssues } from '../analyzers/seo/brows
 import { axeIssues } from '../analyzers/accessibility/axe-findings';
 import { PaginationAnalyzer } from '../analyzers/seo/pagination-analyzer';
 import { RepresentativeSampler } from './representative-sampler';
+import { stopAtPageBudget, stopOnAbort } from './page-cap';
 
 import type { Issue } from '../types';
 
@@ -732,17 +735,24 @@ class CrawlerEngine {
     const browserIssues = issueTracker.results();
     await issueTracker.cleanup();
 
-    // Capture response headers for freshness analysis
+    // Capture every response header (Playwright gives lowercase names). The security, CSP,
+    // Permissions-Policy, cross-origin, X-Robots-Tag, Content-Language and technology checks all
+    // read them; keeping only the freshness headers made each of those see "missing" on every
+    // site. They live in memory only: stripMetaAndResponse() drops them before a page is saved.
+    // Repeated X-Robots-Tag / Set-Cookie headers are joined with "\n" as in Phase 3, so an unnamed
+    // directive is not read as part of the bot group before it. headersArray() is a protocol round
+    // trip that can wait for the end of the load, so it is bounded; headers() is the comma-joined
+    // map the client already holds.
     const responseHeaders: Record<string, string | undefined> = {};
     if (response) {
-      const headers = response.headers();
-      responseHeaders['last-modified'] = headers['last-modified'];
-      responseHeaders['cache-control'] = headers['cache-control'];
-      responseHeaders['etag'] = headers['etag'];
-      responseHeaders['age'] = headers['age'];
-      responseHeaders['date'] = headers['date'];
-      responseHeaders['expires'] = headers['expires'];
-      responseHeaders['content-type'] = headers['content-type'];
+      try {
+        Object.assign(
+          responseHeaders,
+          responseHeaderMap(await withTimeout(response.headersArray(), HEADERS_TIMEOUT_MS, 'headersArray timeout')),
+        );
+      } catch {
+        Object.assign(responseHeaders, response.headers());
+      }
     }
 
     // Capture the served HTML (pre-JS response body) — the floor of what every
@@ -942,7 +952,7 @@ class CrawlerEngine {
       // `batchSize` is the step: normally `concurrency`, smaller when the page budget cuts a batch short.
       for (let batchStart = 0, batchSize = concurrency; batchStart < pagesToCrawl.length; batchStart += batchSize) {
         // Check for graceful / force shutdown
-        if (abortRequested || forceQuit) {
+        if (stopOnAbort(results.pageData, pagesToCrawl.slice(batchStart), abortRequested || forceQuit, isMaskedUrl)) {
           console.log('   Saving checkpoint before exit...');
           break;
         }
@@ -963,8 +973,8 @@ class CrawlerEngine {
         // passes, including a redirect and the page it leads to.
         const maxPages = this.#options.maxPages;
         const budgetLeft = maxPages ? maxPages - results.pageData.processedPages.size : Infinity;
-        if (budgetLeft <= 0) {
-          console.log(`   Page budget of ${maxPages} reached; ${pagesToCrawl.length - batchStart} URL(s) not loaded.`);
+        if (stopAtPageBudget(results.pageData, pagesToCrawl.slice(batchStart), maxPages, isMaskedUrl)) {
+          console.log(`   Page budget of ${maxPages} reached; ${results.pageData.urlsLeftUnloaded} URL(s) not loaded.`);
           break;
         }
 
@@ -990,6 +1000,7 @@ class CrawlerEngine {
               return { url, skipped: true };
             }
 
+            results.pageData.crawlFinished = false;
             const startTime = Date.now();
             const pageResult = await this.#crawlSinglePage({
               url,
@@ -1059,7 +1070,7 @@ class CrawlerEngine {
 
         // Force quit (2nd Ctrl+C) hit during this batch: stop now and let the
         // loop unwind to `finally` so the caller can persist what we have.
-        if (forceQuit) {
+        if (stopOnAbort(results.pageData, pagesToCrawl.slice(batchEnd), forceQuit, isMaskedUrl)) {
           console.log('   Force quit — saving checkpoint before exit...');
           break;
         }

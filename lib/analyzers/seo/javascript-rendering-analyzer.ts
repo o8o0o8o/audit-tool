@@ -6,6 +6,7 @@
 import { SEVERITY } from '../../constants';
 import { isInternalLink, countLazyLoadingPatterns, countWords, calcPercent } from '../../utils';
 import { TechnologyDetector } from './technology-detector';
+import { stripConsentUi } from '../../utils/consent-ui';
 import type { Issue, PageInfo } from '../../types';
 
 class JavaScriptRenderingAnalyzer {
@@ -35,8 +36,10 @@ class JavaScriptRenderingAnalyzer {
     };
 
     // Get raw and rendered content
-    const rawHtml = pageData.rawHtml ?? '';
-    const renderedHtml = pageData.renderedHtml ?? pageData.html ?? '';
+    // A consent manager's banner is injected by its script on every page; it is not the
+    // site's content, so it must not count as "content rendered by JavaScript".
+    const rawHtml = stripConsentUi(pageData.rawHtml ?? '');
+    const renderedHtml = stripConsentUi(pageData.renderedHtml ?? pageData.html ?? '');
 
     info.rawContentLength = rawHtml.length;
     info.renderedContentLength = renderedHtml.length;

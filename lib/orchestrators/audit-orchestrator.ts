@@ -36,6 +36,9 @@ interface AnalyzeContext {
       total?: number;
       isMultiLang?: boolean;
       incomingLinks?: Record<string, string[]>;
+      urlsLeftUnloaded?: number;
+      crawlFinished?: boolean;
+      crawlAborted?: { reason: string };
     };
   };
   crawlerEngine: {
@@ -50,6 +53,8 @@ interface AnalyzeContext {
   };
   incomingLinksTracking: Map<string, Set<string>>;
   saveError: SaveErrorFn;
+  /** Writes a checkpoint; a full audit calls it once its crawl has finished. */
+  saveData?: () => Promise<void>;
   /** `--limit`: also caps the "missing from sitemap" pass; the crawler's page budget (2N) caps the total. */
   limit?: number | null;
   /** A page cap is on: the pages found through links are loaded spread over templates, not in the order found. */
@@ -156,7 +161,8 @@ import { ContentGapAnalyzer } from '../analyzers/site-wide/content-gap-analyzer'
 import { LinkingOpportunityAnalyzer } from '../analyzers/site-wide/linking-opportunity-analyzer';
 import { DNSIPv6Analyzer } from '../analyzers/performance/dns-ipv6-analyzer';
 import { normalizeUrlForComparison } from '../utils';
-import { orderForCoverage, templateCounts } from '../crawler/page-cap';
+import { discoveryPassUrls, recordUrlsLeft } from '../crawler/page-cap';
+import { isMaskedUrl } from '../crawler/crawler-engine';
 
 /**
  * Total pages this run actually attempted — success + error, across both the
@@ -276,12 +282,13 @@ class AuditOrchestrator {
     if (collectedURLs.size) {
       console.log('Crawling pages that are missing in sitemap...');
 
+      const { toCrawl, cutByLimit } = discoveryPassUrls(collectedURLs, {
+        limit: context.limit,
+        coverageOrder: context.coverageOrder,
+        processed: results.pageData.processedPages,
+      });
       const discoveredData = await crawlerEngine.crawlPages({
-        pagesToCrawl: context.limit
-          ? Array.from(collectedURLs).slice(0, context.limit)
-          : context.coverageOrder
-            ? orderForCoverage(collectedURLs, { seen: templateCounts(results.pageData.processedPages) })
-            : Array.from(collectedURLs),
+        pagesToCrawl: toCrawl,
         collectedURLs,
         uniquePages,
         crawlFrontierKeys,
@@ -294,9 +301,15 @@ class AuditOrchestrator {
       alternatesErrors = [...alternatesErrors, ...discoveredData.alternatesErrors];
       isMultiLang = isMultiLang || discoveredData.isMultiLang;
       failedPages = [...discoveredData.failedPages, ...failedPages];
+      recordUrlsLeft(results.pageData, cutByLimit, isMaskedUrl);
     }
+    // A crawl stopped by the pagination guard did not collect every link, so it resumes as unfinished.
+    results.pageData.crawlFinished = !results.pageData.crawlAborted;
 
     await AuditOrchestrator.#finishPageAnalysis(context, { alternatesErrors, isMultiLang, failedPages });
+    // A crash in the long post-crawl stretch resumes from this checkpoint, which must say whether
+    // the crawl finished, or a finished crawl reads on resume as one that lost its link frontier.
+    await context.saveData?.();
   }
 
   /**
@@ -518,7 +531,7 @@ class AuditOrchestrator {
     // memory (progress-manager evicts to avoid OOM); the caller only reloads them
     // right before runSiteWideValidation runs, so checking here produced false
     // "not crawled" / silently-skipped-orphan results for pages that were in fact
-    // crawled fine. See #reportOrphanedPages / #reconcileSitemapStatusCodes.
+    // crawled fine. See reportOrphanedPages / #reconcileSitemapStatusCodes.
 
     // Per-URL PSI lab data for representative pages (A4). No-op when --perf is
     // off, evidence capture is disabled, or no pages were sampled.
@@ -737,7 +750,12 @@ class AuditOrchestrator {
     }
   }
 
-  static #reportOrphanedPages(pages: Record<string, PageInfo>, saveError: SaveErrorFn) {
+  static reportOrphanedPages(
+    pages: Record<string, PageInfo>,
+    saveError: SaveErrorFn,
+    { sampledCrawl }: { sampledCrawl?: boolean } = {},
+  ) {
+    if (sampledCrawl) return;
     let orphanedPagesCount = 0;
 
     for (const url in pages) {
@@ -781,7 +799,13 @@ class AuditOrchestrator {
     /** `probeUncrawledSitemapUrls`: check a sample of sitemap URLs the crawl never reached (not in lead scans). */
     /** `sitemapUrlsBeyondLimit`: sitemap URLs `--limit` cut before the crawl, probed with the rest. */
     /** `singlePage`: one page was crawled; skip the checks that compare pages or read the link graph. */
-    options: { probeUncrawledSitemapUrls?: boolean; sitemapUrlsBeyondLimit?: string[]; singlePage?: boolean } = {},
+    /** `sampledCrawl`: only part of the site was crawled (lead scan, sitemap URLs left out by a page cap / `--limit`, queued URLs the crawl stopped before loading, or a resume that lost the link frontier); no orphan claims. */
+    options: {
+      probeUncrawledSitemapUrls?: boolean;
+      sitemapUrlsBeyondLimit?: string[];
+      singlePage?: boolean;
+      sampledCrawl?: boolean;
+    } = {},
   ) {
     // Load analysis config for analyzers that support configurable thresholds
     const config = loadConfig();
@@ -830,7 +854,10 @@ class AuditOrchestrator {
       },
       {
         name: 'Link Depth & Architecture',
-        run: () => LinkDepthAnalyzer.analyze(pageData.pages, pageData.incomingLinks ?? {}, origin),
+        run: () =>
+          LinkDepthAnalyzer.analyze(pageData.pages, pageData.incomingLinks ?? {}, origin, {
+            sampledCrawl: options.sampledCrawl === true,
+          }),
       },
       {
         name: 'URL Architecture (Site-Wide)',
@@ -1013,8 +1040,10 @@ class AuditOrchestrator {
     // they read the fully-reloaded page set, not a partially-evicted one.
     // A single-page audit reports "not in sitemap" itself (#crawlSinglePage); "no incoming links"
     // means nothing on one page, where no other page was crawled.
+    // A partial crawl (quick scan, page cap, --limit, a resume that lost its link frontier) did not
+    // load the pages that may link here.
     if (!options.singlePage) {
-      AuditOrchestrator.#reportOrphanedPages(pageData.pages, saveError);
+      AuditOrchestrator.reportOrphanedPages(pageData.pages, saveError, { sampledCrawl: options.sampledCrawl });
       AuditOrchestrator.#reportPagesMissingFromSitemap(pageData.pages, sitemapUrls, saveError);
     }
     await AuditOrchestrator.#reconcileSitemapStatusCodes(

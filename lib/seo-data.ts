@@ -32,8 +32,10 @@ import { parse } from 'node-html-parser';
 import {
   HELD_SITEMAP_FILE,
   fullAuditPageBudget,
+  isPartialCrawl,
   orderForCoverage,
   resolvePageCap,
+  resumeLosesFrontier,
   sitemapShare,
   type PageCapInfo,
 } from './crawler/page-cap';
@@ -406,6 +408,15 @@ class SEOData {
       if (this.#passive) this.#results.passive = true;
       if (this.#publicProfile) this.#results.publicProfile = true;
       if (this.#page) this.#results.singlePage ??= { url: this.#page };
+      const pageData = this.#results.pageData;
+      if (
+        resumeLosesFrontier({
+          restoredPages: pageData.processedPages.size,
+          crawlFinished: pageData.crawlFinished === true,
+        })
+      ) {
+        pageData.frontierLost = true;
+      }
     } catch (error: unknown) {
       const err = error as Error;
       console.error(`\n❌ ERROR restoring progress:`, err.message);
@@ -612,6 +623,7 @@ class SEOData {
       crawlerEngine: this.#crawler as unknown as Parameters<typeof AuditOrchestrator.analyzePages>[0]['crawlerEngine'],
       incomingLinksTracking: this.#incomingLinksTracking,
       saveError: this.saveError.bind(this) as Parameters<typeof AuditOrchestrator.analyzePages>[0]['saveError'],
+      saveData: this.saveData.bind(this),
       resultsDir: this.resultsDir,
       origin: this.origin,
       limit: this.#limit,
@@ -833,6 +845,14 @@ class SEOData {
         probeUncrawledSitemapUrls: !this.#lead && !this.#page,
         sitemapUrlsBeyondLimit: this.#sitemapUrlsBeyondLimit,
         singlePage: this.#page !== null,
+        // Lead scans load a fixed sample; a page cap or --limit leaves sitemap URLs out or stops
+        // with found URLs still queued; a resume of an unfinished crawl lost the links it had found.
+        sampledCrawl: isPartialCrawl({
+          lead: this.#lead,
+          sitemapUrlsHeld: this.#sitemapUrlsBeyondLimit.length,
+          urlsLeftUnloaded: this.#results.pageData.urlsLeftUnloaded ?? 0,
+          frontierLost: this.#results.pageData.frontierLost === true,
+        }),
       },
     );
 

@@ -10,8 +10,8 @@ import { CRAWL_SETTINGS, SEVERITY } from '../../constants';
 import { removeTrailingSlash, hasRobotsDirective, getPaginationSeriesKey, shortenUrl, createSafeFilename } from '../../utils';
 import type { ChromePage, ParsedPage, Issue, PageInfo, PaginationProbeResult } from '../../types';
 
-/** Query parameters that carry the page number of a paginated list. */
-const PAGE_PARAMS = ['page', 'p', 'pg', 'paged'];
+/** Query parameters (lowercased) that carry the page number or offset of a paginated list. */
+const PAGE_PARAMS = new Set(['page', 'p', 'pg', 'paged', 'pagenum', 'start', 'offset']);
 
 /**
  * Verdict for the active "next"-control probe. The finding's premise is that a
@@ -23,9 +23,10 @@ const PAGE_PARAMS = ['page', 'p', 'pg', 'paged'];
  * never-changed signals indicate broken (infinite) pagination.
  */
 /**
- * Check if canonical matches current URL
+ * Check if the canonical names this page. `currentPage` is the page number the
+ * analyzer detected; a dropped parameter holding it means the canonical is another page.
  */
-export function canonicalNamesPage(canonical: string | null, url: string): boolean {
+export function canonicalNamesPage(canonical: string | null, url: string, currentPage: number | null = null): boolean {
   if (!canonical) return false;
 
   try {
@@ -34,22 +35,34 @@ export function canonicalNamesPage(canonical: string | null, url: string): boole
 
     if (canonicalUrl.origin !== currentUrl.origin) return false;
     if (removeTrailingSlash(canonicalUrl.pathname) !== removeTrailingSlash(currentUrl.pathname)) return false;
-
-    // The canonical may drop parameters that do not change the content
-    // (`/blog/?i=0&page=3` → `/blog/?page=3`): it still names this page as
-    // long as every parameter it keeps has this URL's value and it keeps the
-    // page number.
-    for (const [key, value] of canonicalUrl.searchParams) {
-      if (currentUrl.searchParams.get(key) !== value) return false;
-    }
-    for (const key of PAGE_PARAMS) {
-      const current = currentUrl.searchParams.get(key);
-      if (current !== null && canonicalUrl.searchParams.get(key) !== current) return false;
-    }
-    return true;
+    return canonicalQueryNamesPage(canonicalUrl, currentUrl, currentPage);
   } catch {
     return false;
   }
+}
+
+/**
+ * The canonical may drop parameters that do not change the content
+ * (`/blog/?i=0&page=3` → `/blog/?page=3`): it still names this page as
+ * long as every parameter it keeps has this URL's value and no parameter
+ * it drops is a page or offset parameter (any case). When the canonical
+ * shows no page number of its own (in its path or a kept page parameter),
+ * a dropped parameter holding the page number (`?pageNumber=3`) is one too.
+ */
+function canonicalQueryNamesPage(canonicalUrl: URL, currentUrl: URL, currentPage: number | null): boolean {
+  for (const [key, value] of canonicalUrl.searchParams) {
+    if (currentUrl.searchParams.get(key) !== value) return false;
+  }
+  const canonicalShowsPage =
+    currentPage === null ||
+    [...canonicalUrl.searchParams.keys()].some((key) => PAGE_PARAMS.has(key.toLowerCase())) ||
+    PaginationAnalyzer.analyzeUrlPagination(canonicalUrl.href).currentPage === currentPage;
+  for (const [key, value] of currentUrl.searchParams) {
+    if (canonicalUrl.searchParams.get(key) === value) continue;
+    if (PAGE_PARAMS.has(key.toLowerCase())) return false;
+    if (!canonicalShowsPage && value === String(currentPage)) return false;
+  }
+  return true;
 }
 
 export function isSuspectedInfinitePagination(p: {
@@ -162,7 +175,7 @@ class PaginationAnalyzer {
     if (canonical) {
       paginationData.hasCanonical = true;
       const canonicalHref = canonical.getAttribute('href');
-      paginationData.canonicalPointsToSelf = canonicalNamesPage(canonicalHref ?? null, url);
+      paginationData.canonicalPointsToSelf = canonicalNamesPage(canonicalHref ?? null, url, paginationData.currentPage);
     }
 
     // 7. Detect the "next" control and whether it is JS-driven (no static href).

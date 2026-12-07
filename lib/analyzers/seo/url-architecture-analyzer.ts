@@ -5,7 +5,7 @@
 
 import { SEVERITY } from '../../constants';
 import { TRACKING_PARAMS, analyzeUrlStructure, getPathSegments, shortenUrl, formatSampleList } from '../../utils';
-import type { Issue, PageInfo } from '../../types';
+import type { Issue, PageInfo, ParsedPage } from '../../types';
 import { withPages } from '../../utils/page-links';
 
 class UrlArchitectureAnalyzer {
@@ -14,9 +14,10 @@ class UrlArchitectureAnalyzer {
    * @param {string} url - Page URL
    * @param {Object} pageData - Page data object
    * @param {string} origin - Site origin
+   * @param {ParsedPage} parsedPage - Rendered page; holds the canonical before pageData.canonical is set
    * @returns {Object} Analysis results with issues array
    */
-  static analyze(url: string, pageData: PageInfo, origin: string) {
+  static analyze(url: string, pageData: PageInfo, origin: string, parsedPage?: ParsedPage) {
     const issues: { type: string; message: string; detail?: string; severity: string; value?: number | string[] }[] =
       [];
 
@@ -127,10 +128,11 @@ class UrlArchitectureAnalyzer {
       // www/non-www: the host the audit was started from says nothing (the
       // crawl follows the site's own redirect), so compare the page's host with
       // the host its canonical names. Only a www-variant mismatch counts.
-      if (typeof pageData.canonical === 'string' && pageData.canonical) {
+      const canonical = parsedPage?.querySelector('link[rel="canonical"]')?.getAttribute('href') ?? pageData.canonical;
+      if (typeof canonical === 'string' && canonical) {
         let canonicalHost = '';
         try {
-          canonicalHost = new URL(pageData.canonical, url).hostname;
+          canonicalHost = new URL(canonical, url).hostname;
         } catch {
           /* unparseable canonical: reported elsewhere */
         }

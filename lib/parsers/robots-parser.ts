@@ -4,7 +4,7 @@
  * Includes comprehensive SEO validation and best practices checks
  */
 
-import { SEVERITY, THRESHOLDS } from '../constants';
+import { SEVERITY, SEVERITY_ORDER, THRESHOLDS } from '../constants';
 import { formatBytes, readResponseTextCapped } from '../utils';
 import { fetchTextViaBrowser } from '../crawler/browser-fetch';
 import { describeBlockedResponse, fetchWithRetryAfter } from '../utils/blocked-fetch';
@@ -80,6 +80,244 @@ interface RobotsResult {
   };
 }
 
+type RobotsFinding = RobotsResult['errors'][number];
+
+interface ParseStop {
+  line: number;
+  sitemapsLeftOut: number;
+}
+
+// Most items one finding's detail names before "and N more".
+const MAX_LISTED = 5;
+
+function listFirst(items: string[], separator: string): string {
+  const shown = items.slice(0, MAX_LISTED).join(separator);
+  return items.length > MAX_LISTED ? `${shown} and ${items.length - MAX_LISTED} more` : shown;
+}
+
+function stripComment(rawLine: string): string {
+  const commentIndex = rawLine.indexOf('#');
+  return (commentIndex >= 0 ? rawLine.slice(0, commentIndex) : rawLine).trim();
+}
+
+/** Parse field:value (handle both "field: value" and "field:value"); null when there is no colon. */
+function splitDirective(line: string): { field: string; value: string } | null {
+  const colonIndex = line.indexOf(':');
+  if (colonIndex === -1) return null;
+  return { field: line.slice(0, colonIndex).toLowerCase().trim(), value: line.slice(colonIndex + 1).trim() };
+}
+
+/** The non-empty Sitemap values of the file, with their 1-based line numbers. */
+function sitemapLines(rawLines: string[]): Array<{ url: string; lineNumber: number }> {
+  return rawLines.flatMap((rawLine, index) => {
+    const directive = splitDirective(stripComment(rawLine));
+    return directive?.field === 'sitemap' && directive.value ? [{ url: directive.value, lineNumber: index + 1 }] : [];
+  });
+}
+
+/**
+ * Reads robots.txt lines into a result. RFC 9309: consecutive User-agent lines form one group,
+ * and the rules that follow apply to every agent in it. Every agent, Sitemap line and parse finding
+ * costs one entry of THRESHOLDS.MAX_ROBOTS_ENTRIES, and a rule line costs one entry per agent of its
+ * group, since each agent stores its own copy; so many agents times many rules cannot make the work
+ * grow past it. The characters of those copies are bounded by THRESHOLDS.MAX_ROBOTS_RULE_TEXT as well.
+ * The rules are read top to bottom first, leaving one entry per Sitemap line (at least one, for the
+ * fallback /sitemap.xml added when the file has none; at most half the budget); Sitemap lines belong
+ * to no group, so they are stored after the rules, from what is left. Past the rules' stop the lines
+ * are read only for a `User-agent: *`.
+ */
+class RobotsLineReader {
+  readonly #result: RobotsResult;
+  #group = new Set<string>();
+  #groupHasRules = false;
+  #limit: number = THRESHOLDS.MAX_ROBOTS_ENTRIES;
+  #used = 0;
+  #ruleText = 0;
+  #reportedBlocked = new Set<string>();
+
+  constructor(result: RobotsResult) {
+    this.#result = result;
+  }
+
+  /**
+   * `stop`: where the limits stopped the parse, and how many Sitemap lines were left out.
+   * `unreadAgents`: the agents of the group the limit cut off before any of their rules,
+   * plus `*` when it is declared past the stop.
+   */
+  read(content: string): { stop: ParseStop | null; unreadAgents: Set<string> } {
+    const rawLines = content.split('\n');
+    const sitemaps = sitemapLines(rawLines);
+    this.#limit =
+      THRESHOLDS.MAX_ROBOTS_ENTRIES - Math.min(Math.max(sitemaps.length, 1), THRESHOLDS.MAX_ROBOTS_ENTRIES / 2);
+    const { ruleStop, unreadAgents } = this.#readRules(rawLines);
+    this.#limit = THRESHOLDS.MAX_ROBOTS_ENTRIES;
+
+    const firstLeftOut = sitemaps.findIndex(({ url }) => !this.#addSitemap(url));
+    const sitemapsLeftOut = firstLeftOut === -1 ? 0 : sitemaps.length - firstLeftOut;
+    const line = ruleStop ?? (firstLeftOut === -1 ? null : sitemaps[firstLeftOut].lineNumber);
+    return { stop: line === null ? null : { line, sitemapsLeftOut }, unreadAgents };
+  }
+
+  #readRules(rawLines: string[]): { ruleStop: number | null; unreadAgents: Set<string> } {
+    for (let index = 0; index < rawLines.length; index++) {
+      const line = stripComment(rawLines[index]);
+      if (!line) continue;
+
+      if (!this.#readLine(line, rawLines[index], index + 1)) {
+        const unreadAgents = new Set(
+          [...this.#group].filter((agent) => {
+            const rules = this.#result.userAgents[agent];
+            return !rules.allow.length && !rules.disallow.length;
+          }),
+        );
+        this.#readPastStop(rawLines.slice(index), unreadAgents);
+        return { ruleStop: index + 1, unreadAgents };
+      }
+    }
+    return { ruleStop: null, unreadAgents: new Set() };
+  }
+
+  #readPastStop(rawLines: string[], unreadAgents: Set<string>) {
+    for (const rawLine of rawLines) {
+      const directive = splitDirective(stripComment(rawLine));
+      if (directive?.field === 'user-agent' && (directive.value || '*') === '*') unreadAgents.add('*');
+    }
+  }
+
+  /** Applies the line whole, or stores nothing and returns false when it would go past the limit. */
+  #readLine(line: string, rawLine: string, lineNumber: number): boolean {
+    const directive = splitDirective(line);
+    if (!directive) {
+      return this.#addFinding({
+        message: 'Invalid line in robots.txt',
+        detail: `Line ${lineNumber}: "${rawLine.trim()}" - missing colon separator`,
+        severity: SEVERITY.LOW,
+      });
+    }
+
+    const { field, value } = directive;
+    switch (field) {
+      case 'sitemap':
+      case 'clean-param':
+      case 'request-rate':
+      case 'visit-time':
+        return true;
+      case 'user-agent':
+        return this.#addAgent(value || '*');
+      case 'allow':
+      case 'disallow':
+        return this.#addRule(field, value, lineNumber);
+      case 'crawl-delay':
+        return this.#addCrawlDelay(value);
+      case 'host':
+        // Yandex directive for preferred domain
+        this.#result.host = value;
+        return true;
+      default:
+        return (
+          !field ||
+          this.#addFinding({
+            message: 'Unknown directive in robots.txt',
+            detail: `Line ${lineNumber}: "${field}" is not a standard robots.txt directive`,
+            severity: SEVERITY.LOW,
+          })
+        );
+    }
+  }
+
+  #spend(cost: number): boolean {
+    if (this.#used + cost > this.#limit) return false;
+    this.#used += cost;
+    return true;
+  }
+
+  /** Pays for a line's copy in every agent of the group (one entry and `copyCost` characters each) and its findings. */
+  #spendGroupLine(findings: number, copyCost: number): boolean {
+    const text = this.#group.size * copyCost;
+    if (this.#ruleText + text > THRESHOLDS.MAX_ROBOTS_RULE_TEXT) return false;
+    if (!this.#spend(this.#group.size + findings)) return false;
+    this.#ruleText += text;
+    return true;
+  }
+
+  #addFinding(finding: RobotsFinding): boolean {
+    if (!this.#spend(1)) return false;
+    this.#result.errors.push(finding);
+    return true;
+  }
+
+  #addSitemap(url: string): boolean {
+    if (!this.#spend(1)) return false;
+    this.#result.sitemaps.push(url);
+    return true;
+  }
+
+  #addAgent(agent: string): boolean {
+    if (this.#groupHasRules) {
+      this.#group = new Set();
+      this.#groupHasRules = false;
+    }
+    if (this.#group.has(agent)) return true;
+
+    const isNew = !this.#result.userAgents[agent];
+    if (!this.#spend(isNew ? 1 : 0)) return false;
+    this.#group.add(agent);
+    if (isNew) this.#result.userAgents[agent] = { allow: [], disallow: [] };
+    return true;
+  }
+
+  #addRule(kind: 'allow' | 'disallow', path: string, lineNumber: number): boolean {
+    if (!this.#group.size) {
+      const label = kind === 'allow' ? 'Allow' : 'Disallow';
+      return this.#addFinding({
+        message: `${label} rule without User-agent`,
+        detail: `Line ${lineNumber}: ${label} rule "${path}" appears before any User-agent declaration`,
+        severity: SEVERITY.MEDIUM,
+      });
+    }
+
+    const newlyBlocked =
+      kind === 'disallow' && path === '/'
+        ? [...this.#group].filter(
+            (agent) =>
+              (agent === '*' || IMPORTANT_BOTS.includes(agent.toLowerCase())) && !this.#reportedBlocked.has(agent),
+          )
+        : [];
+    if (!this.#spendGroupLine(newlyBlocked.length, path.length + 1)) return false;
+
+    this.#groupHasRules = true;
+    for (const agent of this.#group) this.#result.userAgents[agent][kind].push(path);
+    for (const agent of newlyBlocked) {
+      this.#reportedBlocked.add(agent);
+      this.#result.errors.push({
+        message: 'User-agent blocked from crawling entire site',
+        detail: `User-agent "${agent}" is completely blocked by "Disallow: /". This prevents indexing.`,
+        severity: SEVERITY.CRITICAL,
+      });
+    }
+    return true;
+  }
+
+  #addCrawlDelay(value: string): boolean {
+    if (!this.#group.size) return true;
+    this.#groupHasRules = true;
+    const delay = parseFloat(value);
+    if (isNaN(delay)) return true;
+
+    const isHigh = delay > 10;
+    if (!this.#spendGroupLine(isHigh ? 1 : 0, 1)) return false;
+    for (const agent of this.#group) this.#result.crawlDelay[agent] = delay;
+    if (isHigh) {
+      this.#result.errors.push({
+        message: 'High crawl-delay may slow indexing',
+        detail: `User-agent "${listFirst([...this.#group], ', ')}" has crawl-delay of ${delay}s. Note: Googlebot ignores this directive.`,
+        severity: SEVERITY.MEDIUM,
+      });
+    }
+    return true;
+  }
+}
+
 class RobotsParser {
   /**
    * Fetch and parse robots.txt from a given origin
@@ -100,6 +338,7 @@ class RobotsParser {
         statusCode: null,
       },
     };
+    let stop: ParseStop | null = null;
 
     try {
       console.log('Analyzing robots.txt...');
@@ -151,19 +390,7 @@ class RobotsParser {
         this.#validateFileSize(result);
 
         if (robotsContent.length) {
-          // Remove BOM if present
-          const cleanContent = this.#removeBOM(robotsContent);
-
-          this.#parseRobotsContent(cleanContent, result);
-
-          // Run all validations
-          this.#validateUserAgentRules(result);
-          this.#checkCriticalPathBlocking(result);
-          this.#checkSensitivePathExposure(result);
-          this.#checkProblematicPatterns(result);
-          this.#checkWildcardUsage(result);
-          this.#checkImportantBotBlocking(result);
-          this.#checkConflictingRules(result);
+          stop = this.#analyseContent(this.#removeBOM(robotsContent), result);
         } else {
           result.errors.push({
             message: 'robots.txt is empty',
@@ -198,6 +425,7 @@ class RobotsParser {
       console.log(message);
     }
 
+    this.#capFindings(result, stop);
     return result;
   }
 
@@ -249,143 +477,46 @@ class RobotsParser {
   }
 
   /**
-   * Parse robots.txt content into structured data
-   * @param {string} content - robots.txt content
-   * @param {object} result - Result object to populate
+   * Parse the file and run the checks that read the parsed rules
+   * @returns {ParseStop | null} Where the limits stopped the parse, or null
    */
-  static #parseRobotsContent(content: string, result: RobotsResult) {
-    // RFC 9309: consecutive User-agent lines form one group, and the rules
-    // that follow apply to every agent in it.
-    let currentGroup: string[] = [];
-    let groupHasRules = false;
-    let lineNumber = 0;
+  static #analyseContent(content: string, result: RobotsResult) {
+    const { stop, unreadAgents } = new RobotsLineReader(result).read(content);
 
-    for (const rawLine of content.split('\n')) {
-      lineNumber++;
+    this.#validateUserAgentRules(result, unreadAgents);
+    this.#checkCriticalPathBlocking(result);
+    this.#checkSensitivePathExposure(result);
+    this.#checkProblematicPatterns(result);
+    this.#checkWildcardUsage(result);
+    this.#checkImportantBotBlocking(result);
+    this.#checkConflictingRules(result);
+    return stop;
+  }
 
-      // Remove comments and trim
-      const commentIndex = rawLine.indexOf('#');
-      const line = (commentIndex >= 0 ? rawLine.slice(0, commentIndex) : rawLine).trim();
+  /**
+   * Keep a too-large file's findings within THRESHOLDS.MAX_ROBOTS_ENTRIES, most severe first,
+   * and say once that the file was not fully analysed
+   * @param {object} result - Result object
+   * @param {ParseStop | null} stop - Where the parse stopped, or null
+   */
+  static #capFindings(result: RobotsResult, stop: ParseStop | null) {
+    const limit = THRESHOLDS.MAX_ROBOTS_ENTRIES;
+    if (stop === null && result.errors.length <= limit) return;
 
-      // Skip empty lines
-      if (!line) continue;
-
-      // Parse field:value (handle both "field: value" and "field:value")
-      const colonIndex = line.indexOf(':');
-      if (colonIndex === -1) {
-        // Invalid line format
-        result.errors.push({
-          message: 'Invalid line in robots.txt',
-          detail: `Line ${lineNumber}: "${rawLine.trim()}" - missing colon separator`,
-          severity: SEVERITY.LOW,
-        });
-        continue;
-      }
-
-      const field = line.slice(0, colonIndex).toLowerCase().trim();
-      const value = line.slice(colonIndex + 1).trim();
-
-      switch (field) {
-        case 'sitemap':
-          if (value) {
-            result.sitemaps.push(value);
-          }
-          break;
-
-        case 'user-agent':
-        {
-          const agent = value || '*';
-          if (groupHasRules) {
-            currentGroup = [];
-            groupHasRules = false;
-          }
-          currentGroup.push(agent);
-          if (!result.userAgents[agent]) {
-            result.userAgents[agent] = {
-              allow: [],
-              disallow: [],
-            };
-          }
-          break;
-        }
-
-        case 'disallow':
-          if (currentGroup.length) {
-            groupHasRules = true;
-            for (const agent of currentGroup) {
-              result.userAgents[agent].disallow.push(value);
-
-              // Check for blocking all crawlers
-              if (value === '/' && (agent === '*' || IMPORTANT_BOTS.includes(agent.toLowerCase()))) {
-                result.errors.push({
-                  message: 'User-agent blocked from crawling entire site',
-                  detail: `User-agent "${agent}" is completely blocked by "Disallow: /". This prevents indexing.`,
-                  severity: SEVERITY.CRITICAL,
-                });
-              }
-            }
-          } else {
-            result.errors.push({
-              message: 'Disallow rule without User-agent',
-              detail: `Line ${lineNumber}: Disallow rule "${value}" appears before any User-agent declaration`,
-              severity: SEVERITY.MEDIUM,
-            });
-          }
-          break;
-
-        case 'allow':
-          if (currentGroup.length) {
-            groupHasRules = true;
-            for (const agent of currentGroup) result.userAgents[agent].allow.push(value);
-          } else {
-            result.errors.push({
-              message: 'Allow rule without User-agent',
-              detail: `Line ${lineNumber}: Allow rule "${value}" appears before any User-agent declaration`,
-              severity: SEVERITY.MEDIUM,
-            });
-          }
-          break;
-
-        case 'crawl-delay':
-          if (currentGroup.length) {
-            groupHasRules = true;
-            const delay = parseFloat(value);
-            const currentUserAgent = currentGroup.join(', ');
-            if (!isNaN(delay)) {
-              for (const agent of currentGroup) result.crawlDelay[agent] = delay;
-
-              // Warn about high crawl delays
-              if (delay > 10) {
-                result.errors.push({
-                  message: 'High crawl-delay may slow indexing',
-                  detail: `User-agent "${currentUserAgent}" has crawl-delay of ${delay}s. Note: Googlebot ignores this directive.`,
-                  severity: SEVERITY.MEDIUM,
-                });
-              }
-            }
-          }
-          break;
-
-        case 'host':
-          // Yandex directive for preferred domain
-          result.host = value;
-          break;
-
-        case 'clean-param':
-          // Yandex directive - just note it exists, no validation needed
-          break;
-
-        default:
-          // Unknown directive
-          if (field && !['request-rate', 'visit-time'].includes(field)) {
-            result.errors.push({
-              message: 'Unknown directive in robots.txt',
-              detail: `Line ${lineNumber}: "${field}" is not a standard robots.txt directive`,
-              severity: SEVERITY.LOW,
-            });
-          }
-      }
+    const kept = [...result.errors]
+      .sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity])
+      .slice(0, limit - 1);
+    const dropped = result.errors.length - kept.length;
+    const notes: string[] = [];
+    if (stop !== null) {
+      notes.push(
+        `Stopped at line ${stop.line}: the file stores more than ${limit} entries (each rule counts once for every User-agent of its group), or its rules pass ${THRESHOLDS.MAX_ROBOTS_RULE_TEXT} characters.`,
+        stop.sitemapsLeftOut ? `${stop.sitemapsLeftOut} Sitemap lines were left out.` : 'Every Sitemap line was kept.',
+      );
     }
+    if (dropped > 0) notes.push(`${dropped} less severe findings were left out.`);
+
+    result.errors = [...kept, { message: 'robots.txt too large to analyse', detail: notes.join(' '), severity: SEVERITY.MEDIUM }];
   }
 
   /**
@@ -433,10 +564,11 @@ class RobotsParser {
   /**
    * Validate user-agent rules
    * @param {object} result - Result object to check
+   * @param {Set<string>} unreadAgents - Agents whose rules lie past the entry limit
    */
-  static #validateUserAgentRules(result: RobotsResult) {
+  static #validateUserAgentRules(result: RobotsResult, unreadAgents: Set<string>) {
     for (const [userAgent, rules] of Object.entries(result.userAgents)) {
-      if (!rules.allow.length && !rules.disallow.length) {
+      if (!rules.allow.length && !rules.disallow.length && !unreadAgents.has(userAgent)) {
         result.errors.push({
           message: 'User-agent has no rules',
           detail: `User-agent "${userAgent}" is declared but has no Allow or Disallow rules`,
@@ -446,7 +578,7 @@ class RobotsParser {
     }
 
     // Check if wildcard user-agent exists
-    if (!result.userAgents['*']) {
+    if (!result.userAgents['*'] && !unreadAgents.has('*')) {
       result.errors.push({
         message: 'No wildcard user-agent defined',
         detail: 'Consider adding "User-agent: *" rules as a fallback for crawlers not explicitly listed',
@@ -466,6 +598,16 @@ class RobotsParser {
         continue;
       }
 
+      const overridden = new Set(
+        CRITICAL_PATHS.filter((critical) =>
+          rules.allow.some(
+            (allowPath: string) =>
+              allowPath &&
+              (critical.pattern.test(allowPath) || allowPath.includes('.css') || allowPath.includes('.js')),
+          ),
+        ),
+      );
+
       for (const disallowPath of rules.disallow) {
         if (!disallowPath) continue;
 
@@ -482,21 +624,12 @@ class RobotsParser {
             continue;
           }
 
-          if (critical.pattern.test(disallowPath) || isWildcardJsCss) {
-            // Check if there's an overriding Allow rule
-            const hasAllowOverride = rules.allow.some(
-              (allowPath: string) =>
-                allowPath &&
-                (critical.pattern.test(allowPath) || allowPath.includes('.css') || allowPath.includes('.js')),
-            );
-
-            if (!hasAllowOverride) {
-              result.errors.push({
-                message: `${critical.name} may be blocked`,
-                detail: `User-agent "${userAgent}" has "Disallow: ${disallowPath}" which blocks ${critical.name}. This prevents proper page rendering for SEO.`,
-                severity: critical.severity,
-              });
-            }
+          if ((critical.pattern.test(disallowPath) || isWildcardJsCss) && !overridden.has(critical)) {
+            result.errors.push({
+              message: `${critical.name} may be blocked`,
+              detail: `User-agent "${userAgent}" has "Disallow: ${disallowPath}" which blocks ${critical.name}. This prevents proper page rendering for SEO.`,
+              severity: critical.severity,
+            });
           }
         }
       }
@@ -630,31 +763,15 @@ class RobotsParser {
    */
   static #checkConflictingRules(result: RobotsResult) {
     for (const [userAgent, rules] of Object.entries(result.userAgents)) {
-      const conflicts: string[] = [];
-
-      for (const allowPath of rules.allow) {
-        if (!allowPath) continue;
-
-        for (const disallowPath of rules.disallow) {
-          if (!disallowPath) continue;
-
-          // Check for exact duplicates
-          if (allowPath === disallowPath) {
-            conflicts.push(`"${allowPath}" appears in both Allow and Disallow`);
-          }
-
-          // Check for overlapping patterns (simplified check)
-          if (disallowPath !== '/' && allowPath.startsWith(disallowPath)) {
-            // This is actually a valid pattern (more specific allow overrides disallow)
-            // but worth noting
-          }
-        }
-      }
+      const disallowed = new Set(rules.disallow.filter(Boolean));
+      const conflicts = [...new Set(rules.allow.filter((allowPath) => allowPath && disallowed.has(allowPath)))].map(
+        (path) => `"${path}" appears in both Allow and Disallow`,
+      );
 
       if (conflicts.length > 0) {
         result.errors.push({
           message: 'Conflicting rules in robots.txt',
-          detail: `User-agent "${userAgent}": ${conflicts.join('; ')}. The longer/more specific path takes precedence.`,
+          detail: `User-agent "${userAgent}": ${listFirst(conflicts, '; ')}. The longer/more specific path takes precedence.`,
           severity: SEVERITY.MEDIUM,
         });
       }

@@ -744,7 +744,7 @@ function buildCover(artifacts: AuditArtifacts, preset?: string): string {
   // A single-page audit (`--page`) names its page instead of pretending to cover the site.
   const single = (metadata as { singlePage?: { url?: string; finalUrl?: string } }).singlePage;
   const singleUrl = single?.finalUrl ?? single?.url;
-  lines.push(`**Audit type:** ${auditTypeLabel(preset)}${singleUrl ? ` · single page` : ''}`);
+  lines.push(`**Audit type:** ${singleUrl ? 'Single page' : auditTypeLabel(preset)}`);
   lines.push('');
   lines.push(`## ${manifest.domain}`);
   if (singleUrl) {

@@ -601,7 +601,7 @@ export async function runAnalyzers(
   pageData.resourceHints ??= collectResourceHints(parsedPage, url);
   const syncResultsSettled = await withTimeout(
     Promise.allSettled([
-      UrlArchitectureAnalyzer.analyze(url, pageData, options.origin),
+      UrlArchitectureAnalyzer.analyze(url, pageData, options.origin, parsedPage),
       FreshnessAnalyzer.analyze(pageData, pageData.response ?? {}, parsedPage),
       EEATAnalyzer.analyze(parsedPage, url, pageData),
       AdvancedSchemaValidator.validate(pageData, url),

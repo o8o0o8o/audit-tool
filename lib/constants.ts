@@ -134,6 +134,14 @@ export const THRESHOLDS = {
   // little past its 500 KB advisory limit so oversize is still detectable; the
   // sitemap protocol allows up to 50 MB uncompressed.
   MAX_ROBOTS_FETCH: 2_000_000,
+  // Per robots.txt: stored User-agents, Allow/Disallow and Crawl-delay entries (one per
+  // User-agent a rule line is stored for), Sitemaps and parse findings; also the most
+  // findings one robots.txt reports.
+  MAX_ROBOTS_ENTRIES: 50_000,
+  // Per robots.txt, a second bound on those Allow/Disallow and Crawl-delay copies: their
+  // characters. A path costs its length + 1 per User-agent of its group, a Crawl-delay 1.
+  // Room for a 500 KB file whose every rule is shared by ten agents.
+  MAX_ROBOTS_RULE_TEXT: 5_000_000,
   MAX_SITEMAP_FETCH: 50_000_000,
   // Max nested sitemaps processed from a single sitemap-index (fan-out bound).
   MAX_NESTED_SITEMAPS: 1_000,

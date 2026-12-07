@@ -369,6 +369,11 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
     fix: 'Googlebot parses up to 500 KiB of robots.txt — anything beyond is ignored. Consolidate rules, remove comments, and split traffic by subdomain if needed.',
     resources: [{ text: 'robots.txt Limits', url: 'https://developers.google.com/search/docs/crawling-indexing/robots/intro' }],
   },
+  'robots.txt too large to analyse': {
+    effort: '20 minutes',
+    fix: 'Shrink robots.txt: list each User-agent once per group, merge duplicate rules and remove generated lines. Every rule applies to each User-agent of its group, so keep groups that list many agents to a few rules.',
+    resources: [{ text: 'robots.txt Limits', url: 'https://developers.google.com/search/docs/crawling-indexing/robots/intro' }],
+  },
   'robots.txt is empty': {
     effort: '10 minutes',
     fix: 'Replace the empty file with a minimal valid robots.txt that allows crawling and declares your sitemap.',

@@ -254,7 +254,10 @@ class RobotsParser {
    * @param {object} result - Result object to populate
    */
   static #parseRobotsContent(content: string, result: RobotsResult) {
-    let currentUserAgent = null;
+    // RFC 9309: consecutive User-agent lines form one group, and the rules
+    // that follow apply to every agent in it.
+    let currentGroup: string[] = [];
+    let groupHasRules = false;
     let lineNumber = 0;
 
     for (const rawLine of content.split('\n')) {
@@ -290,26 +293,36 @@ class RobotsParser {
           break;
 
         case 'user-agent':
-          currentUserAgent = value || '*';
-          if (!result.userAgents[currentUserAgent]) {
-            result.userAgents[currentUserAgent] = {
+        {
+          const agent = value || '*';
+          if (groupHasRules) {
+            currentGroup = [];
+            groupHasRules = false;
+          }
+          currentGroup.push(agent);
+          if (!result.userAgents[agent]) {
+            result.userAgents[agent] = {
               allow: [],
               disallow: [],
             };
           }
           break;
+        }
 
         case 'disallow':
-          if (currentUserAgent) {
-            result.userAgents[currentUserAgent].disallow.push(value);
+          if (currentGroup.length) {
+            groupHasRules = true;
+            for (const agent of currentGroup) {
+              result.userAgents[agent].disallow.push(value);
 
-            // Check for blocking all crawlers
-            if (value === '/' && (currentUserAgent === '*' || IMPORTANT_BOTS.includes(currentUserAgent.toLowerCase()))) {
-              result.errors.push({
-                message: 'User-agent blocked from crawling entire site',
-                detail: `User-agent "${currentUserAgent}" is completely blocked by "Disallow: /". This prevents indexing.`,
-                severity: SEVERITY.CRITICAL,
-              });
+              // Check for blocking all crawlers
+              if (value === '/' && (agent === '*' || IMPORTANT_BOTS.includes(agent.toLowerCase()))) {
+                result.errors.push({
+                  message: 'User-agent blocked from crawling entire site',
+                  detail: `User-agent "${agent}" is completely blocked by "Disallow: /". This prevents indexing.`,
+                  severity: SEVERITY.CRITICAL,
+                });
+              }
             }
           } else {
             result.errors.push({
@@ -321,8 +334,9 @@ class RobotsParser {
           break;
 
         case 'allow':
-          if (currentUserAgent) {
-            result.userAgents[currentUserAgent].allow.push(value);
+          if (currentGroup.length) {
+            groupHasRules = true;
+            for (const agent of currentGroup) result.userAgents[agent].allow.push(value);
           } else {
             result.errors.push({
               message: 'Allow rule without User-agent',
@@ -333,10 +347,12 @@ class RobotsParser {
           break;
 
         case 'crawl-delay':
-          if (currentUserAgent) {
+          if (currentGroup.length) {
+            groupHasRules = true;
             const delay = parseFloat(value);
+            const currentUserAgent = currentGroup.join(', ');
             if (!isNaN(delay)) {
-              result.crawlDelay[currentUserAgent] = delay;
+              for (const agent of currentGroup) result.crawlDelay[agent] = delay;
 
               // Warn about high crawl delays
               if (delay > 10) {

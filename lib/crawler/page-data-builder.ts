@@ -514,7 +514,7 @@ export function collectLinks(
   let httpLinksCount = 0;
 
   for (const link of parsedPage.querySelectorAll('a')) {
-    const href = link.attributes.href;
+    let href = link.attributes.href;
     const imgAlt = link
       .querySelectorAll('img')
       .map((img) => img.attributes.alt?.trim())
@@ -528,6 +528,16 @@ export function collectLinks(
     // Skip pure anchor links
     if (href.startsWith('#')) {
       continue;
+    }
+
+    // A protocol-relative href (`//host/path`) names another host, not a path
+    // on this one: resolve it to an absolute URL before deciding it is internal.
+    if (href.startsWith('//')) {
+      try {
+        href = new URL(href, url).href;
+      } catch {
+        continue;
+      }
     }
 
     const isInternal = href?.startsWith(origin) || href?.startsWith('/');

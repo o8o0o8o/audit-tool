@@ -124,17 +124,23 @@ class UrlArchitectureAnalyzer {
         }
       }
 
-      // Check subdomain consistency with origin
-      if (parsedUrl.hostname !== parsedOrigin.hostname) {
+      // www/non-www: the host the audit was started from says nothing (the
+      // crawl follows the site's own redirect), so compare the page's host with
+      // the host its canonical names. Only a www-variant mismatch counts.
+      if (typeof pageData.canonical === 'string' && pageData.canonical) {
+        let canonicalHost = '';
+        try {
+          canonicalHost = new URL(pageData.canonical, url).hostname;
+        } catch {
+          /* unparseable canonical: reported elsewhere */
+        }
         const isWwwVariant =
-          parsedUrl.hostname === 'www.' + parsedOrigin.hostname ||
-          parsedOrigin.hostname === 'www.' + parsedUrl.hostname;
-
+          canonicalHost === 'www.' + parsedUrl.hostname || parsedUrl.hostname === 'www.' + canonicalHost;
         if (isWwwVariant) {
           issues.push({
             type: 'www_inconsistency',
             message: 'www/non-www inconsistency detected',
-            detail: `URL ${parsedUrl.hostname} differs from origin ${parsedOrigin.hostname}. Ensure proper redirects`,
+            detail: `Page is served on ${parsedUrl.hostname} but its canonical names ${canonicalHost}. Serve one host and redirect the other`,
             severity: SEVERITY.MEDIUM,
           });
         }

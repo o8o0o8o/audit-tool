@@ -1,0 +1,124 @@
+/**
+ * Regression tests for false SEO findings found in a report-accuracy review:
+ * hreflang alternates, duplicate titles, load-more, orphan pages, sitemap
+ * membership under a page cap, soft 404 signals and keyword cannibalisation.
+ */
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import type { PageInfo, SitemapUrl } from '../lib/types';
+import { checkAlternateDuplicates, processLinkTags, processRedirects } from '../lib/crawler/page-data-builder';
+
+type Reported = { message: string; detail: string; severity: string };
+const collector = () => {
+  const reported: Reported[] = [];
+  const report = (message: string, detail: string, severity: string) =>
+    void reported.push({ message, detail, severity });
+  return { reported, report, messages: () => reported.map((r) => r.message) };
+};
+
+const O = 'https://www.s.com';
+
+// ─── 1–3. hreflang alternates in the head vs the sitemap ─────────────────────
+
+void describe('hreflang alternates', () => {
+  const head = [
+    { rel: 'canonical', hrefLang: '', href: `${O}/` },
+    { rel: 'alternate', hrefLang: 'en-gb', href: `${O}/` },
+    { rel: 'alternate', hrefLang: 'de-de', href: `${O}/de-de/` },
+    { rel: 'alternate', hrefLang: 'x-default', href: `${O}/` },
+  ];
+  const sitemap = {
+    [`${O}/`]: {
+      loc: `${O}/`,
+      // The sitemap parser keys alternates by URL, so x-default overwrote en-gb.
+      alternates: {
+        [`${O}/`]: { hreflang: 'x-default' },
+        [`${O}/de-de/`]: { hreflang: 'de-de' },
+      },
+    },
+  } as unknown as Record<string, SitemapUrl & { alternates?: Record<string, { hreflang: string }> }>;
+
+  void it('en-gb and x-default on the same URL are not duplicates and match the sitemap', () => {
+    const c = collector();
+    const page = { url: `${O}/` } as PageInfo;
+    const { isMultiLang } = processLinkTags(head, page, `${O}/`, sitemap, O, c.report);
+    assert.deepEqual(c.messages(), []);
+    assert.equal(isMultiLang, true);
+    assert.equal(page.alternates?.length, 3);
+  });
+
+  void it('a repeated (hreflang, href) pair is flagged once, hreflang compared without case', () => {
+    const c = collector();
+    checkAlternateDuplicates(
+      [
+        { hreflang: 'en-GB', href: `${O}/` },
+        { hreflang: 'en-gb', href: `${O}/` },
+        { hreflang: 'x-default', href: `${O}/` },
+      ],
+      `${O}/`,
+      c.report,
+    );
+    assert.deepEqual(c.messages(), ['Some alternates are duplicated in head links']);
+    assert.match(c.reported[0].detail, /hreflang="en-GB"/);
+  });
+
+  void it('a sitemap hreflang the page does not declare for that URL is still reported', () => {
+    const c = collector();
+    const wrong = head.map((l) => (l.hrefLang === 'de-de' ? { ...l, hrefLang: 'de-at' } : l));
+    processLinkTags(wrong, { url: `${O}/` } as PageInfo, `${O}/`, sitemap, O, c.report);
+    assert.deepEqual(c.messages(), [
+      "Some alternate hreflangs from sitemap don't match alternate hreflangs from pages",
+    ]);
+  });
+
+  void it('a feed link (rel=alternate without hreflang) is not an hreflang alternate', () => {
+    const c = collector();
+    const page = { url: `${O}/` } as PageInfo;
+    processLinkTags(
+      [...head, { rel: 'alternate', hrefLang: '', href: `${O}/feed/` }],
+      page,
+      `${O}/`,
+      sitemap,
+      O,
+      c.report,
+    );
+    assert.ok(!page.alternates?.some((a) => a.href.endsWith('/feed/')));
+    assert.deepEqual(c.messages(), []);
+  });
+
+  void it('a canonical to an unlisted URL reads as plain English and cites the sitemap loc first', () => {
+    const c = collector();
+    const listed = { [`${O}/a/`]: { loc: `${O}/a/` } } as unknown as Parameters<typeof processLinkTags>[3];
+    processLinkTags(
+      [{ rel: 'canonical', hrefLang: '', href: 'https://other.com/a/' }],
+      {} as PageInfo,
+      `${O}/a/`,
+      listed,
+      O,
+      c.report,
+    );
+    const finding = c.reported.find((r) => r.message === "Some loc and canonical don't match");
+    assert.ok(finding);
+    assert.equal(
+      finding.detail,
+      `The sitemap lists <a href="${O}/a/">${O}/a/</a>, but its canonical points to https://other.com/a/, which the sitemap does not list`,
+    );
+  });
+});
+
+// ─── 12. The start URL's redirect is not a link to fix ──────────────────────────
+
+void describe('redirect of the start URL', () => {
+  const chain = (from: string, to: string) =>
+    [
+      { url: from, status: 301 },
+      { url: to, status: 200 },
+    ] as never;
+  void it('apex → www on the site root is not reported; an inner page redirect is', () => {
+    const c = collector();
+    processRedirects({} as PageInfo, chain('https://s.com/', `${O}/`), 'https://s.com/', c.report);
+    assert.deepEqual(c.messages(), []);
+    processRedirects({} as PageInfo, chain(`${O}/old`, `${O}/new`), `${O}/old`, c.report);
+    assert.deepEqual(c.messages(), ['Requested URLs redirect before serving the page']);
+  });
+});

@@ -3,6 +3,7 @@ import assert from 'node:assert';
 import { CSPQualityAnalyzer } from '../lib/analyzers/security/csp-quality-analyzer';
 import { JsSecretsScanner, findSecrets } from '../lib/analyzers/site-checks/js-secrets-scanner';
 import { BotParityProbe, type RawFetcher } from '../lib/analyzers/site-checks/bot-parity-probe';
+import { ConsentModeAnalyzer, type ConsentState } from '../lib/analyzers/analytics/consent-mode-analyzer';
 import { SEVERITY } from '../lib/constants';
 import type { PageInfo } from '../lib/types';
 
@@ -99,5 +100,26 @@ void describe('bot parity compares Googlebot smartphone with a phone browser', (
     });
     assert.strictEqual(r.issues[0]?.message, 'Googlebot is served different SEO tags than browsers');
     assert.doesNotMatch(r.issues[0].detail ?? '', /cloaking/i);
+  });
+});
+
+void describe('Consent Mode is checked only for Google tags the page loads itself', () => {
+  const page = (state: ConsentState) =>
+    ({ evaluate: async () => state }) as unknown as { evaluate<R>(fn: () => R): Promise<R> };
+
+  void it('ignores doubleclick.net requests from a YouTube embed', async () => {
+    const r = await ConsentModeAnalyzer.analyze(page({ hasGoogleTagGlobal: false, consentTypes: [] }), [
+      'https://googleads.g.doubleclick.net/pagead/id',
+      'https://static.doubleclick.net/instream/ad_status.js',
+    ]);
+    assert.deepStrictEqual(r.issues, []);
+  });
+
+  void it('reports a gtag.js script in the main frame without a consent default', async () => {
+    const r = await ConsentModeAnalyzer.analyze(
+      page({ hasGoogleTagGlobal: false, hasGoogleTagScript: true, consentTypes: [] }),
+      [],
+    );
+    assert.strictEqual(r.issues[0]?.message, 'Google tags run without Consent Mode');
   });
 });

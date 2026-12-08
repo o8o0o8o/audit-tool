@@ -444,9 +444,11 @@ void test('consentModeIssues: no Google tags, missing default, v1 only, v2 compl
     }),
     [],
   );
-  const res = await ConsentModeAnalyzer.analyze(page({ hasGoogleTagGlobal: false, consentTypes: [] }), [
-    'https://www.googletagmanager.com/gtag/js?id=G-1',
-  ]);
+  // The gtag.js script element is in the page's own document (a request alone could come from an embed).
+  const res = await ConsentModeAnalyzer.analyze(
+    page({ hasGoogleTagGlobal: false, hasGoogleTagScript: true, consentTypes: [] }),
+    ['https://www.googletagmanager.com/gtag/js?id=G-1'],
+  );
   assert.equal(res.issues[0].message, 'Google tags run without Consent Mode');
 });
 

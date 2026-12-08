@@ -1,6 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { CSPQualityAnalyzer } from '../lib/analyzers/security/csp-quality-analyzer';
+import { JsSecretsScanner, findSecrets } from '../lib/analyzers/site-checks/js-secrets-scanner';
+import { SEVERITY } from '../lib/constants';
 import type { PageInfo } from '../lib/types';
 
 const csp = (policy: string) =>
@@ -39,5 +41,37 @@ void describe('CSP quality: what the browser actually enforces', () => {
     // default-src is weak but script-src (the fallback of script-src-elem) is strict.
     const r = csp("default-src 'self' 'unsafe-inline'; script-src 'self'; script-src-attr 'none'");
     assert.deepStrictEqual(r.info.dangerousDirectives, []);
+  });
+});
+
+void describe('Twilio API key SID in public JavaScript', () => {
+  // Built at run time so no secret-looking literal sits in the repo.
+  const SID = 'SK' + '0123456789abcdef'.repeat(2);
+  const SECRET = 'aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dF';
+
+  void it('is MEDIUM with an identifier-only explanation when no secret is next to it', () => {
+    const [m] = findSecrets(`const twilio = { keySid: "${SID}" };`);
+    assert.strictEqual(m.patternId, 'twilio-api-key');
+    assert.strictEqual(m.severity, SEVERITY.MEDIUM);
+    assert.match(m.why, /only names the key/);
+    assert.doesNotMatch(m.why, /let anyone send SMS/);
+  });
+
+  void it('is HIGH when its secret sits next to it', () => {
+    const m = findSecrets(`{ keySid: "${SID}", keySecret: "${SECRET}" }`).find((f) => f.patternId === 'twilio-api-key');
+    assert.strictEqual(m?.severity, SEVERITY.HIGH);
+    assert.match(m.why, /Together they let anyone use your Twilio account/);
+  });
+
+  void it('the scan report uses the explanation of the most severe match', async () => {
+    const body = `a="${SID}";`;
+    const r = await JsSecretsScanner.scan(['https://ex.com/app.js'], async () => ({
+      status: 200,
+      url: 'https://ex.com/app.js',
+      headers: {},
+      body,
+    }));
+    assert.strictEqual(r.issues[0].severity, SEVERITY.MEDIUM);
+    assert.match(r.issues[0].detail ?? '', /only names the key/);
   });
 });

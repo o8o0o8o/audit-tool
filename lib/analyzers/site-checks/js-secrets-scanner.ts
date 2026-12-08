@@ -25,6 +25,25 @@ export interface SecretPattern {
   why: string;
   /** Optional per-match severity override (AWS: depends on a nearby secret key). */
   grade?: (match: string, source: string, index: number) => SeverityLevel;
+  /** Optional explanation per graded severity, when an identifier alone means less than one with its secret. */
+  explain?: (severity: SeverityLevel) => string;
+}
+
+const TWILIO_SECRET_NEAR = /(?<![A-Za-z0-9])[A-Za-z0-9]{32}(?![A-Za-z0-9])/g;
+
+/**
+ * True when a Twilio API key secret sits within 200 chars of an `SK…` key SID: a 32-char
+ * mixed-case token, or 32 hex chars next to the word secret/token. The SID itself is 34 chars
+ * and never matches.
+ */
+export function hasNearbyTwilioSecret(source: string, index: number, length: number): boolean {
+  const win = source.slice(Math.max(0, index - 200), index + length + 200);
+  for (const m of win.matchAll(TWILIO_SECRET_NEAR)) {
+    const s = m[0];
+    if (/[a-z]/.test(s) && /[A-Z]/.test(s) && /\d/.test(s)) return true;
+    if (/^[0-9a-f]{32}$/.test(s) && /secret|token/i.test(win)) return true;
+  }
+  return false;
 }
 
 const AWS_SECRET_NEAR = /(?<![A-Za-z0-9/+])[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+=])/g;
@@ -107,9 +126,15 @@ export const SECRET_PATTERNS: SecretPattern[] = [
   {
     id: 'twilio-api-key',
     message: 'Twilio credential leaked in public JavaScript',
-    severity: SEVERITY.HIGH,
+    severity: SEVERITY.MEDIUM,
     re: /\bSK[0-9a-f]{32}\b/g,
-    why: 'Twilio credentials let anyone send SMS and place calls billed to your account.',
+    why: 'A Twilio API key SID (starts with SK) is shipped to every visitor. The SID only names the key: it cannot be used without the matching API key secret, and no secret was found next to it. Check that the secret is kept on the server and not in another public file.',
+    // Like the AWS key ID: the identifier alone is MEDIUM, with its secret next to it HIGH.
+    grade: (m, src, i) => (hasNearbyTwilioSecret(src, i, m.length) ? SEVERITY.HIGH : SEVERITY.MEDIUM),
+    explain: (severity) =>
+      severity === SEVERITY.HIGH
+        ? 'A Twilio API key SID and what looks like its secret are shipped to every visitor. Together they let anyone use your Twilio account, for example to send SMS and place calls billed to you.'
+        : 'A Twilio API key SID (starts with SK) is shipped to every visitor. The SID only names the key: it cannot be used without the matching API key secret, and no secret was found next to it. Check that the secret is kept on the server and not in another public file.',
   },
   {
     id: 'twilio-auth-token',
@@ -161,6 +186,8 @@ export interface SecretMatch {
   message: string;
   severity: SeverityLevel;
   secret: string;
+  /** What this match means, at its graded severity. */
+  why: string;
 }
 
 /** Pure scan of one script body. Deduped by secret value. */
@@ -173,11 +200,13 @@ export function findSecrets(source: string): SecretMatch[] {
       if (p.id === 'twilio-auth-token') secret = secret.slice(-32);
       if (isPlaceholder(secret, source, idx)) continue;
       if (out.has(secret)) continue;
+      const severity = p.grade ? p.grade(m[0], source, idx) : p.severity;
       out.set(secret, {
         patternId: p.id,
         message: p.message,
-        severity: p.grade ? p.grade(m[0], source, idx) : p.severity,
+        severity,
         secret,
+        why: p.explain ? p.explain(severity) : p.why,
       });
     }
   }
@@ -250,9 +279,12 @@ export class JsSecretsScanner {
       }
       for (const db of findFirebaseDatabases(res.body)) firebase.add(db);
       for (const s of findSecrets(res.body)) {
-        const p = SECRET_PATTERNS.find((x) => x.id === s.patternId)!;
-        const hit = hits.get(s.message) ?? { severity: s.severity, why: p.why, items: new Map<string, string>() };
-        if (SEVERITY_RANK[s.severity] > SEVERITY_RANK[hit.severity]) hit.severity = s.severity;
+        const hit = hits.get(s.message) ?? { severity: s.severity, why: s.why, items: new Map<string, string>() };
+        // The explanation follows the most severe match, so it never understates or overstates it.
+        if (SEVERITY_RANK[s.severity] > SEVERITY_RANK[hit.severity]) {
+          hit.severity = s.severity;
+          hit.why = s.why;
+        }
         if (!hit.items.has(s.secret)) hit.items.set(s.secret, url);
         hits.set(s.message, hit);
       }

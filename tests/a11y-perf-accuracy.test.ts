@@ -255,3 +255,67 @@ void describe('render-blocking resources', () => {
     assert.match(r.issues[0]!.detail!, /4 scripts, 2 styles/);
   });
 });
+
+void describe('Shadow DOM share', () => {
+  /** Attaches an open shadow root with `inner` to every element matching `selector`. */
+  const shadow = (selector: string, inner: string) =>
+    `<script>for (const el of document.querySelectorAll(${JSON.stringify(selector)})) el.attachShadow({ mode: 'open' }).innerHTML = ${JSON.stringify(inner)};</script>`;
+  const run = async (html: string) => {
+    const { WebComponentAnalyzer } = await import('../lib/analyzers/seo/web-component-analyzer');
+    return inBrowser(html, (page) =>
+      WebComponentAnalyzer.analyze(
+        page,
+        parse(html) as unknown as Parameters<typeof WebComponentAnalyzer.analyze>[1],
+        PAGE,
+      ),
+    );
+  };
+  const article = '<main><h1>Our guide</h1><p>' + 'Plain light DOM paragraph text. '.repeat(20) + '</p></main>';
+
+  void it('a cookie widget with styles, links and a heading in its shadow root yields no finding', async () => {
+    const widget =
+      '<style>' +
+      '.x{color:red}'.repeat(300) +
+      '</style><h2>We use cookies</h2><p>Read our <a href="/privacy">policy</a>.</p><div hidden>' +
+      'Hidden vendor list. '.repeat(100) +
+      '</div>';
+    const r = await run(
+      `<!doctype html><body>${article}<cookie-consent></cookie-consent>${shadow('cookie-consent', widget)}</body>`,
+    );
+    assert.deepStrictEqual([...r.issues, ...r.warnings], []);
+    assert.strictEqual(r.webComponentData.shadowDomTextLength, 0);
+    assert.ok(r.webComponentData.lightDomTextLength > 500);
+  });
+
+  void it('counts only visible shadow text: style text and hidden panels are left out', async () => {
+    const card =
+      '<style>' +
+      '.card{margin:0}'.repeat(200) +
+      '</style><p>Short card</p><div style="display:none">' +
+      'Hidden tab. '.repeat(200) +
+      '</div>';
+    const r = await run(
+      `<!doctype html><body>${article}<product-card></product-card>${shadow('product-card', card)}</body>`,
+    );
+    assert.strictEqual(r.webComponentData.shadowDomTextLength, 'Short card'.length);
+    assert.ok(!r.issues.some((i) => i.message === 'Most content in Shadow DOM'));
+  });
+
+  void it('still reports a page whose readable content sits in a shadow root', async () => {
+    const app =
+      '<h1>Catalogue</h1><a href="/p/1">Product one</a><p>' + 'Visible shadow paragraph text. '.repeat(30) + '</p>';
+    const r = await run(`<!doctype html><body><p>Footer</p><shop-app></shop-app>${shadow('shop-app', app)}</body>`);
+    const messages = r.issues.map((i) => i.message);
+    assert.ok(messages.includes('Most content in Shadow DOM'));
+    assert.ok(messages.includes('Heading content in Shadow DOM'));
+    assert.ok(messages.includes('Links inside Shadow DOM'));
+  });
+
+  void it('does not restate the per-page findings site-wide', async () => {
+    const { WebComponentAnalyzer } = await import('../lib/analyzers/seo/web-component-analyzer');
+    const page = {
+      webComponentData: { totalShadowRoots: 1, contentInShadowDom: { headings: true, links: true } },
+    } as unknown as PageInfo;
+    assert.deepStrictEqual(WebComponentAnalyzer.analyzeSiteWide({ [PAGE]: page }).issues, []);
+  });
+});

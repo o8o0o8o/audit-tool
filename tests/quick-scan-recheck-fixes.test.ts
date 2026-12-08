@@ -106,15 +106,17 @@ void describe('form labels and accessible names', () => {
     assert.deepStrictEqual(checkFormLabels(root).offenders, []);
   });
 
-  void it('visible unlabelled fields are still reported, a placeholder alone included', () => {
+  // A placeholder names the field (axe-core passes it); the form analyzer reports a placeholder-only
+  // field once, as "Placeholder used instead of label" (tests/a11y-perf-accuracy.test.ts).
+  void it('visible unlabelled fields are still reported; a placeholder alone names the field', () => {
     const root = page(`<input type="text" name="q"><select name="s"><option>a</option></select>
       <input type="search" name="name" placeholder="Start typing to search">`);
-    assert.deepStrictEqual(checkFormLabels(root).offenders, ['<input>', '<select>', '<input>']);
+    assert.deepStrictEqual(checkFormLabels(root).offenders, ['<input>', '<select>']);
   });
 
-  void it('a placeholder-only field with tabindex is reported once per check, by the label rule', () => {
+  void it('a placeholder-only field with tabindex is not an unnamed interactive element', () => {
     const root = page('<input type="text" class="multiselect__input" placeholder="Sector" tabindex="0">');
-    assert.deepStrictEqual(checkInteractiveNames(root).offenders, ['<input.multiselect__input>']);
+    assert.deepStrictEqual(checkInteractiveNames(root).offenders, []);
   });
 
   void it('an empty visible link is still reported; one inside aria-hidden is not', () => {

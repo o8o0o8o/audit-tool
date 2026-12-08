@@ -7,6 +7,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { PageInfo, SitemapUrl } from '../lib/types';
 import { checkAlternateDuplicates, processLinkTags, processRedirects } from '../lib/crawler/page-data-builder';
+import { checkHreflangTargets } from '../lib/analyzers/site-wide/crawl-graph-checks';
 
 type Reported = { message: string; detail: string; severity: string };
 const collector = () => {
@@ -120,5 +121,37 @@ void describe('redirect of the start URL', () => {
     assert.deepEqual(c.messages(), []);
     processRedirects({} as PageInfo, chain(`${O}/old`, `${O}/new`), `${O}/old`, c.report);
     assert.deepEqual(c.messages(), ['Requested URLs redirect before serving the page']);
+  });
+});
+
+// ─── 7. Hreflang alternate pointing to a noindex page ──────────────────────────
+
+void describe('hreflang to a noindex page', () => {
+  const alts = [
+    { hreflang: 'en', href: `${O}/en/` },
+    { hreflang: 'de', href: `${O}/de/` },
+    { hreflang: 'fr', href: `${O}/fr/` },
+  ];
+  const at = (path: string, over: Partial<PageInfo> = {}) =>
+    ({ url: `${O}${path}`, status: 200, alternates: alts, ...over }) as PageInfo;
+
+  void it('reported once per noindex target; self-references and noindex sources are skipped', () => {
+    const issues = checkHreflangTargets({
+      [`${O}/en/`]: at('/en/'),
+      [`${O}/de/`]: at('/de/'),
+      [`${O}/fr/`]: at('/fr/', { noindex: true }),
+    }).filter((i) => i.message === 'Hreflang alternate points to a noindex page');
+    assert.equal(issues.length, 1);
+    assert.ok(issues[0].detail?.startsWith(`<a href="${O}/fr/">`), issues[0].detail);
+    assert.match(issues[0].detail ?? '', /2 indexable page\(s\)/);
+  });
+
+  void it('a noindex language set pointing at itself gives nothing', () => {
+    const issues = checkHreflangTargets({
+      [`${O}/en/`]: at('/en/', { noindex: true }),
+      [`${O}/de/`]: at('/de/', { noindex: true }),
+      [`${O}/fr/`]: at('/fr/', { noindex: true }),
+    });
+    assert.deepEqual(issues, []);
   });
 });

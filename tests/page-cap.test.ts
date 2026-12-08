@@ -1,6 +1,5 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import path from 'node:path';
 import {
   DEFAULT_PAGE_CAP,
   fullAuditPageBudget,
@@ -10,7 +9,7 @@ import {
   templateCounts,
 } from '../lib/crawler/page-cap';
 import { crawlPageBudget } from '../lib/seo-data';
-import { parseArgs } from '../lib/args-parser';
+import { parseArgs, toChildArgs } from '../lib/args-parser';
 import { templateKey } from '../lib/leads/page-selector';
 
 const site = (): string[] => {
@@ -83,10 +82,10 @@ void describe('page cap', () => {
 });
 
 void describe('page cap through start.ts', () => {
-  void it('is forwarded to the audit process', async () => {
-    const { readFileSync } = await import('node:fs');
-    const source = readFileSync(path.resolve(__dirname, '../start.ts'), 'utf8');
-    assert.match(source, /childArgs\.push\(`--max-pages=\$\{args\.maxPages\}`\)/);
+  void it('is forwarded to the audit process (round-trip)', () => {
+    const args = parseArgs(['--origin=https://x.test', '--max-pages=0']);
+    assert.ok(toChildArgs(args).includes('--max-pages=0'));
+    assert.equal(parseArgs(toChildArgs(args)).maxPages, 0);
   });
 });
 

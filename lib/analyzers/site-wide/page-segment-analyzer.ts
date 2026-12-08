@@ -2,6 +2,7 @@ import type { Issue, PageInfo } from '../../types';
 import { SEVERITY } from '../../constants';
 import { calcPercent } from '../../utils';
 import { withPages } from '../../utils/page-links';
+import { pageStatus } from '../../utils/page-status';
 
 interface StatusBreakdown {
   '2xx': number;
@@ -138,7 +139,7 @@ class PageSegmentAnalyzer {
       segment.issueCount += pageIssues;
 
       // Status breakdown
-      const status = page.status ?? page.statusCode ?? 200;
+      const status = pageStatus(page) ?? 200;
       const statusGroup = Math.floor(status / 100) + 'xx';
       if (segment.statusBreakdown[statusGroup] !== undefined) {
         segment.statusBreakdown[statusGroup]++;
@@ -288,7 +289,7 @@ class PageSegmentAnalyzer {
     // the pages it names from the URLs.
     const pagesOf = (type: string, keep: (page: PageInfo) => boolean = () => true) =>
       Object.keys(allPages).filter((u) => this.classifyUrl(u) === type && keep(allPages[u]));
-    const status = (page: PageInfo) => Number(page.status ?? page.statusCode ?? 200);
+    const status = (page: PageInfo) => Number(pageStatus(page) ?? 200);
 
     // Issue 1: Search pages being indexed (potential duplicate content)
     if (segments.search && segments.search.count > 10) {

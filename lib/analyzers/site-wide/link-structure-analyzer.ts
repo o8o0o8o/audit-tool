@@ -1,6 +1,7 @@
 import { SEVERITY, THRESHOLDS } from '../../constants';
 import { incrementCounter, getTopEntries, escapeHtml, getIncomingLinkCount, normalizeToEntries, shortenUrl } from '../../utils';
 import type { Issue, PageInfo } from '../../types';
+import { pageStatus } from '../../utils/page-status';
 
 interface HubPage {
   url: string;
@@ -54,11 +55,11 @@ class LinkStructureAnalyzer {
     // is one dead target, not one per page.
     const byPath = new Map<string, { url: string; status: number; from: Set<string>; variants: number }>();
     for (const url in allPages) {
-      const status = allPages[url]?.status ?? allPages[url]?.statusCode;
+      const status = pageStatus(allPages[url]);
       if (status !== 404 && status !== 410) continue;
       const incoming = incomingLinks[url];
       const from = Array.isArray(incoming)
-        ? incoming.filter((src) => src !== url && (allPages[src]?.status ?? allPages[src]?.statusCode ?? 200) < 400)
+        ? incoming.filter((src) => src !== url && (pageStatus(allPages[src]) ?? 200) < 400)
         : [];
       if (!from.length) continue;
       let key = url;

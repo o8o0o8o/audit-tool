@@ -235,6 +235,7 @@ class ProgressManager {
     console.log(`  - Optimizing restored page data...`);
     let optimizedCount = 0;
     for (const url in pages) {
+      pages[url].status ??= pages[url].statusCode;
       pages[url] = this.#optimizePageInMemory(pages[url]);
       optimizedCount++;
     }

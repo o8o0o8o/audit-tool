@@ -1,6 +1,7 @@
 import { SEVERITY } from '../../constants';
 import { formatUrlList, calcPercent, escapeHtml, normalizeUrlForComparison } from '../../utils';
 import type { Issue, PageInfo } from '../../types';
+import { pageStatus } from '../../utils/page-status';
 
 /**
  * Site-wide Indexability Validator
@@ -121,7 +122,7 @@ class IndexabilityValidator {
     // own; counting them here turned "198 links to a 404" into "only 49% of
     // pages indexable".
     const contentPages = Object.values(allPages).filter((p) => {
-      const status = p.indexability?.statusCode ?? p.status ?? 200;
+      const status = p.indexability?.statusCode ?? pageStatus(p) ?? 200;
       return status < 300 && !p.hasRedirects && !p.redirectOnly;
     }).length;
     const indexablePercent = calcPercent(stats.indexable, contentPages);
@@ -136,7 +137,7 @@ class IndexabilityValidator {
     const noindexInSitemap = stats.noindexPages.filter((p) => {
       if (!inSitemap(p.url)) return false;
       const page = allPages[p.url];
-      const status = page?.indexability?.statusCode ?? page?.status ?? 200;
+      const status = page?.indexability?.statusCode ?? pageStatus(page) ?? 200;
       return status < 300 && !page?.redirectOnly;
     });
 

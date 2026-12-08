@@ -6,6 +6,7 @@
 import { confidentLanguage } from '../../utils/language-confidence';
 import { extractDetails, extractSummary } from '../data-processor';
 import type { PageInfo, ReportSectionData, AnalysisDetail } from '../../types';
+import { pageStatus } from '../../utils/page-status';
 
 /**
  * Safely stringify JSON for embedding in script tags
@@ -59,7 +60,7 @@ function calculateChartData(jsonData: Record<string, unknown>) {
   // Pre-calculate status code distribution
   const statusCodes: Record<string, number> = {};
   pagesArray.forEach((page: PageInfo) => {
-    const code = page.status ?? page.statusCode;
+    const code = pageStatus(page);
     if (!code || isNaN(code)) return;
     const codeGroup = Math.floor(code / 100) * 100;
     const label =
@@ -104,7 +105,7 @@ function calculateChartData(jsonData: Record<string, unknown>) {
     'Server Errors (5xx)': 0,
   };
   pagesArray.forEach((page: PageInfo) => {
-    const status = page.status ?? page.statusCode ?? 200;
+    const status = pageStatus(page) ?? 200;
     if (status >= 500) {
       indexability['Server Errors (5xx)']++;
     } else if (status >= 400) {
@@ -230,7 +231,7 @@ function createPagesExportData(jsonData: Record<string, unknown>) {
     return {
       url,
 
-      status: d.status ?? d.statusCode ?? '',
+      status: pageStatus(d) ?? '',
 
       title: d.title ?? '',
 

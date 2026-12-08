@@ -1667,6 +1667,7 @@ export interface QuickWinFull {
   resources: Array<{ text: string; url: string }>;
   impactScore: number;
   examples: string[];
+  kind?: FindingKind;
 }
 
 export interface HeadingCount {

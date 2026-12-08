@@ -27,9 +27,9 @@ export function noUiIssuesHtml(jsonData: Record<string, unknown>, opts: { flag: 
 }
 
 /** Empty-state note shown when the `--visual` check ran and raised nothing, so a clean result reads as checked. */
-export function getVisualNote(jsonData: Record<string, unknown>, messages: Iterable<string>): string {
+export function getVisualNote(jsonData: Record<string, unknown>, details: Iterable<[string, { kind?: unknown }]>): string {
   if (jsonData.visual !== true) return '';
-  for (const m of messages) if (isVisualFinding(m)) return '';
+  for (const [m, d] of details) if (isVisualFinding(m, d.kind)) return '';
   return `<div class="visual-check-note" style="border:1px solid var(--color-success);border-radius:var(--radius-lg);padding:10px 14px;margin-bottom:16px;font-size:var(--font-size-sm);">${noUiIssuesHtml(jsonData, { flag: true })}</div>`;
 }
 
@@ -189,7 +189,7 @@ function getIssuesDetail(data: ReportSectionData) {
   const { jsonData } = data;
   const { issues, details } = collectIssues(jsonData);
 
-  const visualNote = getVisualNote(jsonData, Object.keys(details));
+  const visualNote = getVisualNote(jsonData, Object.entries(details));
   if (issues.length === 0) return visualNote;
 
   // Sort: severity first, then impact score descending

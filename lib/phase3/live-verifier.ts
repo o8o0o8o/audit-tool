@@ -46,6 +46,7 @@ import {
 } from '../analyzers/seo/site-text-files-analyzer';
 import { isAgenticFinding } from '../analyzers/agentic/agentic-checks';
 import { isNeverRefuteCheckFinding } from '../analyzers/site-checks/site-checks-types';
+import type { FindingKind } from '../types';
 
 // SSRF guard for the standalone --verify re-fetch: the report's example URLs are
 // re-fetched live, so a private/internal host parsed out of an old report must
@@ -113,6 +114,7 @@ export interface ReportFinding {
   /** All real http(s) example URLs under "Affected pages", deduped, in order
    *  (templated `{N}` skipped). Cross-page checks (duplicate) need ≥2. */
   exampleUrls: string[];
+  kind?: FindingKind;
 }
 
 /** What {@link verifyReportLive} returns: the per-finding verdicts plus the live
@@ -1273,7 +1275,7 @@ export interface CheckResult {
 }
 interface LiveChecker {
   kind: string;
-  match: (title: string) => boolean;
+  match: (title: string, kind?: FindingKind) => boolean;
   check: (s: LiveSignals, f: ReportFinding) => CheckResult;
   /** Site-level / cross-page / instrumentation-only kinds read no live signals,
    *  so the orchestrator skips the fetch for them. */
@@ -1417,7 +1419,7 @@ const CHECKERS: LiveChecker[] = [
     // page (globals, dataLayer, unload handlers); a page re-fetch cannot
     // re-observe them, so they are never refuted.
     kind: 'domain-exposure',
-    match: isNeverRefuteCheckFinding,
+    match: (t) => isNeverRefuteCheckFinding(t),
     noFetch: true,
     check: () => unverifiable('domain & exposure check — not re-checkable from a page fetch'),
   },
@@ -3726,7 +3728,7 @@ export async function verifyFindings(
     : undefined;
 
   const plan = findings.map((f) => {
-    const checker = CHECKERS.find((c) => c.match(f.title.toLowerCase()));
+    const checker = CHECKERS.find((c) => c.match(f.title.toLowerCase(), f.kind));
     return { f, checker };
   });
 
@@ -4029,10 +4031,10 @@ function guardPluralRefute(r: CheckResult, f: ReportFinding): CheckResult {
  * lookup → check → plural guard). Exported so the refute/confirm contract of
  * individual checkers can be unit-tested without launching a browser.
  */
-export function checkFindingSignals(title: string, signals: LiveSignals, count = 1): CheckResult {
-  const checker = CHECKERS.find((c) => c.match(title.toLowerCase()));
+export function checkFindingSignals(title: string, signals: LiveSignals, count = 1, kind?: FindingKind): CheckResult {
+  const checker = CHECKERS.find((c) => c.match(title.toLowerCase(), kind));
   if (!checker) return unverifiable('no live checker for this finding kind');
-  const f: ReportFinding = { title, severity: 'HIGH', count, exampleUrls: [] };
+  const f: ReportFinding = { title, severity: 'HIGH', count, exampleUrls: [], kind };
   if (checker.noFetch) return checker.check({} as LiveSignals, f);
   return guardPluralRefute(checker.check(signals, f), f);
 }

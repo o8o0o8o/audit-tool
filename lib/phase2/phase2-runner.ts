@@ -335,9 +335,9 @@ function byImportance(a: [string, IssueDetail], b: [string, IssueDetail]): numbe
  * Long-term list grouped by category like the rest of the report instead of
  * letting a high-count accessibility item outrank an SEO/performance one.
  */
-function byQuickWinImportance(a: QuickWin, b: QuickWin): number {
-  const ca = SECTION_RANK[categorize(a.issue)] ?? 99;
-  const cb = SECTION_RANK[categorize(b.issue)] ?? 99;
+export function byQuickWinImportance(a: QuickWin, b: QuickWin): number {
+  const ca = SECTION_RANK[categorize(a.issue, a.kind)] ?? 99;
+  const cb = SECTION_RANK[categorize(b.issue, b.kind)] ?? 99;
   if (ca !== cb) return ca - cb;
   const ia = a.impactScore ?? 0;
   const ib = b.impactScore ?? 0;

@@ -54,6 +54,7 @@ export interface QuickWin {
   examples?: string[];
   resources?: Array<{ text: string; url: string }>;
   impactScore?: number;
+  kind?: FindingKind;
 }
 
 export interface AnalysisData {

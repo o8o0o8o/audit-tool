@@ -181,8 +181,14 @@ export async function patchProspect(
   const [updated] = await db
     .update(prospects)
     .set({ ...next, website: row.website })
-    .where(eq(prospects.id, row.id))
+    .where(and(eq(prospects.id, row.id), eq(prospects.doNotContact, false)))
     .returning();
+  if (!updated) {
+    // No row back: it was deleted or became do_not_contact between the read and the write.
+    const [current] = await db.select().from(prospects).where(eq(prospects.id, row.id));
+    if (!current) throw new CoreError('not_found', 'prospect not found');
+    throw new CoreError('do_not_contact', 'a do_not_contact prospect is never changed');
+  }
   if (next.doNotContact)
     await db.insert(actionLog).values({
       principal: principalLabel(principal),
@@ -195,7 +201,7 @@ export async function patchProspect(
       action: 'prospect_edit',
       target: `${row.website}: ${Object.keys(values).join(',')}`,
     });
-  return toView(updated!);
+  return toView(updated);
 }
 
 export async function countProspects(db: Db) {

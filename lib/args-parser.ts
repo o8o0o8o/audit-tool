@@ -460,3 +460,67 @@ export function agenticChildArgs(agentic: boolean | null | undefined): string[] 
   if (agentic === false) return ['--no-agentic'];
   return [];
 }
+
+/** `--<name>=<value>` when the value is set; `0` counts as set only where `keepZero` says so. */
+function valueFlag(name: string, value: string | number | null | undefined, keepZero = false): string[] {
+  if (value === null || value === undefined || value === '') return [];
+  if (value === 0 && !keepZero) return [];
+  return [`--${name}=${value}`];
+}
+
+function switchFlag(flag: string, on: boolean | null | undefined): string[] {
+  return on ? [flag] : [];
+}
+
+/**
+ * The audit flags `start.ts` forwards to its child process (first run and `--proceed` restart).
+ * Defaults are left out, so re-parsing the list gives back the same `ParsedArgs`.
+ */
+export function toChildArgs(parsed: ParsedArgs): string[] {
+  const anyLlm = parsed.llmNarrative || parsed.llmFindings || parsed.llmRepo || parsed.llmVerify;
+  return [
+    ...valueFlag('origin', parsed.origin),
+    ...valueFlag('page', parsed.page),
+    ...valueFlag('sitemap', parsed.sitemap),
+    ...valueFlag('compare-sitemap', parsed.compareSitemap),
+    ...valueFlag('compare', parsed.compare),
+    ...switchFlag('--proceed', parsed.proceed),
+    ...switchFlag('--perf', parsed.perf),
+    ...switchFlag('--save-html', parsed.saveHtml),
+    ...switchFlag('--screenshots', parsed.screenshots),
+    ...valueFlag('concurrency', parsed.concurrency),
+    ...valueFlag('repo', parsed.repo),
+    ...switchFlag('--open', parsed.open),
+    ...switchFlag('--verbose', parsed.verbose),
+    ...valueFlag('ci', parsed.ci, true),
+    ...switchFlag('--json', parsed.json),
+    ...(parsed.exclude ?? []).map((pattern) => `--exclude=${pattern}`),
+    ...valueFlag('limit', parsed.limit),
+    ...valueFlag('max-pages', parsed.maxPages, true),
+    ...switchFlag('--dry-run', parsed.dryRun),
+    ...valueFlag('preset', parsed.preset),
+    ...valueFlag('sections', parsed.sections?.join(',')),
+    ...valueFlag('checks', parsed.checks?.join(',')),
+    ...valueFlag('webhook', parsed.webhook),
+    ...switchFlag('--generate-ci', parsed.generateCi),
+    ...switchFlag('--validate-config', parsed.validateConfig),
+    ...valueFlag('sites', parsed.sites),
+    ...valueFlag('slack', parsed.slack),
+    ...valueFlag('brand-logo', parsed.brandLogo),
+    ...valueFlag('brand-name', parsed.brandName),
+    ...valueFlag('config', parsed.config),
+    ...switchFlag('--no-phase2', parsed.phase2 === false),
+    ...switchFlag('--llm', anyLlm),
+    ...switchFlag('--verify', parsed.verify),
+    ...switchFlag('--no-score', parsed.noScore),
+    ...switchFlag('--pdf', parsed.pdf),
+    ...switchFlag('--profile=public', parsed.profile === 'public'),
+    ...leadChildArgs(parsed),
+    ...visualChildArgs(parsed.visual),
+    ...agenticChildArgs(parsed.agentic),
+    ...switchFlag('--no-evidence', parsed.evidence === false),
+    ...valueFlag('evidence-cap', parsed.evidenceCap === 10 ? null : parsed.evidenceCap),
+    ...switchFlag('--content-research', parsed.contentResearch),
+    ...valueFlag('competitors', parsed.competitors),
+  ];
+}

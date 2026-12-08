@@ -15,6 +15,7 @@ import {
 } from '../lib/crawler/page-data-builder';
 import { DuplicateChecker } from '../lib/analyzers/site-wide/duplicate-checker';
 import { checkHreflangTargets } from '../lib/analyzers/site-wide/crawl-graph-checks';
+import { InternationalSEOValidator } from '../lib/analyzers/site-wide/international-seo-validator';
 
 type Reported = { message: string; detail: string; severity: string };
 const collector = () => {
@@ -222,5 +223,47 @@ void describe('hreflang to a noindex page', () => {
       [`${O}/fr/`]: at('/fr/', { noindex: true }),
     });
     assert.deepEqual(issues, []);
+  });
+});
+
+// ─── 8. Hreflang groups use the canonical, not the crawled URL ─────────────────
+
+void describe('hreflang language groups', () => {
+  const alts = [
+    { hreflang: 'en', href: `${O}/blog` },
+    { hreflang: 'de', href: `https://WWW.S.COM/de/blog/` },
+    { hreflang: 'x-default', href: `${O}/blog` },
+  ];
+  const run = (pages: Record<string, PageInfo>) =>
+    InternationalSEOValidator.validateHreflangConsistency(pages, true).issues.map((i) => i.message);
+
+  void it('a paginated page whose canonical is the list page is the list page', () => {
+    const messages = run({
+      [`${O}/blog?page=2`]: { url: `${O}/blog?page=2`, canonical: `${O}/blog`, alternates: alts } as PageInfo,
+      [`${O}/blog/`]: { url: `${O}/blog/`, canonical: `${O}/blog/`, alternates: alts } as PageInfo,
+      [`${O}/de/blog`]: { url: `${O}/de/blog`, canonical: `${O}/de/blog`, alternates: alts } as PageInfo,
+    });
+    assert.deepEqual(messages, []);
+  });
+
+  void it('two URLs for one hreflang on a page are still reported', () => {
+    const messages = run({
+      [`${O}/a`]: {
+        url: `${O}/a`,
+        alternates: [
+          { hreflang: 'en', href: `${O}/a` },
+          { hreflang: 'EN', href: `${O}/b` },
+        ],
+      } as PageInfo,
+    });
+    assert.ok(messages.includes('Multiple pages linked for the same hreflang on a single page'), messages.join('\n'));
+  });
+
+  void it('a language version that does not link back is still reported', () => {
+    const messages = run({
+      [`${O}/blog`]: { url: `${O}/blog`, alternates: alts } as PageInfo,
+      [`${O}/de/blog`]: { url: `${O}/de/blog`, alternates: [{ hreflang: 'de', href: `${O}/de/blog` }] } as PageInfo,
+    });
+    assert.deepEqual(messages, ['Incomplete bidirectional hreflang links']);
   });
 });

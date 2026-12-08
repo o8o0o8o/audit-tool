@@ -178,7 +178,8 @@ void describe('llm client — single transport', () => {
         .split('\n')
         .forEach((line, i) => {
           const timeout = callers.includes(file) && /120_?000/.test(line);
-          if (timeout || patterns.some((re) => re.test(line))) hits.push(`${path.relative(root, file)}:${i + 1}: ${line.trim()}`);
+          if (timeout || patterns.some((re) => re.test(line)))
+            hits.push(`${path.relative(root, file)}:${i + 1}: ${line.trim()}`);
         });
     }
     assert.deepStrictEqual(hits, []);

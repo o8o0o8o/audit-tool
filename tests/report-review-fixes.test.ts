@@ -35,7 +35,9 @@ void describe('consent platform fingerprinting', () => {
   });
 
   void it('still sees CMP script URLs and ids', () => {
-    const page = html('<script src="https://consent.trustarc.com/notice"></script><div id="onetrust-banner-sdk"></div>');
+    const page = html(
+      '<script src="https://consent.trustarc.com/notice"></script><div id="onetrust-banner-sdk"></div>',
+    );
     const markup = consentMarkupIdentifiers(page);
     assert.ok(markup.includes('consent.trustarc'));
     assert.ok(markup.includes('onetrust'));
@@ -67,13 +69,22 @@ void describe('image checks', () => {
   });
 
   void it('allows for device pixel ratio', () => {
-    const img = { src: 'https://x.test/a.jpg', naturalWidth: 640, naturalHeight: 640, displayWidth: 200, displayHeight: 200 };
+    const img = {
+      src: 'https://x.test/a.jpg',
+      naturalWidth: 640,
+      naturalHeight: 640,
+      displayWidth: 200,
+      displayHeight: 200,
+    };
     assert.ok(isOversizedForDisplay(img, 1)); // 3.2x at 1x DPR
     assert.ok(!isOversizedForDisplay(img, 2)); // within 2x of 400px at 2x DPR
   });
 
   void it('reads the format from Content-Type before the extension', () => {
-    assert.strictEqual(imageFormat('https://x.test/_vercel/image?url=a', { headers: { 'content-type': 'image/avif' } }), 'modern');
+    assert.strictEqual(
+      imageFormat('https://x.test/_vercel/image?url=a', { headers: { 'content-type': 'image/avif' } }),
+      'modern',
+    );
     assert.strictEqual(imageFormat('https://x.test/a.png'), 'legacy');
     assert.strictEqual(imageFormat('https://x.test/a.svg'), 'vector');
   });
@@ -95,8 +106,17 @@ void describe('image checks', () => {
 
 void describe('third-party and tech detection', () => {
   void it('counts analytics vendors, not hostnames', () => {
-    const hosts = ['www.clarity.ms', 'scripts.clarity.ms', 'q.clarity.ms', 'www.googletagmanager.com', 'region1.analytics.google.com'];
-    assert.deepStrictEqual([...new Set(hosts.map(analyticsProvider))].sort(), ['Google Analytics / GTM', 'Microsoft Clarity']);
+    const hosts = [
+      'www.clarity.ms',
+      'scripts.clarity.ms',
+      'q.clarity.ms',
+      'www.googletagmanager.com',
+      'region1.analytics.google.com',
+    ];
+    assert.deepStrictEqual([...new Set(hosts.map(analyticsProvider))].sort(), [
+      'Google Analytics / GTM',
+      'Microsoft Clarity',
+    ]);
   });
 
   void it('ignores framework names quoted in code samples', () => {
@@ -173,7 +193,8 @@ void describe('open redirect', () => {
 void describe('site-level findings', () => {
   void it('collapse into one site-wide entry and keep the page count', () => {
     const agg = new ErrorAggregator();
-    for (let i = 0; i < 20; i++) agg.addError('Missing Permissions-Policy header', `<a href="https://x.test/p${i}">p${i}</a>`, 'medium');
+    for (let i = 0; i < 20; i++)
+      agg.addError('Missing Permissions-Policy header', `<a href="https://x.test/p${i}">p${i}</a>`, 'medium');
     agg.addError('Duplicate titles detected', 'a', 'medium');
     const collapsed = agg.collapseSiteLevelFindings(20);
     assert.deepStrictEqual(collapsed, ['Missing Permissions-Policy header']);
@@ -185,7 +206,11 @@ void describe('site-level findings', () => {
   });
 
   void it('reports a schema field once per page even with several blocks of that type', () => {
-    const office = (city: string) => ({ '@type': 'LocalBusiness', name: city, address: { streetAddress: 's', addressLocality: city, addressCountry: 'GB' } });
+    const office = (city: string) => ({
+      '@type': 'LocalBusiness',
+      name: city,
+      address: { streetAddress: 's', addressLocality: city, addressCountry: 'GB' },
+    });
     const res = AdvancedSchemaValidator.validate(
       {
         structuredData: {
@@ -194,7 +219,9 @@ void describe('site-level findings', () => {
       } as unknown as PageInfo,
       'https://x.test/',
     );
-    const geo = [...res.issues, ...res.warnings].filter((i) => i.message === 'LocalBusiness missing recommended field: geo');
+    const geo = [...res.issues, ...res.warnings].filter(
+      (i) => i.message === 'LocalBusiness missing recommended field: geo',
+    );
     assert.strictEqual(geo.length, 1);
   });
 });

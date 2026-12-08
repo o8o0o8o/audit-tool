@@ -64,10 +64,9 @@ void describe('broken media', () => {
   });
 
   void it('drops failed requests already reported as broken images', () => {
-    const failed = classifyFailedMediaRequests(
-      { 'https://x.test/a.png': { resourceType: 'image', status: 404 } },
-      ['https://x.test/a.png'],
-    );
+    const failed = classifyFailedMediaRequests({ 'https://x.test/a.png': { resourceType: 'image', status: 404 } }, [
+      'https://x.test/a.png',
+    ]);
     assert.strictEqual(failed.length, 0);
   });
 
@@ -106,9 +105,8 @@ void describe('broken media', () => {
 });
 
 void describe('upscaled', async () => {
-  const { classifyUpscaledImage, classifyBackgroundUpscale } = await import(
-    '../lib/analyzers/performance/image-optimization-analyzer'
-  );
+  const { classifyUpscaledImage, classifyBackgroundUpscale } =
+    await import('../lib/analyzers/performance/image-optimization-analyzer');
   const up = (over: Partial<Parameters<typeof classifyUpscaledImage>[0]> = {}) => ({
     src: 'https://x.test/a.png',
     srcset: '',
@@ -152,14 +150,16 @@ void describe('upscaled', async () => {
     assert.strictEqual(classifyBackgroundUpscale(bg({ backgroundSize: 'auto' }), 1), false);
     assert.strictEqual(classifyBackgroundUpscale(bg({ naturalWidth: 800, naturalHeight: 400 }), 2), false);
     assert.strictEqual(classifyBackgroundUpscale(bg({ backgroundSize: 'contain', elementHeight: 400 }), 1), true);
-    assert.strictEqual(classifyBackgroundUpscale(bg({ naturalWidth: 400, naturalHeight: 200, backgroundSize: 'contain' }), 1), false);
+    assert.strictEqual(
+      classifyBackgroundUpscale(bg({ naturalWidth: 400, naturalHeight: 200, backgroundSize: 'contain' }), 1),
+      false,
+    );
   });
 });
 
 void describe('text integrity', async () => {
-  const { findTemplateTokens, findRawMarkup, hasPlaceholderText, findMojibake, isClippedText, TextIntegrityAnalyzer } = await import(
-    '../lib/analyzers/visual/text-integrity-analyzer'
-  );
+  const { findTemplateTokens, findRawMarkup, hasPlaceholderText, findMojibake, isClippedText, TextIntegrityAnalyzer } =
+    await import('../lib/analyzers/visual/text-integrity-analyzer');
   const clip = (over: Partial<Parameters<typeof isClippedText>[0]> = {}) => ({
     overflowX: 'hidden',
     overflowY: 'visible',

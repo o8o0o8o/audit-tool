@@ -22,15 +22,13 @@ import {
   slimAuditRow,
 } from '../../web/lib/mcp/thrift';
 import type { LeadSummaryRow } from '../../lib/model/lead-summary';
+import type * as McpClient from '../../web/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js';
+import type * as McpInMemory from '../../web/node_modules/@modelcontextprotocol/sdk/dist/esm/inMemory.js';
 
 // The SDK is a dependency of web/, not of the repo root.
 const req = createRequire(path.join(__dirname, '../../web/package.json'));
-const { Client } = req(
-  '@modelcontextprotocol/sdk/client/index.js',
-) as typeof import('../../web/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js');
-const { InMemoryTransport } = req(
-  '@modelcontextprotocol/sdk/inMemory.js',
-) as typeof import('../../web/node_modules/@modelcontextprotocol/sdk/dist/esm/inMemory.js');
+const { Client } = req('@modelcontextprotocol/sdk/client/index.js') as typeof McpClient;
+const { InMemoryTransport } = req('@modelcontextprotocol/sdk/inMemory.js') as typeof McpInMemory;
 
 let t: TestDb;
 const files = tempStore();
@@ -194,7 +192,7 @@ void test(
     }
     assert.match(client.getInstructions() ?? '', /missing field means/);
 
-    const call = async (name: string, args: Record<string, unknown> = {}) => {
+    const call = async <T = Record<string, unknown>>(name: string, args: Record<string, unknown> = {}) => {
       const res = (await client.callTool({ name, arguments: args })) as {
         content: { type: string; text: string }[];
         structuredContent?: unknown;
@@ -204,10 +202,10 @@ void test(
       assert.equal(res.content.length, 1);
       const text = res.content[0]!.text;
       assert.ok(!/\n/.test(text), `${name}: no indentation`);
-      return { text, data: JSON.parse(text) as Record<string, any>, isError: res.isError };
+      return { text, data: JSON.parse(text) as T, isError: res.isError };
     };
 
-    const list = await call('list_audits');
+    const list = await call<{ count: number; audits: Record<string, unknown>[] }>('list_audits');
     assert.equal(list.data.count, 20, '20 by default, not all 30');
     assert.ok(!('legacy_run_id' in list.data.audits[0]) && !('target_url' in list.data.audits[0]));
     assert.ok(!/null/.test(list.text), 'no null fields');
@@ -223,7 +221,7 @@ void test(
     assert.equal(wait.data.finished, false);
 
     // The vocabulary is hundreds of rows where it is loaded: never all at once.
-    const types = await call('list_check_types');
+    const types = await call<{ total: number; check_types: Record<string, unknown>[] }>('list_check_types');
     assert.ok(Array.isArray(types.data.check_types) && types.data.check_types.length <= 25);
     assert.ok(types.data.total >= types.data.check_types.length);
     for (const c of types.data.check_types)
@@ -232,7 +230,7 @@ void test(
     // A list that finds nothing still says so in the same shape.
     const summaries = await call('list_lead_summaries');
     assert.deepEqual(summaries.data, { summaries: [], count: 0, next_cursor: null });
-    const prospects = await call('list_prospects');
+    const prospects = await call<{ count: number; more: boolean; prospects: unknown[] }>('list_prospects');
     assert.equal(prospects.data.count, prospects.data.prospects.length);
     assert.equal(prospects.data.more, false);
 

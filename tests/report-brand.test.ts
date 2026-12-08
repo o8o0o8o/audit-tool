@@ -49,7 +49,10 @@ void describe('HTML report — FocusReactive brand theme', () => {
     ]) {
       assert.ok(html.includes(`id="${id}"`), `missing section #${id}`);
     }
-    assert.match(html, /<details class="report-panel" id="panel-executive-summary" data-panel="executive-summary" open>/);
+    assert.match(
+      html,
+      /<details class="report-panel" id="panel-executive-summary" data-panel="executive-summary" open>/,
+    );
     assert.match(html, /<details class="report-panel" id="panel-issues-detail" data-panel="issues-detail" open>/);
     assert.match(html, /<details class="report-panel" id="panel-pages-table" data-panel="pages-table">/);
     assert.match(html, /<details class="report-panel" id="panel-charts" data-panel="charts">/);

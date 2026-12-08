@@ -25,7 +25,8 @@ void describe('audit accuracy fixes', () => {
 
   void it('never reports a site-level finding on more pages than were crawled', () => {
     const agg = new ErrorAggregator();
-    for (let i = 0; i < 6; i++) agg.addError('Tracking cookies without consent banner', `<a href="https://x.test/${i}">p</a>`, SEVERITY.HIGH);
+    for (let i = 0; i < 6; i++)
+      agg.addError('Tracking cookies without consent banner', `<a href="https://x.test/${i}">p</a>`, SEVERITY.HIGH);
     // a site-wide validator adds one more row under the same title
     agg.addError('Tracking cookies without consent banner', 'site-wide', SEVERITY.HIGH);
     agg.collapseSiteLevelFindings(6);

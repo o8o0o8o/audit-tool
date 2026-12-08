@@ -65,7 +65,10 @@ void describe('single-page rules', () => {
       kept: { 'https://example.com/a/': { loc: 'a' } },
       inSitemap: true,
     });
-    assert.deepStrictEqual(keepSinglePageSitemapEntries(urls, ['https://example.com/c']), { kept: {}, inSitemap: false });
+    assert.deepStrictEqual(keepSinglePageSitemapEntries(urls, ['https://example.com/c']), {
+      kept: {},
+      inSitemap: false,
+    });
     assert.deepStrictEqual(keepSinglePageSitemapEntries({}, ['https://example.com/c']), { kept: {}, inSitemap: null });
   });
 
@@ -77,15 +80,26 @@ void describe('single-page rules', () => {
   });
 
   void it('labels the report and records the page in the checkpoint', () => {
-    assert.equal(withQuickScanLabel('Full audit', { singlePage: { url: 'https://example.com/a' } }), 'Single page: https://example.com/a');
+    assert.equal(
+      withQuickScanLabel('Full audit', { singlePage: { url: 'https://example.com/a' } }),
+      'Single page: https://example.com/a',
+    );
     assert.equal(
       withQuickScanLabel('Sales', { singlePage: { url: 'https://example.com/a', finalUrl: 'https://example.com/b' } }),
       'Sales · Single page: https://example.com/b',
     );
-    const base = { robots: {}, sitemaps: {}, analysis: { overall: [], details: {}, bySeverity: {}, summary: {} }, pageData: { pages: {}, processedPages: [], totalWithoutError: 0, totalWithError: 0, byError: {}, attempts: {} } };
-    assert.deepStrictEqual(buildCheckpointMetadata({ ...base, singlePage: { url: 'https://example.com/a' } }).singlePage, {
-      url: 'https://example.com/a',
-    });
+    const base = {
+      robots: {},
+      sitemaps: {},
+      analysis: { overall: [], details: {}, bySeverity: {}, summary: {} },
+      pageData: { pages: {}, processedPages: [], totalWithoutError: 0, totalWithError: 0, byError: {}, attempts: {} },
+    };
+    assert.deepStrictEqual(
+      buildCheckpointMetadata({ ...base, singlePage: { url: 'https://example.com/a' } }).singlePage,
+      {
+        url: 'https://example.com/a',
+      },
+    );
     assert.equal('singlePage' in buildCheckpointMetadata(base), false);
   });
 });

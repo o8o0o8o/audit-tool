@@ -74,7 +74,11 @@ function fakeEl(tag: string, section?: () => FakeEl): FakeEl {
     dataset,
     style: { display },
     textContent: '',
-    classList: { contains: (c) => classes.has(c), add: (c) => void classes.add(c), remove: (c) => void classes.delete(c) },
+    classList: {
+      contains: (c) => classes.has(c),
+      add: (c) => void classes.add(c),
+      remove: (c) => void classes.delete(c),
+    },
     nextElementSibling: null,
     querySelector: (sel) => (sel === '.row-chevron' ? chevron : null),
     closest: () => section!(),
@@ -107,7 +111,10 @@ function runIssueScript(html: string) {
     querySelectorAll: (sel: string) => (sel === '.issues-table-row' ? rows : sel === '.sev-pill' ? pills : []),
     querySelector: (sel: string) => (sel === '.issues-show-all' ? more : null),
   } as FakeEl;
-  const ctx = vm.createContext({ document: { getElementById: () => null } }) as Record<string, (...a: unknown[]) => void> &
+  const ctx = vm.createContext({ document: { getElementById: () => null } }) as Record<
+    string,
+    (...a: unknown[]) => void
+  > &
     vm.Context;
   vm.runInContext(script, ctx);
   const pill = (sev: string) => {
@@ -160,7 +167,10 @@ void describe('issues table cap', () => {
     ui.ctx.filterIssueSev('critical', ui.pill('critical'));
     assert.equal(visible().length, criticalCount, 'Critical pill shows every critical issue, overflow included');
     assert.ok(sevs().every((s) => s === 'critical'));
-    assert.ok(visible().some((r) => r.dataset.overflow === '1'), 'an overflow critical row is shown');
+    assert.ok(
+      visible().some((r) => r.dataset.overflow === '1'),
+      'an overflow critical row is shown',
+    );
     assert.equal(ui.more.style.display, 'none', 'toggle hidden under a specific severity');
 
     ui.ctx.filterIssueSev('all', ui.pill('all'));

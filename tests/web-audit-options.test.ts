@@ -41,7 +41,14 @@ void describe('web audit options', () => {
     });
   });
 
-  for (const url of ['javascript:alert(1)', 'ftp://example.com', 'http://localhost', 'http://192.168.1.1', 'not a url', '']) {
+  for (const url of [
+    'javascript:alert(1)',
+    'ftp://example.com',
+    'http://localhost',
+    'http://192.168.1.1',
+    'not a url',
+    '',
+  ]) {
     void it(`rejects url ${JSON.stringify(url)}`, () => {
       const result = parseAuditRequest({ url });
       assert.strictEqual(result.ok, false);
@@ -174,11 +181,20 @@ void describe('web audit options', () => {
     const yml = fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', 'audit.yml'), 'utf8');
     assert.match(yml, /\[ "\$IN_LEAD" = "true" \] && args\+=\("--lead"\)/);
     assert.match(yml, /then results=lead-results; else results=audit-results; fi/);
-    assert.equal((yml.match(/upload-results\.mjs [^\n]*--results="\$\{RESULTS_DIR:-audit-results\}"/g) ?? []).length, 4);
+    assert.equal(
+      (yml.match(/upload-results\.mjs [^\n]*--results="\$\{RESULTS_DIR:-audit-results\}"/g) ?? []).length,
+      4,
+    );
   });
 
   void it('single page keeps the page URL and runs --page', () => {
-    const result = parseAuditRequest({ url: 'example.com/pricing?plan=pro#faq', singlePage: true, limit: 50, contentResearch: true, perf: true });
+    const result = parseAuditRequest({
+      url: 'example.com/pricing?plan=pro#faq',
+      singlePage: true,
+      limit: 50,
+      contentResearch: true,
+      perf: true,
+    });
     assert.ok(result.ok);
     if (!result.ok) return;
     assert.equal(result.options.url, 'https://example.com/pricing?plan=pro');
@@ -224,7 +240,10 @@ void describe('web audit options', () => {
 
   void it('the workflow passes --page for a single page', () => {
     const yml = fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', 'audit.yml'), 'utf8');
-    assert.match(yml, /if \[ "\$IN_PAGE" = "true" \]; then args=\("--page=\$AUDIT_URL"\); else args=\("--origin=\$AUDIT_URL"\); fi/);
+    assert.match(
+      yml,
+      /if \[ "\$IN_PAGE" = "true" \]; then args=\("--page=\$AUDIT_URL"\); else args=\("--origin=\$AUDIT_URL"\); fi/,
+    );
     assert.match(yml, /--arg singlePage "\$IN_PAGE"/);
   });
 
@@ -246,11 +265,21 @@ void describe('web audit options', () => {
   });
 
   void it('maps a custom preset with sections in canonical order', () => {
-    const result = parseAuditRequest({ url: 'https://example.com', preset: 'custom', sections: ['seo', 'cta'], perf: 'on' });
+    const result = parseAuditRequest({
+      url: 'https://example.com',
+      preset: 'custom',
+      sections: ['seo', 'cta'],
+      perf: 'on',
+    });
     assert.ok(result.ok);
     if (!result.ok) return;
     const args = toCliArgs(toWorkflowInputs(result.options, 'run-12345678'));
-    assert.deepStrictEqual(args.slice(0, 4), ['--origin=https://example.com', '--preset=custom', '--sections=cta,seo', '--perf']);
+    assert.deepStrictEqual(args.slice(0, 4), [
+      '--origin=https://example.com',
+      '--preset=custom',
+      '--sections=cta,seo',
+      '--perf',
+    ]);
   });
 
   void it('rejects unknown presets, unknown sections and bad section combos', () => {
@@ -273,7 +302,13 @@ void describe('web audit options', () => {
   });
 
   void it('rejects private IPv6, CGNAT and IPv4-mapped hosts', () => {
-    for (const url of ['http://[fd00::1]', 'http://[fe80::1]', 'http://[::ffff:127.0.0.1]', 'http://100.64.0.1', 'http://0.1.2.3']) {
+    for (const url of [
+      'http://[fd00::1]',
+      'http://[fe80::1]',
+      'http://[::ffff:127.0.0.1]',
+      'http://100.64.0.1',
+      'http://0.1.2.3',
+    ]) {
       assert.strictEqual(parseAuditRequest({ url }).ok, false, url);
     }
     assert.strictEqual(parseAuditRequest({ url: 'http://[2606:4700::1111]' }).ok, true);
@@ -300,11 +335,15 @@ void describe('estimateAuditDuration', () => {
   };
 
   void it('estimates without a usable url', () => {
-    for (const url of ['', 'https://', 'exa', 'ftp://example.com']) assert.deepStrictEqual(estimateAuditDuration({ ...base, url }), estimateAuditDuration(base));
+    for (const url of ['', 'https://', 'exa', 'ftp://example.com'])
+      assert.deepStrictEqual(estimateAuditDuration({ ...base, url }), estimateAuditDuration(base));
   });
 
   void it('caps evidence time by the page count', () => {
-    assert.deepStrictEqual(estimateAuditDuration({ ...base, limit: 2, evidenceCap: 100 }), estimateAuditDuration({ ...base, limit: 2, evidenceCap: 2 }));
+    assert.deepStrictEqual(
+      estimateAuditDuration({ ...base, limit: 2, evidenceCap: 100 }),
+      estimateAuditDuration({ ...base, limit: 2, evidenceCap: 2 }),
+    );
   });
 
   void it('returns null for a custom preset with no sections', () => {
@@ -341,8 +380,14 @@ void describe('estimateAuditDuration', () => {
   });
 
   void it('applies concurrency defaults and clamping', () => {
-    assert.deepStrictEqual(estimateAuditDuration({ ...base, concurrency: '' }), estimateAuditDuration({ ...base, concurrency: 5 }));
-    assert.deepStrictEqual(estimateAuditDuration({ ...base, concurrency: 99, limit: 1000 }), estimateAuditDuration({ ...base, concurrency: 20, limit: 1000 }));
+    assert.deepStrictEqual(
+      estimateAuditDuration({ ...base, concurrency: '' }),
+      estimateAuditDuration({ ...base, concurrency: 5 }),
+    );
+    assert.deepStrictEqual(
+      estimateAuditDuration({ ...base, concurrency: 99, limit: 1000 }),
+      estimateAuditDuration({ ...base, concurrency: 20, limit: 1000 }),
+    );
     const small = estimateAuditDuration({ ...base, limit: 2, concurrency: 5 });
     assert.ok(small && Number.isFinite(small.minutes) && small.minutes > 0);
   });

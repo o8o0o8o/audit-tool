@@ -297,7 +297,9 @@ void describe('LanguageDetectionAnalyzer', () => {
   });
 
   void it('analyzeLanguage: min text length', async () => {
-    const short = await runLang(ENGLISH.padEnd(LANGUAGE_DETECTION_MIN_TEXT_LENGTH, ' x').slice(0, LANGUAGE_DETECTION_MIN_TEXT_LENGTH - 1));
+    const short = await runLang(
+      ENGLISH.padEnd(LANGUAGE_DETECTION_MIN_TEXT_LENGTH, ' x').slice(0, LANGUAGE_DETECTION_MIN_TEXT_LENGTH - 1),
+    );
     assert.strictEqual(short.info.detectedLanguage, null);
     const long = await runLang(ENGLISH);
     assert.strictEqual(long.info.detectedLanguage, 'en');
@@ -774,9 +776,18 @@ void describe('ScoreCalculator', () => {
     for (let i = 0; i < 25; i++) pages[`https://example.com/${i}`] = {};
     const urls = (n: number) => Array.from({ length: n }, (_, i) => `<a href="https://example.com/${i}">x</a>`);
     const score = (details: Record<string, { severity: 'high'; count: number; examples: string[] }>) =>
-      ScoreCalculator.calculateCategoryScores({ bySeverity: { critical: [], high: [], medium: [], low: [] }, details }, pages as unknown as Record<string, PageInfo>).seo;
-    assert.equal(score({ 'Some pages have missing or empty title': { severity: 'high', count: 25, examples: urls(25) } }), 50);
-    assert.equal(score({ 'Some pages have missing or empty title': { severity: 'high', count: 1, examples: urls(1) } }), 98);
+      ScoreCalculator.calculateCategoryScores(
+        { bySeverity: { critical: [], high: [], medium: [], low: [] }, details },
+        pages as unknown as Record<string, PageInfo>,
+      ).seo;
+    assert.equal(
+      score({ 'Some pages have missing or empty title': { severity: 'high', count: 25, examples: urls(25) } }),
+      50,
+    );
+    assert.equal(
+      score({ 'Some pages have missing or empty title': { severity: 'high', count: 1, examples: urls(1) } }),
+      98,
+    );
     assert.equal(
       score({
         'Some pages have missing or empty title': { severity: 'high', count: 25, examples: urls(25) },
@@ -792,7 +803,11 @@ void describe('ScoreCalculator', () => {
       {
         bySeverity: { critical: [], high: [], medium: [], low: [] },
         details: {
-          'Tracking cookies without consent banner': { severity: 'high', count: 1, examples: ['<a href="https://example.com/">x</a>'] },
+          'Tracking cookies without consent banner': {
+            severity: 'high',
+            count: 1,
+            examples: ['<a href="https://example.com/">x</a>'],
+          },
           'Privacy policy link missing on many pages': { severity: 'high', count: 1, examples: ['x'] },
         },
       },
@@ -3931,10 +3946,7 @@ void describe('finding-verifier', () => {
       'confirmed',
     );
     assert.strictEqual(verifyFinding('Excessive DOM size', detail(['https://e.com/x']), p).status, 'confirmed');
-    assert.strictEqual(
-      verifyFinding('Large third-party payload', detail(['https://e.com/x']), p).status,
-      'confirmed',
-    );
+    assert.strictEqual(verifyFinding('Large third-party payload', detail(['https://e.com/x']), p).status, 'confirmed');
   });
 
   void it('does NOT match render-blocking THIRD-PARTY scripts as the generic render-blocking kind', () => {
@@ -8001,7 +8013,12 @@ void describe('Report-doc fix — tier-twin collapse (report-rules.md §5)', () 
       const reqs = {
         'https://cdn.thirdparty.io/a.js': { size: bytes, resourceType: 'script' },
       } as unknown as Parameters<typeof ThirdPartyAnalyzer.analyze>[1];
-      const { issues, warnings } = await ThirdPartyAnalyzer.analyze(mockPage, reqs, 'https://example.com/', 'https://example.com');
+      const { issues, warnings } = await ThirdPartyAnalyzer.analyze(
+        mockPage,
+        reqs,
+        'https://example.com/',
+        'https://example.com',
+      );
       return [...issues, ...warnings].filter((f) => /third-party payload/i.test(f.message ?? ''));
     };
     const crit = await run(1_200_000); // > 1MB critical band
@@ -8037,7 +8054,11 @@ void describe('Report-doc fix — deterministic form-action finding (narrowed to
   });
   void it('does NOT fire on a POST self-post form', async () => {
     assert.ok(
-      !fires(await run('<form method="post" action=""><input type="email" name="email"><button type="submit">Go</button></form>')),
+      !fires(
+        await run(
+          '<form method="post" action=""><input type="email" name="email"><button type="submit">Go</button></form>',
+        ),
+      ),
     );
   });
   void it('does NOT fire on a form with a real off-page action', async () => {
@@ -8064,7 +8085,11 @@ void describe('Report-doc fix — deterministic form-action finding (narrowed to
   });
   void it('FIRES on a GET login form (credentials would leak to the URL)', async () => {
     assert.ok(
-      fires(await run('<form method="get" action=""><input type="text" name="user"><input type="password" name="pass"></form>')),
+      fires(
+        await run(
+          '<form method="get" action=""><input type="text" name="user"><input type="password" name="pass"></form>',
+        ),
+      ),
     );
   });
 });
@@ -8136,7 +8161,12 @@ void describe('Sitemap-parser fix — relative <loc> resolution', () => {
   void it('resolves a path-only <loc> in a <url> entry against the sitemap that referenced it', () => {
     const doc = parseHtml('<urlset><url><loc>/en/foo</loc></url></urlset>');
     const urls = doc.querySelectorAll('url');
-    const result = { sitemaps: {}, urls: {}, total: 0, errors: [] as Array<{ message: string; detail: string; severity: string }> };
+    const result = {
+      sitemaps: {},
+      urls: {},
+      total: 0,
+      errors: [] as Array<{ message: string; detail: string; severity: string }>,
+    };
     SitemapParser.processSitemap(
       urls as unknown as Parameters<typeof SitemapParser.processSitemap>[0],
       'https://example.com',
@@ -8155,7 +8185,12 @@ void describe('Sitemap-parser fix — relative <loc> resolution', () => {
   void it('leaves an already-absolute <loc> unchanged', () => {
     const doc = parseHtml('<urlset><url><loc>https://example.com/page</loc></url></urlset>');
     const urls = doc.querySelectorAll('url');
-    const result = { sitemaps: {}, urls: {}, total: 0, errors: [] as Array<{ message: string; detail: string; severity: string }> };
+    const result = {
+      sitemaps: {},
+      urls: {},
+      total: 0,
+      errors: [] as Array<{ message: string; detail: string; severity: string }>,
+    };
     SitemapParser.processSitemap(
       urls as unknown as Parameters<typeof SitemapParser.processSitemap>[0],
       'https://example.com',
@@ -8168,7 +8203,12 @@ void describe('Sitemap-parser fix — relative <loc> resolution', () => {
   void it('still reports "Invalid URL format" for a <loc> unresolvable even against the sitemap URL', () => {
     const doc = parseHtml('<urlset><url><loc>http://</loc></url></urlset>');
     const urls = doc.querySelectorAll('url');
-    const result = { sitemaps: {}, urls: {}, total: 0, errors: [] as Array<{ message: string; detail: string; severity: string }> };
+    const result = {
+      sitemaps: {},
+      urls: {},
+      total: 0,
+      errors: [] as Array<{ message: string; detail: string; severity: string }>,
+    };
     SitemapParser.processSitemap(
       urls as unknown as Parameters<typeof SitemapParser.processSitemap>[0],
       'https://example.com',
@@ -8321,7 +8361,9 @@ void describe('page counts', () => {
 
 void describe('page counts header', () => {
   const statValue = (html: string, label: string): number | null => {
-    const m = new RegExp(`<span class="stat-value"[^>]*>(\\d+)</span>\\s*<span class="stat-label">${label}</span>`).exec(html);
+    const m = new RegExp(
+      `<span class="stat-value"[^>]*>(\\d+)</span>\\s*<span class="stat-label">${label}</span>`,
+    ).exec(html);
     return m ? Number(m[1]) : null;
   };
 
@@ -8361,7 +8403,11 @@ void describe('language confidence', () => {
   const weak = page('https://example.com/weak', 'it', 0.3, false);
   const strong = page('https://example.com/strong', 'fr', 0.8, false);
   const jsonFor = (pages: PageInfo[]) => ({
-    pageData: { pages: Object.fromEntries(pages.map((p) => [p.url, p])), totalWithoutError: pages.length, totalWithError: 0 },
+    pageData: {
+      pages: Object.fromEntries(pages.map((p) => [p.url, p])),
+      totalWithoutError: pages.length,
+      totalWithError: 0,
+    },
     analysis: { summary: {} },
   });
 
@@ -8400,7 +8446,9 @@ void describe('language confidence', () => {
 
   void it('language confidence: generateCSV row', () => {
     const csv = (p: PageInfo) => {
-      const [header, row] = generatePagesCSV(jsonFor([p]) as unknown as Parameters<typeof generatePagesCSV>[0]).split('\n');
+      const [header, row] = generatePagesCSV(jsonFor([p]) as unknown as Parameters<typeof generatePagesCSV>[0]).split(
+        '\n',
+      );
       const idx = header.split(',').indexOf('Detected Language');
       return row.split(',').slice(idx, idx + 2);
     };
@@ -8507,7 +8555,9 @@ void describe('sitemap extensions', () => {
       '<urlset><url><loc>https://example.com/a</loc>' +
         '<image:image><image:loc>https://cdn.example.com/1.jpg</image:loc></image:image></url></urlset>',
     );
-    const finding = r.errors.find((e) => e.message === 'Sitemap uses image/video/news tags without declaring the namespace');
+    const finding = r.errors.find(
+      (e) => e.message === 'Sitemap uses image/video/news tags without declaring the namespace',
+    );
     assert.ok(finding);
     assert.strictEqual(finding.severity, SEVERITY.LOW);
     assert.match(finding.detail, /xmlns:image/);

@@ -16,14 +16,22 @@ const link = (path: string) => ({
 });
 
 void it('broken internal links read the target status from status or statusCode', async () => {
-  const chromePage = { evaluate: () => Promise.resolve([link('/gone'), link('/old'), link('/ok')]) } as unknown as ChromePage;
+  const chromePage = {
+    evaluate: () => Promise.resolve([link('/gone'), link('/old'), link('/ok')]),
+  } as unknown as ChromePage;
   const allPages = {
     [`${origin}/gone`]: { status: 404 },
     [`${origin}/old`]: { statusCode: 404 },
     [`${origin}/ok`]: { status: 200 },
   } as unknown as Record<string, PageInfo>;
 
-  const result = await LinkQualityAnalyzer.analyzeLinkQuality(chromePage, {} as ParsedPage, `${origin}/`, origin, allPages);
+  const result = await LinkQualityAnalyzer.analyzeLinkQuality(
+    chromePage,
+    {} as ParsedPage,
+    `${origin}/`,
+    origin,
+    allPages,
+  );
 
   assert.deepStrictEqual(result.brokenLinks, [
     { href: `${origin}/gone`, statusCode: 404, anchorText: '/gone' },

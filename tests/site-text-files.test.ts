@@ -234,10 +234,7 @@ void test('sitetextfiles-routing: securityTxtVerdict', () => {
     securityTxtVerdict('Expires: 2027-06-01T00:00:00Z', 'text/plain', NOW, 'security.txt has no Contact field').status,
     'confirmed',
   );
-  assert.equal(
-    securityTxtVerdict(VALID_SEC, 'text/plain', NOW, 'security.txt has no Contact field').status,
-    'refuted',
-  );
+  assert.equal(securityTxtVerdict(VALID_SEC, 'text/plain', NOW, 'security.txt has no Contact field').status, 'refuted');
 });
 
 void test('sitetextfiles-routing: adsTxtVerdict', () => {

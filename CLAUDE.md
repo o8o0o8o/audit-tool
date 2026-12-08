@@ -287,7 +287,7 @@ Per-page checks reported in the same block: **head-integrity-analyzer.ts** (serv
 
 Shown as the **Analytics & Tags** block (status table + findings) next to Domain & Exposure; Phase 3 never refutes these findings.
 
-- **tag-runtime-analyzer.ts** (per page): decodes GA4 `/g/collect` hits (incl. batched POST bodies, kept as `RequestInfo.postData`) and Meta `facebook.com/tr` hits from the network log. Flags failed gtag/GTM scripts, failing hits / server-side tagging endpoints, tags installed but no GA4 hit, hits to a property not on the page, page views to several properties, duplicate page_view, debug mode, personal data in hits (masked), duplicate Meta PageView, `dataLayer = [...]` after GTM, consent default after tags start, internal `utm_` links, Product pages without view_item. The crawler keeps listening up to 3 s after load on tagged pages so late hits are captured; a 2xx hit that later reports `ERR_ABORTED` (beacon quirk) is not a failure.
+- **tag-runtime-analyzer.ts** (per page): decodes GA4 `/g/collect` hits (incl. batched POST bodies, kept as `RequestInfo.postData`) and Meta `facebook.com/tr` hits from the network log. Flags failed gtag/GTM scripts, failing hits / server-side tagging endpoints, tags installed but no GA4 hit, hits to a property not on the page, page views to several properties, duplicate `page_view`, debug mode, personal data in hits (masked), duplicate Meta PageView, `dataLayer = [...]` after GTM, consent default after tags start, internal `utm_` links, Product pages without `view_item`. The crawler keeps listening up to 3 s after load on tagged pages so late hits are captured; a 2xx hit that later reports `ERR_ABORTED` (beacon quirk) is not a failure.
 - **gtm-container-analyzer.ts** (site): fetches each public `gtm.js` once — container fails to load (incl. Google's empty stub for unknown IDs), Universal Analytics tags left in, IDs not seen on the site, size near the limit (config JSON ≥ 180 KB, an estimate), many Custom HTML tags; vendor inventory in the check note.
 - **tag-behavior-probe.ts** (site, headless Chromium, homepage): duplicate page_view within 6 s (gtag batches repeat hits ~5 s late), cross-domain links to brand sibling domains without the `_gl` linker (skipped when analytics consent is denied), SPA client-side navigation without a new page_view.
 - Site row "GA4 hits": share of tagged pages that actually sent hits, and the properties seen.
@@ -517,6 +517,7 @@ audit-results/
 - Outdated JavaScript library with known vulnerabilities (MEDIUM/LOW by advisory; HIGH when the advisory table rates one critical or high)
 - Requests blocked by the browser (CORS), resources blocked by the site's own Content Security Policy, stylesheet failed to load, page renders in quirks mode (MEDIUM); deprecated browser features (LOW)
 - Google tags without Consent Mode, or Consent Mode v2 signals missing (MEDIUM)
+
 DNS lookup failures, network errors and blocked probes give no finding (the check shows "Not checked").
 
 ### Favicon / Manifest Issues
@@ -598,6 +599,8 @@ If the process crashes, `start.ts` automatically restarts with `--proceed` to re
 ## Git Workflow
 
 Work directly on `main`. **Do not create branches in this repo** — commit to `main`, even when default guidance suggests branching first.
+
+`.github/workflows/checks.yml` runs `typecheck`, `lint`, `format:check` and `test` (with Postgres for `tests/platform/`) on every push to `main` and on pull requests.
 
 ## License
 

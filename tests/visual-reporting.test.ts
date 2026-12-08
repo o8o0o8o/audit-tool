@@ -47,7 +47,11 @@ function visualDetails(): Record<string, ReturnType<typeof detail>> {
   return Object.fromEntries(VISUAL_MESSAGES.map((m) => [m, detail(m)]));
 }
 
-function artifacts(details: Record<string, unknown>, visual: boolean | undefined, extra: Record<string, unknown> = {}): AuditArtifacts {
+function artifacts(
+  details: Record<string, unknown>,
+  visual: boolean | undefined,
+  extra: Record<string, unknown> = {},
+): AuditArtifacts {
   return {
     runDir: fs.mkdtempSync(path.join(os.tmpdir(), 'visual-p2-')),
     manifest: {
@@ -66,7 +70,11 @@ function artifacts(details: Record<string, unknown>, visual: boolean | undefined
 }
 
 /** Write a legacy single-file audit plus metadata.json into a fresh run dir; return the rendered HTML. */
-function renderHtml(details: Record<string, unknown>, visual: boolean | undefined, extra: Record<string, unknown> = {}): string {
+function renderHtml(
+  details: Record<string, unknown>,
+  visual: boolean | undefined,
+  extra: Record<string, unknown> = {},
+): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'visual-html-'));
   const auditFile = path.join(dir, 'audit.json');
   fs.writeFileSync(
@@ -280,14 +288,22 @@ void describe('resume, config and batch forwarding', () => {
   });
 
   void it('resume: the checkpoint metadata records visual', () => {
-    const base = { robots: {}, sitemaps: {}, pageData: { pages: {}, processedPages: [] } } as unknown as ProgressResults;
+    const base = {
+      robots: {},
+      sitemaps: {},
+      pageData: { pages: {}, processedPages: [] },
+    } as unknown as ProgressResults;
     assert.equal(buildCheckpointMetadata({ ...base, visual: true }).visual, true);
     assert.equal(buildCheckpointMetadata(base).visual, false);
     assert.equal(checkpointVisual(buildCheckpointMetadata({ ...base, visual: true })), true);
   });
 
   void it('resume: the checkpoint metadata records a public scan only when it is one', () => {
-    const base = { robots: {}, sitemaps: {}, pageData: { pages: {}, processedPages: [] } } as unknown as ProgressResults;
+    const base = {
+      robots: {},
+      sitemaps: {},
+      pageData: { pages: {}, processedPages: [] },
+    } as unknown as ProgressResults;
     assert.equal(buildCheckpointMetadata({ ...base, publicProfile: true }).publicProfile, true);
     assert.ok(!('publicProfile' in buildCheckpointMetadata(base)));
   });

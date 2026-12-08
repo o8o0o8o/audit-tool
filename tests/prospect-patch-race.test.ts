@@ -9,21 +9,22 @@ import { patchProspect } from '../web/lib/core/prospects';
 
 type Row = typeof prospects.$inferSelect;
 
-const prospect = (over: Partial<Row> = {}): Row => ({
-  id: randomUUID(),
-  company: 'Acme',
-  website: 'https://acme.example',
-  registrableDomains: ['acme.example'],
-  fitScore: 5,
-  stage: 'new',
-  stageAt: new Date('2026-01-01T00:00:00Z'),
-  doNotContact: false,
-  hasAudit: null,
-  owner: null,
-  notes: null,
-  extra: {},
-  ...over,
-} as Row);
+const prospect = (over: Partial<Row> = {}): Row =>
+  ({
+    id: randomUUID(),
+    company: 'Acme',
+    website: 'https://acme.example',
+    registrableDomains: ['acme.example'],
+    fitScore: 5,
+    stage: 'new',
+    stageAt: new Date('2026-01-01T00:00:00Z'),
+    doNotContact: false,
+    hasAudit: null,
+    owner: null,
+    notes: null,
+    extra: {},
+    ...over,
+  }) as Row;
 
 /** A Db stand-in: selects and the update return queued results; inserts are recorded. */
 function fakeDb(selects: Row[][], updated: Row[]) {

@@ -68,7 +68,11 @@ void describe('performance score without lab data', () => {
     const fixed = withFieldPerformance(old, pagesNoLab, ZOOVER);
     assert.equal(fixed.performanceSource, 'field');
     assert.ok(fixed.categoryScores!.performance! > 40);
-    assert.equal(fixed.overallScore, blendOverallScore({ ...fixed.categoryScores! }), 'the overall now includes the real-user score');
+    assert.equal(
+      fixed.overallScore,
+      blendOverallScore({ ...fixed.categoryScores! }),
+      'the overall now includes the real-user score',
+    );
     // A summary that already records its source is left alone.
     assert.equal(withFieldPerformance(fixed, pagesNoLab, crux({ LCP: 9000 })), fixed);
   });

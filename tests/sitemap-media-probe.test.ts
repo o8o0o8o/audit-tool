@@ -31,7 +31,10 @@ function stubFetch(statusFor: (url: string, method: string) => number | Error | 
 
 function collect() {
   const findings: Finding[] = [];
-  return { findings, saveError: (message: string, detail: string, severity: string) => findings.push({ message, detail, severity }) };
+  return {
+    findings,
+    saveError: (message: string, detail: string, severity: string) => findings.push({ message, detail, severity }),
+  };
 }
 
 const ORIGIN = 'https://example.com';
@@ -52,7 +55,12 @@ void describe('sitemap media probe', () => {
   void it('falls back to GET when HEAD is not supported', async () => {
     const stub = stubFetch((_url, method) => (method === 'HEAD' ? 405 : 404));
     const { findings, saveError } = collect();
-    await probeSitemapMedia({ p: { images: ['https://cdn.example.com/x.jpg'], videos: [] } }, ORIGIN, saveError, stub.fetchFn);
+    await probeSitemapMedia(
+      { p: { images: ['https://cdn.example.com/x.jpg'], videos: [] } },
+      ORIGIN,
+      saveError,
+      stub.fetchFn,
+    );
     assert.deepStrictEqual(
       stub.calls.map((c) => c.method),
       ['HEAD', 'GET'],
@@ -80,7 +88,11 @@ void describe('sitemap media probe', () => {
     await probeSitemapMedia(
       {
         p: {
-          images: ['https://cdn.example.com/gone1.jpg', 'https://cdn.example.com/gone2.jpg', 'https://cdn.example.com/err.jpg'],
+          images: [
+            'https://cdn.example.com/gone1.jpg',
+            'https://cdn.example.com/gone2.jpg',
+            'https://cdn.example.com/err.jpg',
+          ],
           videos: ['https://cdn.example.com/down.mp4'],
         },
       },
@@ -102,7 +114,12 @@ void describe('sitemap media probe', () => {
       url.endsWith('old.jpg') ? { status: 301, location: 'https://cdn2.example.com/new.jpg' } : 200,
     );
     const { findings, saveError } = collect();
-    await probeSitemapMedia({ p: { images: ['https://cdn.example.com/old.jpg'], videos: [] } }, ORIGIN, saveError, stub.fetchFn);
+    await probeSitemapMedia(
+      { p: { images: ['https://cdn.example.com/old.jpg'], videos: [] } },
+      ORIGIN,
+      saveError,
+      stub.fetchFn,
+    );
     assert.deepStrictEqual(findings, []);
     assert.deepStrictEqual(
       stub.calls.map((c) => c.url),
@@ -116,7 +133,11 @@ void describe('sitemap media probe', () => {
     await probeSitemapMedia(
       {
         p: {
-          images: ['https://cdn.example.com/403.jpg', 'https://cdn.example.com/429.jpg', 'https://cdn.example.com/404.jpg'],
+          images: [
+            'https://cdn.example.com/403.jpg',
+            'https://cdn.example.com/429.jpg',
+            'https://cdn.example.com/404.jpg',
+          ],
           videos: [],
         },
       },
@@ -144,7 +165,13 @@ void describe('sitemap media probe', () => {
       result,
     );
     assert.ok(result.errors.some((e) => e.message === 'Sitemap media URLs are not absolute'));
-    assert.deepStrictEqual(result.urls['https://example.com/a'], { loc: 'https://example.com/a', lastmod: undefined, changefreq: undefined, priority: undefined, imageCount: 1 });
+    assert.deepStrictEqual(result.urls['https://example.com/a'], {
+      loc: 'https://example.com/a',
+      lastmod: undefined,
+      changefreq: undefined,
+      priority: undefined,
+      imageCount: 1,
+    });
 
     const stub = stubFetch(() => 200);
     await probeSitemapMedia(result.media, ORIGIN, () => undefined, stub.fetchFn);

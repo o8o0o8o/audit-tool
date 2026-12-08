@@ -48,7 +48,16 @@ void describe('executive summary numbers', () => {
   });
 
   void it('labels', () => {
-    const summary = { totalIssues: 2, criticalCount: 1, highCount: 1, mediumCount: 0, lowCount: 0, passRate: 90, overallScore: 70, categoryScores: {} };
+    const summary = {
+      totalIssues: 2,
+      criticalCount: 1,
+      highCount: 1,
+      mediumCount: 0,
+      lowCount: 0,
+      passRate: 90,
+      overallScore: 70,
+      categoryScores: {},
+    };
     const html = getExecutiveSummary({
       jsonData: { analysis: { summary } },
       pages: [],
@@ -97,6 +106,9 @@ void describe('executive summary numbers', () => {
     assert.equal(overall, 80);
     assert.equal(estimateScoreAfterFixes(overall, scores, SCORING.CATEGORY_WEIGHTS), blendOverallScore(fixed));
     assert.equal(blendOverallScore(fixed), 92);
-    assert.ok(blendOverallScore(fixed)! > blendOverallScore({ ...fixed, security: 60 })!, 'a measured low category pulls the score down');
+    assert.ok(
+      blendOverallScore(fixed)! > blendOverallScore({ ...fixed, security: 60 })!,
+      'a measured low category pulls the score down',
+    );
   });
 });

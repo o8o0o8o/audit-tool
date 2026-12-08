@@ -19,10 +19,7 @@ void describe('pageStatus', () => {
 
 void describe('page counts with either status field', () => {
   void it('counts status-only and statusCode-only 200 pages as successful', () => {
-    const counts = computePageCounts(
-      { a: { status: 200 }, b: { statusCode: 200 }, c: { statusCode: 404 }, d: {} },
-      {},
-    );
+    const counts = computePageCounts({ a: { status: 200 }, b: { statusCode: 200 }, c: { statusCode: 404 }, d: {} }, {});
     assert.equal(counts.crawled, 4);
     assert.equal(counts.successful, 2);
     assert.equal(counts.withErrors, 2);

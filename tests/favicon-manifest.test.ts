@@ -3,11 +3,7 @@ import assert from 'node:assert/strict';
 import { parse } from 'node-html-parser';
 import { extractHeadLinks } from '../lib/crawler/page-data-builder';
 import { PWAAnalyzer } from '../lib/analyzers/performance/pwa-analyzer';
-import {
-  checkFavicon,
-  checkManifest,
-  type FetchLike,
-} from '../lib/analyzers/performance/favicon-manifest-validator';
+import { checkFavicon, checkManifest, type FetchLike } from '../lib/analyzers/performance/favicon-manifest-validator';
 import { classifyIssue } from '../lib/scoring/seo-catalog';
 import { EXTENDED_FIX_RECOMMENDATIONS } from '../lib/scoring/fix-recommendations-extended';
 import { checkFindingSignals, type LiveSignals } from '../lib/phase3/live-verifier';
@@ -85,7 +81,12 @@ void describe('head links fill PWA fields', () => {
     assert.equal(page.manifest, `${ORIGIN}/site.webmanifest`);
     assert.equal(page.appleTouchIcon, `${ORIGIN}/apple.png`);
     assert.equal(page.themeColor, '#00E56D');
-    assert.deepEqual(page.icons?.[0], { href: `${ORIGIN}/blog/img/fav.png`, sizes: '32x32', type: 'image/png', rel: 'icon' });
+    assert.deepEqual(page.icons?.[0], {
+      href: `${ORIGIN}/blog/img/fav.png`,
+      sizes: '32x32',
+      type: 'image/png',
+      rel: 'icon',
+    });
     assert.ok(page.icons?.some((i) => i.href?.startsWith('data:')));
 
     const perPage = PWAAnalyzer.analyze(page, page.url!);
@@ -136,7 +137,10 @@ void describe('favicon check', () => {
     const blocked = mockFetch({});
     const { pages } = icon('http://10.0.0.1/fav.png');
     assert.deepEqual(messages(await checkFavicon(pages, ORIGIN, { fetchImpl: blocked.impl })), []);
-    assert.deepEqual(blocked.calls.filter((c) => c.includes('10.0.0.1/fav')), []);
+    assert.deepEqual(
+      blocked.calls.filter((c) => c.includes('10.0.0.1/fav')),
+      [],
+    );
   });
 
   void it('favicon check: redirect to a private address is not followed and is silent', async () => {
@@ -145,7 +149,10 @@ void describe('favicon check', () => {
     });
     const r = await checkFavicon(icon(`${ORIGIN}/fav.png`).pages, ORIGIN, { fetchImpl: impl });
     assert.deepEqual(messages(r), []);
-    assert.deepEqual(calls.filter((c) => c.includes('169.254')), []);
+    assert.deepEqual(
+      calls.filter((c) => c.includes('169.254')),
+      [],
+    );
   });
 
   void it('favicon check: same-site redirect is followed per hop', async () => {
@@ -194,7 +201,10 @@ void describe('manifest check', () => {
   void it('manifest check: fetches the manifest once for many pages and flags a 404 manifest (MEDIUM)', async () => {
     const { impl, calls } = mockFetch({});
     const r = await checkManifest(manifestPages(`${ORIGIN}/m.json`, 5), ORIGIN, { fetchImpl: impl });
-    assert.deepEqual(r.issues.map((i) => i.message), ['Web manifest failed to load']);
+    assert.deepEqual(
+      r.issues.map((i) => i.message),
+      ['Web manifest failed to load'],
+    );
     assert.equal(r.issues[0].severity, 'medium');
     assert.equal(calls.length, 1);
   });
@@ -202,7 +212,10 @@ void describe('manifest check', () => {
   void it('manifest check: invalid JSON → Invalid manifest JSON', async () => {
     const { impl } = mockFetch({ [`${ORIGIN}/m.json`]: { status: 200, type: 'application/json', body: '{oops' } });
     const r = await checkManifest(manifestPages(`${ORIGIN}/m.json`), ORIGIN, { fetchImpl: impl });
-    assert.deepEqual(r.issues.map((i) => i.message), ['Invalid manifest JSON']);
+    assert.deepEqual(
+      r.issues.map((i) => i.message),
+      ['Invalid manifest JSON'],
+    );
     assert.equal(r.issues[0].severity, 'medium');
   });
 
@@ -311,10 +324,16 @@ void describe('favicon/manifest on resume from an older checkpoint', () => {
     });
     const pages = legacyPages(3);
     const fav = await checkFavicon(pages, ORIGIN, { fetchImpl: impl });
-    assert.deepEqual([...fav.issues, ...fav.warnings].map((i) => i.message), []);
+    assert.deepEqual(
+      [...fav.issues, ...fav.warnings].map((i) => i.message),
+      [],
+    );
     assert.ok(!calls.some((c) => c.includes('/favicon.ico')));
     const man = await checkManifest(pages, ORIGIN, { fetchImpl: impl });
-    assert.deepEqual(man.issues.map((i) => i.message), ['Web manifest failed to load']);
+    assert.deepEqual(
+      man.issues.map((i) => i.message),
+      ['Web manifest failed to load'],
+    );
   });
 
   void it('gives no "Favicon missing" when the homepage cannot be read', async () => {
@@ -324,8 +343,13 @@ void describe('favicon/manifest on resume from an older checkpoint', () => {
   });
 
   void it('still reports "Favicon missing" when the homepage has no icon link and /favicon.ico is 404', async () => {
-    const { impl } = mockFetch({ [`${ORIGIN}/`]: { status: 200, type: 'text/html', body: '<html><head></head></html>' } });
+    const { impl } = mockFetch({
+      [`${ORIGIN}/`]: { status: 200, type: 'text/html', body: '<html><head></head></html>' },
+    });
     const res = await checkFavicon(legacyPages(2), ORIGIN, { fetchImpl: impl });
-    assert.deepEqual(res.issues.map((i) => i.message), ['Favicon missing']);
+    assert.deepEqual(
+      res.issues.map((i) => i.message),
+      ['Favicon missing'],
+    );
   });
 });

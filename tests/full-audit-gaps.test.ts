@@ -6,7 +6,8 @@ import { PaginationAnalyzer } from '../lib/analyzers/seo/pagination-analyzer';
 import { InternationalSEOValidator, declaredLanguages } from '../lib/analyzers/site-wide/international-seo-validator';
 import { evenSample, probeUncrawledSitemapUrls } from '../lib/orchestrators/sitemap-url-probe';
 
-const page = (url: string, over: Record<string, unknown> = {}) => ({ url, status: 200, ...over }) as unknown as PageInfo;
+const page = (url: string, over: Record<string, unknown> = {}) =>
+  ({ url, status: 200, ...over }) as unknown as PageInfo;
 
 void describe('internal links to a missing page', () => {
   void it('reports a crawled 404 linked from pages that loaded, grouped by path', () => {
@@ -31,8 +32,14 @@ void describe('internal links to a missing page', () => {
   });
 
   void it('ignores a 404 linked only from other error pages', () => {
-    const pages = { 'https://ex.com/x': page('https://ex.com/x', { status: 404 }), 'https://ex.com/y': page('https://ex.com/y', { status: 404 }) };
-    assert.equal(LinkStructureAnalyzer.linksToMissingPages(pages, { 'https://ex.com/x': ['https://ex.com/y'] }).length, 0);
+    const pages = {
+      'https://ex.com/x': page('https://ex.com/x', { status: 404 }),
+      'https://ex.com/y': page('https://ex.com/y', { status: 404 }),
+    };
+    assert.equal(
+      LinkStructureAnalyzer.linksToMissingPages(pages, { 'https://ex.com/x': ['https://ex.com/y'] }).length,
+      0,
+    );
   });
 });
 
@@ -71,8 +78,9 @@ void describe('multilanguage without hreflang', () => {
 });
 
 void describe('uncrawled sitemap URL probe', () => {
-  const fake = (statuses: Record<string, { head: number; get: number }>) => async (url: string, _t: number, init?: RequestInit) =>
-    new Response(null, { status: init?.method === 'HEAD' ? statuses[url].head : statuses[url].get });
+  const fake =
+    (statuses: Record<string, { head: number; get: number }>) => async (url: string, _t: number, init?: RequestInit) =>
+      new Response(null, { status: init?.method === 'HEAD' ? statuses[url].head : statuses[url].get });
 
   void it('counts a 404 only when the GET confirms it', async () => {
     const r = await probeUncrawledSitemapUrls(

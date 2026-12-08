@@ -7,10 +7,7 @@ import type { ChromePage } from '../lib/types';
 const URL = 'https://x.test/a';
 
 async function ttfbIssues(navTtfb: number, vitalsTtfb?: number) {
-  const queue: unknown[] = [
-    { dns: 0, tcp: 0, tls: 0, ttfb: navTtfb, download: 0, total: navTtfb, protocol: 'h2' },
-    [],
-  ];
+  const queue: unknown[] = [{ dns: 0, tcp: 0, tls: 0, ttfb: navTtfb, download: 0, total: navTtfb, protocol: 'h2' }, []];
   const page = { evaluate: async () => queue.shift() } as unknown as ChromePage;
   const { issues } = await ConnectionTimingAnalyzer.analyze(page, [], URL, vitalsTtfb);
   return issues.filter((i) => i.message === 'Slow server response time (TTFB)').map((i) => i.severity);

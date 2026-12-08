@@ -46,7 +46,11 @@ const stored = (result: Result) =>
 
 void describe('robots.txt too large', () => {
   const bodies = {
-    'many agents, then rules': [...lines(2000, (i) => `User-agent: bot-${i}`), 'User-agent: *', ...lines(50_000, () => 'Disallow: /')],
+    'many agents, then rules': [
+      ...lines(2000, (i) => `User-agent: bot-${i}`),
+      'User-agent: *',
+      ...lines(50_000, () => 'Disallow: /'),
+    ],
     '5,001 agents, then rules': [
       ...lines(5000, (i) => `User-agent: bot-${i}`),
       'User-agent: *',
@@ -115,7 +119,11 @@ void describe('robots.txt too large', () => {
       'Disallow: /tmp/',
       ...trailingSitemap,
     ],
-    'one group with as many rules as the limit': ['User-agent: *', ...lines(LIMIT, (i) => `Disallow: /p${i}`), ...trailingSitemap],
+    'one group with as many rules as the limit': [
+      'User-agent: *',
+      ...lines(LIMIT, (i) => `Disallow: /p${i}`),
+      ...trailingSitemap,
+    ],
   };
   for (const [name, bodyLines] of Object.entries(fullBudgetBodies)) {
     void it(`${name}: the Sitemap line past the stop is kept`, async () => {
@@ -191,7 +199,12 @@ void describe('robots.txt too large', () => {
     assert.strictEqual(result.sitemaps[0], 'https://example.com/s0');
     const tooLarge = result.errors.filter((e) => e.message === TOO_LARGE);
     assert.strictEqual(tooLarge.length, 1);
-    assert.match(tooLarge[0].detail ?? '', new RegExp(`^Stopped at line ${LIMIT + 1}: the file stores more than ${LIMIT} entries .* 1 Sitemap lines were left out\\.$`));
+    assert.match(
+      tooLarge[0].detail ?? '',
+      new RegExp(
+        `^Stopped at line ${LIMIT + 1}: the file stores more than ${LIMIT} entries .* 1 Sitemap lines were left out\\.$`,
+      ),
+    );
   });
 });
 

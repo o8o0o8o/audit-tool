@@ -5,13 +5,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
 import { ProgressReporter } from '../lib/utils/progress-reporter';
-import {
-  STALL_THRESHOLD_MS,
-  computeEta,
-  findMainReport,
-  readRunParam,
-  runViewState,
-} from '../web/lib/audit-progress';
+import { STALL_THRESHOLD_MS, computeEta, findMainReport, readRunParam, runViewState } from '../web/lib/audit-progress';
 
 const OPTIONS = {
   url: 'https://example.com',
@@ -57,15 +51,24 @@ void describe('runViewState', () => {
   void it('maps waiting/running/done/failed', () => {
     assert.equal(runViewState(404, START, now), 'waiting');
     assert.equal(runViewState({ status: 'running', startedAt: new Date(START).toISOString() }, START, now), 'running');
-    assert.equal(runViewState({ status: 'succeeded', files: [{ name: 'focusreactive.com.html' }] }, START, now), 'succeeded');
+    assert.equal(
+      runViewState({ status: 'succeeded', files: [{ name: 'focusreactive.com.html' }] }, START, now),
+      'succeeded',
+    );
     assert.equal(runViewState({ status: 'failed', error: 'x' }, START, now), 'failed');
     assert.equal(runViewState({ status: 'cancelled' }, START, now), 'failed');
   });
 
   void it('falls back when no main report exists', () => {
-    assert.equal(runViewState({ status: 'succeeded', files: [{ name: 'audit-report.pdf' }] }, START, now), 'succeeded-no-report');
+    assert.equal(
+      runViewState({ status: 'succeeded', files: [{ name: 'audit-report.pdf' }] }, START, now),
+      'succeeded-no-report',
+    );
     assert.equal(findMainReport([{ name: 'audit-report.html' }]), null);
-    assert.equal(findMainReport([{ name: 'audit-report.verified.html' }, { name: 'example.com.html' }])?.name, 'example.com.html');
+    assert.equal(
+      findMainReport([{ name: 'audit-report.verified.html' }, { name: 'example.com.html' }])?.name,
+      'example.com.html',
+    );
     assert.equal(findMainReport([{ name: 'focusreactive.com.html' }])?.name, 'focusreactive.com.html');
   });
 
@@ -73,12 +76,20 @@ void describe('runViewState', () => {
     assert.equal(runViewState(404, START, START + 11 * MIN), 'stalled');
     const stale = new Date(START).toISOString();
     assert.equal(
-      runViewState({ status: 'running', startedAt: stale, progress: { processed: 1, total: 2, updatedAt: stale } }, START, START + STALL_THRESHOLD_MS + 1),
+      runViewState(
+        { status: 'running', startedAt: stale, progress: { processed: 1, total: 2, updatedAt: stale } },
+        START,
+        START + STALL_THRESHOLD_MS + 1,
+      ),
       'stalled',
     );
     const fresh = new Date(START + 10 * MIN).toISOString();
     assert.equal(
-      runViewState({ status: 'running', startedAt: stale, progress: { processed: 1, total: 2, updatedAt: fresh } }, START, START + 11 * MIN),
+      runViewState(
+        { status: 'running', startedAt: stale, progress: { processed: 1, total: 2, updatedAt: fresh } },
+        START,
+        START + 11 * MIN,
+      ),
       'running',
     );
   });

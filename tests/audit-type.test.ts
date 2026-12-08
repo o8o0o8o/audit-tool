@@ -52,7 +52,15 @@ void describe('audit type', () => {
 
   void it('Phase 3 verified report re-renders the audit type persisted in phase2-state.json', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'audit-type-'));
-    const state = { version: 1, generatedAt: '', suppressed: [], narratives: {}, anomalies: [], noScore: false, preset: 'marketing' };
+    const state = {
+      version: 1,
+      generatedAt: '',
+      suppressed: [],
+      narratives: {},
+      anomalies: [],
+      noScore: false,
+      preset: 'marketing',
+    };
     fs.writeFileSync(path.join(dir, 'phase2-state.json'), JSON.stringify(state));
     const persisted = loadPhase2State(dir);
     assert.equal(persisted?.preset, 'marketing');

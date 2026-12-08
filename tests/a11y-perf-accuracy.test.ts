@@ -128,3 +128,72 @@ void describe('agentic hover-only: back-to-top and skip links', () => {
     assert.deepStrictEqual(checkHoverOnly(parse('<a href="#">Open gallery</a>')).offenders, ['<a>']);
   });
 });
+
+// ─── Real-browser checks (Playwright Chromium) ──────────────────────────────
+
+/**
+ * Opens `html` at `url` in headless Chromium, serving `assets` (path → [content type, body]) from the
+ * same fake origin, runs `fn` and closes the browser. tsx compiles with keepNames, so the page gets a
+ * `__name` stub as the crawler gives it.
+ */
+async function inBrowser<T>(
+  html: string,
+  fn: (page: ChromePage) => Promise<T>,
+  assets: Record<string, [string, string]> = {},
+  url = 'https://site.test/page',
+): Promise<T> {
+  const { chromium } = await import('playwright');
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 414, height: 896 } });
+    await context.addInitScript({ content: 'window.__name = window.__name || function (f) { return f; };' });
+    const page = await context.newPage();
+    await page.route('**/*', (route) => {
+      const u = new URL(route.request().url());
+      if (u.href === url) return route.fulfill({ contentType: 'text/html', body: html });
+      const asset = assets[u.pathname] ?? assets[u.href];
+      if (asset) return route.fulfill({ contentType: asset[0], body: asset[1] });
+      return route.fulfill({ status: 404, body: '' });
+    });
+    await page.goto(url, { waitUntil: 'load' });
+    await page.waitForTimeout(150);
+    return await fn(page as unknown as ChromePage);
+  } finally {
+    await browser.close();
+  }
+}
+
+void describe('accessibility analyzer naming rules', () => {
+  void it('does not deduct for button-like inputs, wrapped inputs, labels outside the form, or image links with alt', async () => {
+    const { AccessibilityAnalyzer } = await import('../lib/analyzers/accessibility/accessibility-analyzer');
+    const html = `<!doctype html><html lang="en"><body>
+      <label for="ext">Email</label>
+      <form>
+        <input id="ext" type="email">
+        <label>Name <input type="text"></label>
+        <input type="text" placeholder="City">
+        <input type="submit" value="Send"><input type="reset"><input type="button" value="Go">
+        <input type="image" src="/go.png" alt="Go">
+        <div style="display:none"><input type="text"></div>
+        <input type="text" name="hp">
+      </form>
+      <a href="/home"><img src="/logo.png" alt="Home"></a>
+      <button><svg role="img" aria-label="Close"></svg></button>
+      <div role="button"><svg><title>Menu</title></svg></div>
+    </body></html>`;
+    const a = await inBrowser(html, (page) => AccessibilityAnalyzer.analyzeAccessibility(page));
+    assert.strictEqual(a.forms.inputsWithoutLabels, 0, a.forms.issues.join('; '));
+    assert.strictEqual(a.interactive.linksWithoutText, 0);
+    assert.strictEqual(a.interactive.buttonsWithoutText, 0);
+    assert.strictEqual(a.aria.missingLabels, 0);
+  });
+
+  void it('still deducts for a field and an image link with no name', async () => {
+    const { AccessibilityAnalyzer } = await import('../lib/analyzers/accessibility/accessibility-analyzer');
+    const html =
+      '<!doctype html><html lang="en"><body><form><input type="text"></form><a href="/x"><img src="/x.png"></a></body></html>';
+    const a = await inBrowser(html, (page) => AccessibilityAnalyzer.analyzeAccessibility(page));
+    assert.strictEqual(a.forms.inputsWithoutLabels, 1);
+    assert.strictEqual(a.interactive.linksWithoutText, 1);
+  });
+});

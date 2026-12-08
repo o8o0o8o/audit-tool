@@ -13,8 +13,8 @@
  * under the single `--llm` flag.
  *
  * Design mirrors llm-narrative.ts / llm-anomaly.ts:
- *   • No SDK dependency. Anthropic's API is a vanilla HTTPS POST.
- *   • Two transports, auto-selected so a key is never required: with
+ *   • Transport: the shared client in lib/phase4/llm-client.ts. Two transports,
+ *     auto-selected so a key is never required: with
  *     `ANTHROPIC_API_KEY` it calls the API; otherwise, if the `claude` CLI is
  *     on PATH it is spawned headless (shared transport in claude-cli.ts).
  *     Returns [] (no-op) when neither is reachable.
@@ -27,16 +27,7 @@
  * Cost: one call per audit over ≤80 findings → ~$0.01–$0.03 at Sonnet pricing.
  */
 
-import * as crypto from 'crypto';
-import * as fs from 'fs';
-import * as path from 'path';
-import { callClaudeCli, isClaudeCliAvailable } from './claude-cli';
-import { recordApiUsage, recordCacheHit, type ApiUsage } from '../utils/llm-usage-tracker';
-
-const ANTHROPIC_ENDPOINT = 'https://api.anthropic.com/v1/messages';
-const LLM_API_TIMEOUT_MS = 120_000;
-const DEFAULT_MODEL = 'claude-sonnet-4-6';
-const ANTHROPIC_VERSION = '2023-06-01';
+import { callLlmText } from '../phase4/llm-client';
 
 /** A single finding handed to the verifier, addressed by stable index. */
 export interface VerifyFinding {
@@ -92,10 +83,6 @@ function buildUserPrompt(req: VerifyRequest): string {
   return `${ctx}Findings:\n${list}\n\nReturn the JSON object listing only the findings to remove.`;
 }
 
-function cacheKey(model: string, system: string, user: string): string {
-  return crypto.createHash('sha256').update(model).update('\0').update(system).update('\0').update(user).digest('hex');
-}
-
 /**
  * Parse the model's reply into validated drop decisions. Pure and defensive:
  *   • tolerates prose / code fences around the JSON object,
@@ -138,50 +125,6 @@ export function parseVerifyResult(raw: string, validIndices: number[]): VerifyDr
   return out;
 }
 
-/** One API call. Returns the reply text, or null on any failure. */
-async function callApi(userPrompt: string, apiKey: string, model: string, verbose: boolean): Promise<string | null> {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), LLM_API_TIMEOUT_MS);
-  try {
-    const res = await fetch(ANTHROPIC_ENDPOINT, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-api-key': apiKey,
-        'anthropic-version': ANTHROPIC_VERSION,
-      },
-      body: JSON.stringify({
-        model,
-        max_tokens: 1500,
-        system: SYSTEM_PROMPT,
-        messages: [{ role: 'user', content: userPrompt }],
-      }),
-      signal: ctrl.signal,
-    });
-    if (!res.ok) {
-      if (verbose) {
-        const body = await res.text().catch(() => '');
-        console.warn(`LLM verify HTTP ${res.status}: ${body.slice(0, 200)}`);
-      }
-      return null;
-    }
-    const json = (await res.json()) as {
-      content?: Array<{ type: string; text?: string }>;
-      model?: string;
-      usage?: ApiUsage;
-    };
-    recordApiUsage('verify', json.model ?? model, json.usage);
-    return json.content?.find((c) => c.type === 'text')?.text?.trim() ?? null;
-  } catch (error: unknown) {
-    if (verbose) {
-      console.warn(`LLM verify failed: ${(error as Error).message}`);
-    }
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 /**
  * Ask Claude which findings to drop. Returns [] on no findings / any failure,
  * so the caller keeps the full deterministic set unchanged.
@@ -192,43 +135,21 @@ async function callApi(userPrompt: string, apiKey: string, model: string, verbos
  * cached under distinct keys.
  */
 export async function verifyFindings(req: VerifyRequest): Promise<VerifyDrop[]> {
-  const apiKey = req.apiKey ?? process.env.ANTHROPIC_API_KEY ?? null;
-  const useCli = !apiKey && isClaudeCliAvailable();
-  if (!apiKey && !useCli) return [];
   if (!req.findings || req.findings.length === 0) return [];
-
-  // The CLI uses the user's default model (no override); the API uses ours.
-  const model = useCli ? req.model : (req.model ?? DEFAULT_MODEL);
-  const userPrompt = buildUserPrompt(req);
-  const validIndices = req.findings.map((f) => f.index);
-  const rawKey = cacheKey(model ?? 'default', SYSTEM_PROMPT, userPrompt);
-  const key = useCli ? `cli-${rawKey}` : rawKey;
-
-  let cacheFile: string | null = null;
-  if (req.cacheDir) {
-    try {
-      fs.mkdirSync(req.cacheDir, { recursive: true });
-      cacheFile = path.join(req.cacheDir, `${key}.json`);
-      if (fs.existsSync(cacheFile)) {
-        recordCacheHit('verify');
-        return parseVerifyResult(fs.readFileSync(cacheFile, 'utf8'), validIndices);
-      }
-    } catch {
-      cacheFile = null;
-    }
-  }
-
-  const text = useCli
-    ? await callClaudeCli(`${SYSTEM_PROMPT}\n\n${userPrompt}`, model, req.verbose ?? false, undefined, 'verify')
-    : await callApi(userPrompt, apiKey as string, model as string, req.verbose ?? false);
+  const text = await callLlmText({
+    system: SYSTEM_PROMPT,
+    user: buildUserPrompt(req),
+    category: 'verify',
+    cacheDir: req.cacheDir,
+    cacheTag: 'verify',
+    cacheExt: 'json',
+    model: req.model,
+    apiKey: req.apiKey,
+    verbose: req.verbose,
+  });
   if (!text) return [];
-
-  if (cacheFile) {
-    try {
-      fs.writeFileSync(cacheFile, text);
-    } catch {
-      // best effort
-    }
-  }
-  return parseVerifyResult(text, validIndices);
+  return parseVerifyResult(
+    text,
+    req.findings.map((f) => f.index),
+  );
 }

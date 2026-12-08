@@ -30,7 +30,7 @@ This tool performs comprehensive SEO audits by:
 
 Full file tree and design notes live in `docs/architecture.md`. **Read the matching section there before changing** the crawler/evidence capture, Phase 2 report (`lib/phase2/`), Phase 3 verification (`lib/phase3/`, live checkers and their never-refute rules), Phase 4 content research (`lib/phase4/`), or the `--llm` / `--repo` layers. Report ranking rules: `docs/report-rules.md`.
 
-**LLM effort policy.** Every LLM call this tool makes (the `--verify` LLM fallback, the `--llm` pass set — narrative, findings, repo, revalidation — and the Phase 4 content-research steps, across both the API and `claude` CLI transports in `lib/phase2/` + `lib/phase3/` + `lib/phase4/` + `lib/analyzers/repo/llm-repo-analyzer.ts`) must use **low effort**: no extended thinking on API calls, and the lowest effort/thinking setting available on the CLI. These tasks are simple classification/prose — low effort keeps cost and latency down. Apply this default when adding or modifying any LLM call.
+**LLM effort policy.** Every LLM call this tool makes (the `--verify` LLM fallback, the `--llm` pass set — narrative, findings, repo, revalidation — and the Phase 4 content-research steps, across both the API and `claude` CLI transports) goes through the one shared client `lib/phase4/llm-client.ts` (`callLlmText`: endpoint, model, timeout, usage recording, API-or-CLI choice, disk cache; callers pass their usage category) must use **low effort**: no extended thinking on API calls, and the lowest effort/thinking setting available on the CLI. These tasks are simple classification/prose — low effort keeps cost and latency down. Apply this default when adding or modifying any LLM call.
 
 ## Key Files
 

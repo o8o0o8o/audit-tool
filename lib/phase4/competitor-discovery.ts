@@ -77,6 +77,7 @@ export async function discoverCompetitors(
   opts: { cacheDir?: string; verbose?: boolean } = {},
 ): Promise<string[]> {
   const raw = await callLlmText({
+    category: 'content-research',
     system: SYSTEM_PROMPT,
     user: buildUserPrompt(summary),
     cacheDir: opts.cacheDir,

@@ -90,6 +90,7 @@ export async function deriveTopicTaxonomy(
   const corpus = buildCorpus(competitors);
   if (!corpus) return null;
   const raw = await callLlmText({
+    category: 'content-research',
     system: SYSTEM_PROMPT,
     user: `Competitor page titles and headings:\n${corpus}\n\nReturn the topic taxonomy as JSON.`,
     cacheDir: opts.cacheDir,

@@ -10,7 +10,7 @@
  * visually broken layout, placeholder content, and so on.
  *
  * Design mirrors llm-narrative.ts:
- *   • No SDK dependency — Anthropic's API is a vanilla HTTPS POST.
+ *   • Transport: the shared client in lib/phase4/llm-client.ts.
  *   • Two transports, auto-selected so a key is never required: with
  *     `ANTHROPIC_API_KEY` it POSTs to the API (vision + signals); otherwise, if
  *     the `claude` CLI is on PATH it spawns it headless (keyless). The CLI path
@@ -26,21 +26,15 @@
  * a default 10-page sample is ~$0.2–0.5 per audit.
  */
 
-import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as zlib from 'zlib';
 import type { PageInfo } from '../types';
 import type { Section } from './categorize';
 import type { AuditArtifacts } from './types';
-import { callClaudeCli, isClaudeCliAvailable } from './claude-cli';
-import { recordApiUsage, recordCacheHit, type ApiUsage } from '../utils/llm-usage-tracker';
+import { callLlmText, resolveLlmTransport } from '../phase4/llm-client';
 import { PhaseProgress } from '../utils/phase-progress';
 
-const ANTHROPIC_ENDPOINT = 'https://api.anthropic.com/v1/messages';
-const LLM_API_TIMEOUT_MS = 120_000;
-const DEFAULT_MODEL = 'claude-sonnet-4-6';
-const ANTHROPIC_VERSION = '2023-06-01';
 /** Anthropic rejects images over 5MB; skip vision (signals only) past this. */
 const MAX_IMAGE_BYTES = 4_500_000;
 
@@ -243,77 +237,16 @@ export function parseAnomalies(text: string, url: string): Anomaly[] {
   return out;
 }
 
-/** Call Claude (vision + signals) for one page. Returns raw JSON-array text. */
-async function callModel(
-  userPrompt: string,
-  screenshot: { data: string; mediaType: string } | null,
-  apiKey: string,
-  model: string,
-  verbose: boolean,
-): Promise<string | null> {
-  const content: unknown[] = [];
-  if (screenshot) {
-    content.push({
-      type: 'image',
-      source: { type: 'base64', media_type: screenshot.mediaType, data: screenshot.data },
-    });
-  }
-  content.push({ type: 'text', text: userPrompt });
-
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), LLM_API_TIMEOUT_MS);
-  try {
-    const res = await fetch(ANTHROPIC_ENDPOINT, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-api-key': apiKey,
-        'anthropic-version': ANTHROPIC_VERSION,
-      },
-      body: JSON.stringify({
-        model,
-        max_tokens: 1500,
-        system: SYSTEM_PROMPT,
-        messages: [{ role: 'user', content }],
-      }),
-      signal: ctrl.signal,
-    });
-    if (!res.ok) {
-      if (verbose) {
-        const body = await res.text().catch(() => '');
-        console.warn(`LLM anomaly HTTP ${res.status}: ${body.slice(0, 200)}`);
-      }
-      return null;
-    }
-    const json = (await res.json()) as {
-      content?: Array<{ type: string; text?: string }>;
-      model?: string;
-      usage?: ApiUsage;
-    };
-    recordApiUsage('anomaly', json.model ?? model, json.usage);
-    return json.content?.find((c) => c.type === 'text')?.text?.trim() ?? null;
-  } catch (error: unknown) {
-    if (verbose) console.warn(`LLM anomaly failed: ${(error as Error).message}`);
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 /**
  * Detect emergent functional/UX anomalies across the representative-page
  * sample. Returns [] when evidence or the API key is missing, or on failure.
  */
 export async function detectAnomalies(artifacts: AuditArtifacts, options: AnomalyOptions = {}): Promise<Anomaly[]> {
-  const apiKey = options.apiKey ?? process.env.ANTHROPIC_API_KEY ?? null;
   // No key → fall back to the keyless `claude` CLI (signals-only, no vision).
-  const useCli = !apiKey && isClaudeCliAvailable();
+  const transport = resolveLlmTransport(options.apiKey);
   const evidence = artifacts.manifest.evidence;
-  if ((!apiKey && !useCli) || !evidence || Object.keys(evidence).length === 0) return [];
-
-  // The CLI uses the user's default model; the API uses ours. The cache-hash
-  // model string is kept stable in either case.
-  const model = useCli ? (options.model ?? 'cli-default') : (options.model ?? DEFAULT_MODEL);
+  if (!transport || !evidence || Object.keys(evidence).length === 0) return [];
+  const { useCli } = transport;
   let entries = Object.entries(evidence).filter(([, info]) => info.url);
   if (typeof options.maxPages === 'number' && options.maxPages > 0) {
     entries = entries.slice(0, options.maxPages);
@@ -321,14 +254,6 @@ export async function detectAnomalies(artifacts: AuditArtifacts, options: Anomal
 
   const wanted = new Set(entries.map(([, info]) => info.url as string));
   const pages = loadSampledPages(artifacts.runDir, wanted);
-
-  if (options.cacheDir) {
-    try {
-      fs.mkdirSync(options.cacheDir, { recursive: true });
-    } catch {
-      // best effort — caching is optional
-    }
-  }
 
   const analyzePage = async ([safeName, info]: [string, { url?: string | null; files: string[] }]): Promise<
     Anomaly[]
@@ -344,44 +269,20 @@ export async function detectAnomalies(artifacts: AuditArtifacts, options: Anomal
       : 'Review the signals (no screenshot available).';
     const userPrompt = `Page URL: ${url}\n\nStructured signals (JSON):\n${JSON.stringify(signals, null, 1)}\n\n${reviewLine} Return the JSON array of problems.`;
 
-    // Cache by everything that affects the answer, incl. the image bytes and the
-    // transport (API-with-vision and CLI-signals-only are different questions).
-    const key = crypto
-      .createHash('sha256')
-      .update(useCli ? 'cli' : 'api')
-      .update('\0')
-      .update(model)
-      .update('\0')
-      .update(SYSTEM_PROMPT)
-      .update('\0')
-      .update(userPrompt)
-      .update('\0')
-      .update(screenshot?.data ?? 'no-image')
-      .digest('hex');
-    const cacheFile = options.cacheDir ? path.join(options.cacheDir, `${key}.json`) : null;
-
-    let text: string | null;
-    if (cacheFile && fs.existsSync(cacheFile)) {
-      recordCacheHit('anomaly');
-      text = fs.readFileSync(cacheFile, 'utf8');
-    } else {
-      text = useCli
-        ? await callClaudeCli(
-            `${SYSTEM_PROMPT}\n\n${userPrompt}`,
-            options.model,
-            options.verbose ?? false,
-            undefined,
-            'anomaly',
-          )
-        : await callModel(userPrompt, screenshot, apiKey as string, model, options.verbose ?? false);
-      if (text && cacheFile) {
-        try {
-          fs.writeFileSync(cacheFile, text);
-        } catch {
-          // best effort
-        }
-      }
-    }
+    const text = await callLlmText({
+      system: SYSTEM_PROMPT,
+      user: userPrompt,
+      category: 'anomaly',
+      cacheDir: options.cacheDir,
+      cacheTag: 'anomaly',
+      // The screenshot changes the answer as much as the prompt does.
+      cacheKeyParts: [screenshot?.data ?? 'no-image'],
+      cacheExt: 'json',
+      model: options.model,
+      apiKey: options.apiKey,
+      image: screenshot,
+      verbose: options.verbose,
+    });
     return text ? parseAnomalies(text, url) : [];
   };
 

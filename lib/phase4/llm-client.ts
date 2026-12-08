@@ -1,57 +1,85 @@
 /**
- * Phase 4 LLM transport — a thin JSON-returning wrapper around the SAME
- * API-or-keyless-CLI selection the Phase 2/3 passes use.
+ * The one LLM transport of the audit (Phase 2/3/4 passes and the repo analyzer).
  *
- * Contract mirrors `lib/phase2/llm-narrative.ts`:
  *   • With `ANTHROPIC_API_KEY` it POSTs to the Anthropic API; otherwise, if the
  *     `claude` CLI is on PATH it spawns it headless (keyless, user's login).
  *   • Low-effort policy: no extended thinking on the API; the CLI inherits the
  *     user's default model with no override.
- *   • Disk-cached by SHA of (model, system, user) under distinct API/CLI keys.
  *   • Returns null on any failure so callers fall back to deterministic output.
  *
- * Usage is recorded against the `content-research` LLM category for the summary.
+ * Every LLM call of the audit goes through here; usage is recorded against the
+ * caller's LLM category.
  */
 
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { callClaudeCli, isClaudeCliAvailable } from '../phase2/claude-cli';
-import { recordApiUsage, recordCacheHit, type ApiUsage } from '../utils/llm-usage-tracker';
+import { recordApiUsage, recordCacheHit, type ApiUsage, type LlmCategory } from '../utils/llm-usage-tracker';
 
 const ANTHROPIC_ENDPOINT = 'https://api.anthropic.com/v1/messages';
 const LLM_API_TIMEOUT_MS = 120_000;
 const DEFAULT_MODEL = 'claude-sonnet-4-6';
 const ANTHROPIC_VERSION = '2023-06-01';
 
+/** Read at call time so tests can stand in for the CLI. */
+export const llmClientDeps = { isClaudeCliAvailable, callClaudeCli };
+
 export function llmTransportAvailable(): boolean {
-  return !!process.env.ANTHROPIC_API_KEY || isClaudeCliAvailable();
+  return !!process.env.ANTHROPIC_API_KEY || llmClientDeps.isClaudeCliAvailable();
+}
+
+export type LlmTransportChoice = { apiKey: string; useCli: false } | { apiKey: null; useCli: true };
+
+/** An API key (explicit, then `ANTHROPIC_API_KEY`) wins over the CLI; null when neither is there. */
+export function resolveLlmTransport(apiKey?: string | null): LlmTransportChoice | null {
+  const key = apiKey ?? process.env.ANTHROPIC_API_KEY;
+  if (key) return { apiKey: key, useCli: false };
+  return llmClientDeps.isClaudeCliAvailable() ? { apiKey: null, useCli: true } : null;
+}
+
+export interface LlmImage {
+  data: string;
+  mediaType: string;
 }
 
 export interface LlmJsonRequest {
   system: string;
   user: string;
+  category: LlmCategory;
   cacheDir?: string;
   /** Cache namespace so different call sites don't collide. */
   cacheTag: string;
+  /** Extra inputs that change the answer, e.g. the image bytes. */
+  cacheKeyParts?: string[];
+  cacheExt?: 'txt' | 'json';
   maxTokens?: number;
+  /** API model, or the CLI's `--model`; the CLI otherwise uses the user's default. */
+  model?: string;
+  apiKey?: string | null;
+  /** Sent only over the API; the CLI is text-only. */
+  image?: LlmImage | null;
+  /** Use only this transport; null when it is not reachable. */
+  transport?: 'api' | 'cli';
   verbose?: boolean;
 }
 
-function cacheKey(tag: string, model: string, system: string, user: string): string {
-  return crypto
-    .createHash('sha256')
-    .update(tag)
-    .update('\0')
-    .update(model)
-    .update('\0')
-    .update(system)
-    .update('\0')
-    .update(user)
-    .digest('hex');
+function cacheKey(parts: string[]): string {
+  const hash = crypto.createHash('sha256');
+  parts.forEach((part, i) => {
+    if (i > 0) hash.update('\0');
+    hash.update(part);
+  });
+  return hash.digest('hex');
 }
 
-async function callApi(req: LlmJsonRequest, apiKey: string, model: string): Promise<string | null> {
+async function callAnthropicApi(req: LlmJsonRequest, apiKey: string, model: string): Promise<string | null> {
+  const content = req.image
+    ? [
+        { type: 'image', source: { type: 'base64', media_type: req.image.mediaType, data: req.image.data } },
+        { type: 'text', text: req.user },
+      ]
+    : req.user;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), LLM_API_TIMEOUT_MS);
   try {
@@ -66,14 +94,14 @@ async function callApi(req: LlmJsonRequest, apiKey: string, model: string): Prom
         model,
         max_tokens: req.maxTokens ?? 1500,
         system: req.system,
-        messages: [{ role: 'user', content: req.user }],
+        messages: [{ role: 'user', content }],
       }),
       signal: ctrl.signal,
     });
     if (!res.ok) {
       if (req.verbose) {
         const body = await res.text().catch(() => '');
-        console.warn(`content-research LLM HTTP ${res.status}: ${body.slice(0, 200)}`);
+        console.warn(`${req.category} LLM HTTP ${res.status}: ${body.slice(0, 200)}`);
       }
       return null;
     }
@@ -82,54 +110,90 @@ async function callApi(req: LlmJsonRequest, apiKey: string, model: string): Prom
       model?: string;
       usage?: ApiUsage;
     };
-    recordApiUsage('content-research', json.model ?? model, json.usage);
+    recordApiUsage(req.category, json.model ?? model, json.usage);
     return json.content?.find((c) => c.type === 'text')?.text?.trim() ?? null;
   } catch (error: unknown) {
-    if (req.verbose) console.warn(`content-research LLM failed: ${(error as Error).message}`);
+    if (req.verbose) console.warn(`${req.category} LLM failed: ${(error as Error).message}`);
     return null;
   } finally {
     clearTimeout(timer);
   }
 }
 
+function pickTransport(req: LlmJsonRequest): LlmTransportChoice | null {
+  if (req.transport === 'cli') {
+    return llmClientDeps.isClaudeCliAvailable() ? { apiKey: null, useCli: true } : null;
+  }
+  const choice = resolveLlmTransport(req.apiKey);
+  if (req.transport === 'api' && choice?.useCli) return null;
+  return choice;
+}
+
+function cacheKeyFor(req: LlmJsonRequest, transport: LlmTransportChoice): string {
+  const model = transport.useCli ? (req.model ?? 'default') : (req.model ?? DEFAULT_MODEL);
+  const hash = cacheKey([req.cacheTag, model, req.system, req.user, ...(req.cacheKeyParts ?? [])]);
+  return `${transport.useCli ? 'cli-' : ''}${hash}`;
+}
+
+/** Cache file path for this call, or null when caching is off or the dir cannot be made. */
+function openCacheFile(req: LlmJsonRequest, key: string): string | null {
+  if (!req.cacheDir) return null;
+  try {
+    fs.mkdirSync(req.cacheDir, { recursive: true });
+    return path.join(req.cacheDir, `${key}.${req.cacheExt ?? 'txt'}`);
+  } catch {
+    return null;
+  }
+}
+
+function readCache(cacheFile: string): string | null {
+  try {
+    return fs.existsSync(cacheFile) ? fs.readFileSync(cacheFile, 'utf8') : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCache(cacheFile: string, text: string): void {
+  try {
+    fs.writeFileSync(cacheFile, text);
+  } catch {
+    // best effort
+  }
+}
+
+function callTransport(req: LlmJsonRequest, transport: LlmTransportChoice): Promise<string | null> {
+  if (transport.useCli) {
+    return llmClientDeps.callClaudeCli(
+      `${req.system}\n\n${req.user}`,
+      req.model,
+      req.verbose ?? false,
+      undefined,
+      req.category,
+    );
+  }
+  return callAnthropicApi(req, transport.apiKey, req.model ?? DEFAULT_MODEL);
+}
+
 /**
- * Run one LLM call and return its raw text reply, or null. Callers parse JSON
- * defensively via {@link extractJson}.
+ * Run one LLM call and return its raw text reply, or null. Disk-cached by SHA of
+ * (tag, model, system, user, extra parts) under distinct API/CLI keys. Callers
+ * parse JSON defensively via {@link extractJson}.
  */
 export async function callLlmText(req: LlmJsonRequest): Promise<string | null> {
-  const apiKey = process.env.ANTHROPIC_API_KEY ?? null;
-  const useCli = !apiKey && isClaudeCliAvailable();
-  if (!apiKey && !useCli) return null;
+  const transport = pickTransport(req);
+  if (!transport) return null;
 
-  const model = useCli ? 'default' : DEFAULT_MODEL;
-  const key = `${useCli ? 'cli-' : ''}${cacheKey(req.cacheTag, model, req.system, req.user)}`;
-
-  let cacheFile: string | null = null;
-  if (req.cacheDir) {
-    try {
-      fs.mkdirSync(req.cacheDir, { recursive: true });
-      cacheFile = path.join(req.cacheDir, `${key}.txt`);
-      if (fs.existsSync(cacheFile)) {
-        recordCacheHit('content-research');
-        return fs.readFileSync(cacheFile, 'utf8');
-      }
-    } catch {
-      cacheFile = null;
-    }
+  const cacheFile = openCacheFile(req, cacheKeyFor(req, transport));
+  const cached = cacheFile ? readCache(cacheFile) : null;
+  if (cached !== null) {
+    recordCacheHit(req.category);
+    return cached;
   }
 
-  const text = useCli
-    ? await callClaudeCli(`${req.system}\n\n${req.user}`, undefined, req.verbose ?? false, undefined, 'content-research')
-    : await callApi(req, apiKey as string, DEFAULT_MODEL);
+  const text = await callTransport(req, transport);
   if (!text) return null;
-
-  if (cacheFile) {
-    try {
-      fs.writeFileSync(cacheFile, text);
-    } catch {
-      // best effort
-    }
-  }
+  if (cacheFile) writeCache(cacheFile, text);
   return text;
 }
 

@@ -12,7 +12,15 @@ import { escapeHtml } from '../reports/html-utils';
 import { loadConfig } from '../config-loader';
 import { populateIncomingLinksCount } from '../crawler/page-data-builder';
 import type { QueryParamConfig } from '../crawler/crawler-types';
-import type { PageInfo, SitemapUrl, AlternateLink, Issue, SeverityLevel, SiteTextFilesData } from '../types';
+import type {
+  PageInfo,
+  SitemapUrl,
+  AlternateLink,
+  Issue,
+  SeverityLevel,
+  SiteTextFilesData,
+  FindingKind,
+} from '../types';
 import { SiteTextFilesAnalyzer } from '../analyzers/seo/site-text-files-analyzer';
 import { evenSample, selectLeadPages, type HomeLink } from '../leads/page-selector';
 import type { LeadScanInfo } from '../leads/types';
@@ -96,6 +104,7 @@ type SaveErrorFn = (
   generalError: string,
   detailedError: string | null | undefined,
   severity?: SeverityLevel | string,
+  kind?: FindingKind,
 ) => void;
 
 interface ValidationResult {
@@ -780,7 +789,7 @@ class AuditOrchestrator {
   /** Emits the single site-level llms.txt finding (agentic family), if any. */
   static reportLlmsTxtFinding(info: LlmsTxtInfo | undefined, origin: string, saveError: SaveErrorFn) {
     const finding = llmsTxtFinding(info, origin);
-    if (finding) saveError(finding.message ?? '', finding.detail, finding.severity);
+    if (finding) saveError(finding.message ?? '', finding.detail, finding.severity, finding.kind);
   }
 
   /**

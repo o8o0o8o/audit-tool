@@ -1,5 +1,5 @@
 import { parse, type HTMLElement } from 'node-html-parser';
-import { AGENTIC_FINDING_MESSAGES } from '../../constants';
+import { AGENTIC_FINDING_MESSAGES, isFindingKind } from '../../constants';
 import type { Issue } from '../../types';
 import { escapeHtml } from '../../reports/html-utils';
 
@@ -212,13 +212,14 @@ export function runAgenticChecks(html: string, hints?: ComputedHints): AgenticPa
   const issues: Issue[] = [];
   for (const [key, check] of Object.entries(checks) as [keyof typeof checks, AgenticCheckResult][]) {
     if (check.passed) continue;
-    const { message, severity } = AGENTIC_FINDING_MESSAGES[key];
+    const { message, severity, kind } = AGENTIC_FINDING_MESSAGES[key];
     // Escaped: the detail is HTML in the reports, and an offender like `<a>` was
     // read as a real anchor tag and dropped ("1 element(s): —").
     issues.push({
       message,
       detail: `${check.offenders.length} element(s): ${escapeHtml(sampled(check.offenders))}`,
       severity,
+      kind,
     });
   }
   return { checks, ...(hints ? {} : { computedHintsUnavailable: true }), issues };
@@ -239,7 +240,11 @@ export function llmsTxtFinding(info: LlmsTxtInfo | undefined, origin: string): I
 export const AGENTIC_FINDING_PATTERN =
   /\b(without an accessible name|unlabeled click target|form inputs? without a label|reachable only via hover|llms\.txt is (missing|invalid))/i;
 
-/** True for an agentic-browsing finding; these come from the rendered DOM, so Phase 3 never refutes them. */
-export function isAgenticFinding(text: string): boolean {
+/**
+ * True for an agentic-browsing finding; these come from the rendered DOM, so Phase 3 never refutes them.
+ * A known `kind` decides; without one the text is matched.
+ */
+export function isAgenticFinding(text: string, kind?: unknown): boolean {
+  if (isFindingKind(kind)) return kind.startsWith('agentic:');
   return AGENTIC_FINDING_PATTERN.test(text);
 }

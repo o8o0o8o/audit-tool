@@ -7,7 +7,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 // Import modularized components
-import type { NetworkCondition, CpuCondition, SEODataOptions } from './types';
+import type { NetworkCondition, CpuCondition, SEODataOptions, FindingKind } from './types';
 import { SEVERITY, THRESHOLDS, NETWORK_CONDITIONS, CPU_CONDITIONS } from './constants';
 import { validateUrl, formatElapsedTime, removeTrailingSlash } from './utils';
 import { sanitizeDomainName } from '../validators';
@@ -302,8 +302,8 @@ class SEOData {
     return this.#crawlerEngine;
   }
 
-  saveError(generalError: string, detailedError: string, severity: string = SEVERITY.MEDIUM) {
-    this.#errorAggregator.addError(generalError, detailedError, severity);
+  saveError(generalError: string, detailedError: string, severity: string = SEVERITY.MEDIUM, kind?: FindingKind) {
+    this.#errorAggregator.addError(generalError, detailedError, severity, kind);
   }
 
   #checkAttempts(url: string) {
@@ -471,8 +471,8 @@ class SEOData {
       const llmsResult = await AEOAnalyzer.analyzeLlmsTxt(this.origin ?? '');
       this.#results.aeo.llmsTxt = llmsResult.info;
       if (this.#agentic)
-        AuditOrchestrator.reportLlmsTxtFinding(llmsResult.info, this.origin ?? '', (m, d, sev) =>
-          this.saveError(m, d ?? '', sev),
+        AuditOrchestrator.reportLlmsTxtFinding(llmsResult.info, this.origin ?? '', (m, d, sev, kind) =>
+          this.saveError(m, d ?? '', sev, kind),
         );
     } catch (e: unknown) {
       console.log('llms.txt check skipped:', (e as Error).message);

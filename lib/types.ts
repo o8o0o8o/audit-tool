@@ -14,15 +14,19 @@ import type { InteractionProbeData } from './analyzers/visual/interaction-probe'
 import type { BrowserIssue } from './analyzers/seo/browser-issues-analyzer';
 import type { AxeViolationSummary } from './analyzers/accessibility/axe-findings';
 import type { VisualShot } from './crawler/visual-shot-capture';
+import type { FINDING_KINDS } from './constants';
 
 // ─── Severity & Issues ───────────────────────────────────────────────────────
 
 export type SeverityLevel = 'critical' | 'high' | 'medium' | 'low';
 
+export type FindingKind = (typeof FINDING_KINDS)[number];
+
 export interface Issue {
   message?: string;
   detail?: string;
   severity: SeverityLevel;
+  kind?: FindingKind;
 }
 
 // ─── Analyzer Results ────────────────────────────────────────────────────────
@@ -387,6 +391,7 @@ export interface AnalysisDetail {
   examples: string[];
   truncated?: boolean;
   countTruncated?: boolean;
+  kind?: FindingKind;
   /**
    * A site-level fact (a missing response header, the shared footer form, the PWA setup…) that
    * was emitted once per page. Examples are collapsed to one site-wide entry; `count` stays the
@@ -2000,7 +2005,7 @@ export interface CrawlerEngineOptions {
 }
 
 export interface CrawlerCallbacks {
-  saveError: (generalError: string, detailedError: string, severity?: string) => void;
+  saveError: (generalError: string, detailedError: string, severity?: string, kind?: FindingKind) => void;
   saveData: () => void | Promise<void>;
   checkAttempts: (url: string) => void;
   saveAttempt: (url: string) => void;

@@ -3,7 +3,7 @@
  * Centralized configuration for thresholds, severity levels, and error codes
  */
 
-import type { SeverityLevel, NetworkCondition, CpuCondition } from './types';
+import type { SeverityLevel, NetworkCondition, CpuCondition, FindingKind } from './types';
 
 // Known error messages to track
 export const KNOWN_ERRORS: string[] = ['ERR_TOO_MANY_REDIRECTS'];
@@ -602,12 +602,61 @@ export const AGENTIC_CHECK_IDS = [
 export type AgenticCheckId = (typeof AGENTIC_CHECK_IDS)[number];
 
 export const AGENTIC_FINDING_MESSAGES = {
-  interactiveNames: { message: 'Interactive elements without an accessible name', severity: SEVERITY.HIGH },
-  interactiveRoles: { message: 'Unlabeled click targets without an interactive role', severity: SEVERITY.MEDIUM },
-  formLabels: { message: 'Form inputs without a label', severity: SEVERITY.HIGH },
-  hoverOnly: { message: 'Content reachable only via hover or JavaScript', severity: SEVERITY.MEDIUM },
-  llmsTxtMissing: { message: 'llms.txt is missing', severity: SEVERITY.LOW },
-  llmsTxtInvalid: { message: 'llms.txt is invalid', severity: SEVERITY.MEDIUM },
-} as const;
+  interactiveNames: {
+    message: 'Interactive elements without an accessible name',
+    severity: SEVERITY.HIGH,
+    kind: 'agentic:interactive-names',
+  },
+  interactiveRoles: {
+    message: 'Unlabeled click targets without an interactive role',
+    severity: SEVERITY.MEDIUM,
+    kind: 'agentic:interactive-roles',
+  },
+  formLabels: { message: 'Form inputs without a label', severity: SEVERITY.HIGH, kind: 'agentic:form-labels' },
+  hoverOnly: {
+    message: 'Content reachable only via hover or JavaScript',
+    severity: SEVERITY.MEDIUM,
+    kind: 'agentic:hover-only',
+  },
+  llmsTxtMissing: { message: 'llms.txt is missing', severity: SEVERITY.LOW, kind: 'agentic:llms-txt-missing' },
+  llmsTxtInvalid: { message: 'llms.txt is invalid', severity: SEVERITY.MEDIUM, kind: 'agentic:llms-txt-invalid' },
+} as const satisfies Record<string, { message: string; severity: SeverityLevel; kind: FindingKind }>;
+
+/**
+ * Stable ids of the visual and agentic findings. A finding carrying one is routed by it, not by
+ * its message text, so a reworded message keeps its section. Never rename one: stored runs keep them.
+ */
+export const FINDING_KINDS = [
+  'visual:broken-images',
+  'visual:failed-media',
+  'visual:template-tokens',
+  'visual:raw-code',
+  'visual:placeholder-text',
+  'visual:mojibake',
+  'visual:clipped-text',
+  'visual:text-overlap',
+  'visual:distorted-image',
+  'visual:dead-fragment',
+  'visual:duplicate-entry',
+  'visual:empty-block',
+  'visual:desktop-overflow',
+  'visual:menu-dead',
+  'visual:control-dead',
+  'visual:click-error',
+  'visual:search-broken',
+  'agentic:interactive-names',
+  'agentic:interactive-roles',
+  'agentic:form-labels',
+  'agentic:hover-only',
+  'agentic:llms-txt-missing',
+  'agentic:llms-txt-invalid',
+] as const;
+
+const FINDING_KIND_SET: ReadonlySet<unknown> = new Set(FINDING_KINDS);
+
+/** False for a missing kind and for one this build does not know (a newer or corrupt checkpoint). */
+export function isFindingKind(kind: unknown): kind is FindingKind {
+  return FINDING_KIND_SET.has(kind);
+}
 
 export const AGENTIC_HINTS_TIMEOUT_MS = 3000;

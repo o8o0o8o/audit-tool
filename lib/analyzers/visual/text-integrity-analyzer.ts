@@ -223,6 +223,7 @@ class TextIntegrityAnalyzer {
       issues.push({
         severity: SEVERITY.HIGH,
         message: TEMPLATE_TOKENS_MESSAGE,
+        kind: 'visual:template-tokens',
         detail: `${link} shows raw template output: ${sampleList(templateTokens)}`,
       });
     }
@@ -230,6 +231,7 @@ class TextIntegrityAnalyzer {
       issues.push({
         severity: SEVERITY.HIGH,
         message: RAW_CODE_MESSAGE,
+        kind: 'visual:raw-code',
         // Escaped: the detail is HTML in the report, and the sample IS markup.
         detail: `${link} shows code as text: ${escapeHtml(sampleList(rawMarkup))}`,
       });
@@ -238,6 +240,7 @@ class TextIntegrityAnalyzer {
       issues.push({
         severity: SEVERITY.MEDIUM,
         message: PLACEHOLDER_TEXT_MESSAGE,
+        kind: 'visual:placeholder-text',
         detail: `${link} contains lorem ipsum placeholder copy`,
       });
     }
@@ -245,6 +248,7 @@ class TextIntegrityAnalyzer {
       issues.push({
         severity: SEVERITY.MEDIUM,
         message: MOJIBAKE_MESSAGE,
+        kind: 'visual:mojibake',
         detail: `${link} shows mis-decoded characters: ${sampleList(mojibake)}`,
       });
     }
@@ -252,6 +256,7 @@ class TextIntegrityAnalyzer {
       issues.push({
         severity: SEVERITY.LOW,
         message: CLIPPED_TEXT_MESSAGE,
+        kind: 'visual:clipped-text',
         detail: `${link} has ${clippedText.length} element(s) whose text is cut off without an ellipsis: ${sampleList(clippedText)}`,
       });
     }

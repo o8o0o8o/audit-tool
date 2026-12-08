@@ -77,12 +77,12 @@ export function agenticMarkdownNote(state: AgenticReportState | null, findingCou
 /** HTML block for the report's Issues tab. Empty when the checks did not run. */
 export function getAgenticBrowsingSection(
   state: AgenticReportState | null,
-  details: Record<string, { severity?: string; count?: number; examples?: string[] }>,
+  details: Record<string, { severity?: string; count?: number; examples?: string[]; kind?: unknown }>,
   score?: number,
 ): string {
   if (!state?.enabled) return '';
   const findings = Object.entries(details)
-    .filter(([m]) => isAgenticFinding(m.replace(/<[^>]*>/g, '')))
+    .filter(([m, d]) => isAgenticFinding(m.replace(/<[^>]*>/g, ''), d.kind))
     .map(
       ([m, d]) =>
         [m.replace(/<[^>]*>/g, ''), d] as [string, { severity?: string; count?: number; examples?: string[] }],

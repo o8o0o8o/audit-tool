@@ -125,6 +125,7 @@ export function judgeClick(target: ProbeTarget, outcome: ClickOutcome, url: stri
     issues.push({
       severity: SEVERITY.HIGH,
       message: CLICK_ERROR_MESSAGE,
+      kind: 'visual:click-error',
       detail: `${link(url)}: clicking ${target.name} throws "${errors[0]!.slice(0, 160)}"`,
     });
   }
@@ -133,6 +134,7 @@ export function judgeClick(target: ProbeTarget, outcome: ClickOutcome, url: stri
       issues.push({
         severity: SEVERITY.HIGH,
         message: MENU_DEAD_MESSAGE,
+        kind: 'visual:menu-dead',
         detail: `${link(url)}: on a phone-sized screen, clicking ${target.name} opens nothing and changes nothing on the page`,
       });
     }
@@ -140,6 +142,7 @@ export function judgeClick(target: ProbeTarget, outcome: ClickOutcome, url: stri
     issues.push({
       severity: SEVERITY.MEDIUM,
       message: CONTROL_DEAD_MESSAGE,
+      kind: 'visual:control-dead',
       detail: `${link(url)}: clicking ${target.name} changes nothing on the page, starts no request and leaves the address as it is`,
     });
   }
@@ -565,6 +568,7 @@ async function probeSearch(
     issues.push({
       severity: SEVERITY.HIGH,
       message: SEARCH_BROKEN_MESSAGE,
+      kind: 'visual:search-broken',
       detail: `${link(url)}: searching the site for "${word}" leads to a page that answers ${status}`,
     });
   }
@@ -574,6 +578,7 @@ async function probeSearch(
     issues.push({
       severity: SEVERITY.HIGH,
       message: CLICK_ERROR_MESSAGE,
+      kind: 'visual:click-error',
       detail: `${link(url)}: using ${name} throws "${thrown[0]!.slice(0, 160)}"`,
     });
   }

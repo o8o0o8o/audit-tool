@@ -15,6 +15,7 @@ import type { PageInfo, ReportSectionData, Issue } from '../../types';
 import type { VisualShot } from '../../crawler/visual-shot-capture';
 import { VISUAL_FINDING_MESSAGES } from '../../phase2/categorize';
 import { escapeHtml } from '../../utils';
+import { isFindingKind } from '../../constants';
 import { getSeverityBadge } from '../html-utils';
 import { noUiIssuesHtml } from './issues-detail';
 
@@ -43,15 +44,17 @@ function visualIssues(page: PageInfo): Issue[] {
   ];
 }
 
-type AnalysisDetails = Record<string, { severity?: unknown; examples?: unknown } | undefined>;
+type AnalysisDetails = Record<string, { severity?: unknown; examples?: unknown; kind?: unknown } | undefined>;
 
 export function collectUiFindings(pages: PageInfo[], details: AnalysisDetails = {}): UiFinding[] {
-  const known = new Set<string>(VISUAL_FINDING_MESSAGES);
+  const knownMessages = new Set<string>(VISUAL_FINDING_MESSAGES);
+  const known = (message: string, kind: unknown) =>
+    isFindingKind(kind) ? kind.startsWith('visual:') : knownMessages.has(message);
   const byMessage = new Map<string, UiFinding>();
   for (const page of pages) {
     for (const issue of visualIssues(page)) {
       const message = issue.message;
-      if (!message || !known.has(message)) continue;
+      if (!message || !known(message, issue.kind)) continue;
       const finding: UiFinding = byMessage.get(message) ?? { message, severity: String(issue.severity), pages: [] };
       finding.pages.push({
         url: page.url,
@@ -63,7 +66,7 @@ export function collectUiFindings(pages: PageInfo[], details: AnalysisDetails = 
   }
   // Findings present in the site-wide analysis but not on any loaded page (e.g. trimmed page data): list their examples.
   for (const [message, d] of Object.entries(details)) {
-    if (!known.has(message) || byMessage.has(message)) continue;
+    if (!known(message, d?.kind) || byMessage.has(message)) continue;
     const examples = Array.isArray(d?.examples) ? d.examples.map(String) : [];
     byMessage.set(message, {
       message,

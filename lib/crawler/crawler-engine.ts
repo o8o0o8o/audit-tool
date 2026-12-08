@@ -122,7 +122,7 @@ import { PaginationAnalyzer } from '../analyzers/seo/pagination-analyzer';
 import { RepresentativeSampler } from './representative-sampler';
 import { stopAtPageBudget, stopOnAbort } from './page-cap';
 
-import type { Issue } from '../types';
+import type { FindingKind, Issue } from '../types';
 
 /** Same host, ignoring a leading `www.`. */
 function isSameSite(target: string, origin: string): boolean {
@@ -398,8 +398,8 @@ class CrawlerEngine {
   /**
    * Helper to create a reportIssue function bound to saveError callback
    */
-  #reportIssue = (message: string, detail: string, severity: string) => {
-    this.#callbacks.saveError(message, detail, severity);
+  #reportIssue = (message: string, detail: string, severity: string, kind?: FindingKind) => {
+    this.#callbacks.saveError(message, detail, severity, kind);
   };
 
   /**
@@ -1803,7 +1803,7 @@ class CrawlerEngine {
       pageData.interactionData = probe;
       if (shots?.length) pageData.visualShots = [...(pageData.visualShots ?? []), ...shots];
       for (const issue of probe.issues)
-        this.#reportIssue(issue.message ?? '', issue.detail ?? '', String(issue.severity));
+        this.#reportIssue(issue.message ?? '', issue.detail ?? '', String(issue.severity), issue.kind);
     }
 
     results.pageData.processedPages.add(url);

@@ -61,6 +61,7 @@ export async function synthesizeContentPlan(
   if (!gaps.length) return null;
   const actions = resolvePlanActions(gaps);
   const raw = await callLlmText({
+    category: 'content-research',
     system: SYSTEM_PROMPT,
     user: buildUserPrompt(gaps, actions),
     cacheDir: opts.cacheDir,

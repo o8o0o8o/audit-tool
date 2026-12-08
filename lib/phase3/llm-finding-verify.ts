@@ -14,7 +14,7 @@
  *   • unsure    — insufficient evidence to decide (the safe default).
  *
  * Design mirrors llm-anomaly.ts / llm-verify.ts:
- *   • No SDK dependency — vanilla HTTPS POST.
+ *   • Transport: the shared client in lib/phase4/llm-client.ts.
  *   • Gated on `ANTHROPIC_API_KEY`; returns [] when absent or on any failure.
  *   • Disk-cached by SHA of (model, system, batch payload) so re-runs are free.
  *   • Findings are sent in batches to bound the call count.
@@ -23,23 +23,14 @@
  * $0.01–0.03 per batch at Sonnet pricing; a typical audit is a few batches.
  */
 
-import * as crypto from 'crypto';
-import * as fs from 'fs';
-import * as path from 'path';
-import { callClaudeCli, isClaudeCliAvailable, extractCliResult } from '../phase2/claude-cli';
-import { recordApiUsage, recordCacheHit, type ApiUsage } from '../utils/llm-usage-tracker';
+import { isClaudeCliAvailable, extractCliResult } from '../phase2/claude-cli';
+import { callLlmText, type LlmJsonRequest } from '../phase4/llm-client';
 import { PhaseProgress } from '../utils/phase-progress';
 
 // Re-export the shared CLI helpers so existing importers (phase2-runner, tests)
 // keep working unchanged after the transport was hoisted to ./claude-cli.
 export { isClaudeCliAvailable, extractCliResult };
 
-const ANTHROPIC_ENDPOINT = 'https://api.anthropic.com/v1/messages';
-const DEFAULT_MODEL = 'claude-sonnet-4-6';
-const ANTHROPIC_VERSION = '2023-06-01';
-/** Per-request timeout for the Anthropic API call (a stalled socket would
- *  otherwise hang the verify phase indefinitely). */
-const LLM_API_TIMEOUT_MS = 120_000;
 /** Findings per request — keeps payloads and parsing manageable. */
 const BATCH_SIZE = 10;
 
@@ -103,17 +94,6 @@ function buildUserPrompt(items: LlmVerifyItem[], siteContext?: Record<string, un
   return `${site}Verify each finding below. Return the JSON object with one verdict per index.\n\n${blocks.join('\n\n')}`;
 }
 
-function cacheKey(model: string, user: string): string {
-  return crypto
-    .createHash('sha256')
-    .update(model)
-    .update('\0')
-    .update(SYSTEM_PROMPT)
-    .update('\0')
-    .update(user)
-    .digest('hex');
-}
-
 /**
  * Parse the model's reply into validated verdicts. Pure and defensive:
  * tolerates prose/fences, keeps only known indices, normalizes unknown verdicts
@@ -149,80 +129,35 @@ export function parseLlmVerdicts(raw: string, validIndices: number[]): LlmVerdic
   return out;
 }
 
-async function callModel(userPrompt: string, apiKey: string, model: string, verbose: boolean): Promise<string | null> {
-  // Bound the request so a stalled connection can't hang the verify phase
-  // forever (every other transport — CLI, CrUX — already has a timeout).
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), LLM_API_TIMEOUT_MS);
-  try {
-    const res = await fetch(ANTHROPIC_ENDPOINT, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-api-key': apiKey,
-        'anthropic-version': ANTHROPIC_VERSION,
-      },
-      body: JSON.stringify({
-        model,
-        max_tokens: 2000,
-        system: SYSTEM_PROMPT,
-        messages: [{ role: 'user', content: userPrompt }],
-      }),
-      signal: ctrl.signal,
-    });
-    if (!res.ok) {
-      if (verbose) {
-        const body = await res.text().catch(() => '');
-        console.warn(`LLM finding-verify HTTP ${res.status}: ${body.slice(0, 200)}`);
-      }
-      return null;
-    }
-    const json = (await res.json()) as {
-      content?: Array<{ type: string; text?: string }>;
-      model?: string;
-      usage?: ApiUsage;
-    };
-    recordApiUsage('finding-verify', json.model ?? model, json.usage);
-    return json.content?.find((c) => c.type === 'text')?.text?.trim() ?? null;
-  } catch (error: unknown) {
-    if (verbose) console.warn(`LLM finding-verify failed: ${(error as Error).message}`);
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
+/** Verify one batch (≤BATCH_SIZE items) over one transport; cached by payload hash. */
+async function verifyBatch(
+  items: LlmVerifyItem[],
+  transport: 'api' | 'cli',
+  options: LlmVerifyOptions,
+): Promise<LlmVerdict[]> {
+  const text = await callLlmText({
+    ...llmRequestBase(options),
+    user: buildUserPrompt(items, options.siteContext),
+    category: 'finding-verify',
+    maxTokens: 2000,
+    transport,
+  });
+  return text ? parseLlmVerdicts(text, items.map((i) => i.index)) : [];
 }
 
-/** Verify one batch (≤BATCH_SIZE items); cached by payload hash. */
-async function verifyBatch(items: LlmVerifyItem[], apiKey: string, options: LlmVerifyOptions): Promise<LlmVerdict[]> {
-  const model = options.model ?? DEFAULT_MODEL;
-  const userPrompt = buildUserPrompt(items, options.siteContext);
-  const validIndices = items.map((i) => i.index);
-  const key = cacheKey(model, userPrompt);
-
-  let cacheFile: string | null = null;
-  if (options.cacheDir) {
-    try {
-      fs.mkdirSync(options.cacheDir, { recursive: true });
-      cacheFile = path.join(options.cacheDir, `${key}.json`);
-      if (fs.existsSync(cacheFile)) {
-        recordCacheHit('finding-verify');
-        return parseLlmVerdicts(fs.readFileSync(cacheFile, 'utf8'), validIndices);
-      }
-    } catch {
-      cacheFile = null;
-    }
-  }
-
-  const text = await callModel(userPrompt, apiKey, model, options.verbose ?? false);
-  if (!text) return [];
-  if (cacheFile) {
-    try {
-      fs.writeFileSync(cacheFile, text);
-    } catch {
-      // best effort
-    }
-  }
-  return parseLlmVerdicts(text, validIndices);
+function llmRequestBase(options: LlmVerifyOptions): Pick<
+  LlmJsonRequest,
+  'system' | 'cacheDir' | 'cacheTag' | 'cacheExt' | 'model' | 'apiKey' | 'verbose'
+> {
+  return {
+    system: SYSTEM_PROMPT,
+    cacheDir: options.cacheDir,
+    cacheTag: 'finding-verify',
+    cacheExt: 'json',
+    model: options.model,
+    apiKey: options.apiKey,
+    verbose: options.verbose,
+  };
 }
 
 /**
@@ -240,7 +175,7 @@ export async function llmVerifyFindings(items: LlmVerifyItem[], options: LlmVeri
   const progress = new PhaseProgress('LLM verify batches', batches.length);
   const results = await Promise.all(
     batches.map((batch) =>
-      verifyBatch(batch, apiKey, options).then((r) => {
+      verifyBatch(batch, 'api', options).then((r) => {
         progress.tick();
         return r;
       }),
@@ -262,82 +197,22 @@ export interface VisionVerifyItem extends LlmVerifyItem {
   image?: { data: string; mediaType: string } | null;
 }
 
-async function callModelVision(
-  userPrompt: string,
-  image: { data: string; mediaType: string } | null,
-  apiKey: string,
-  model: string,
-  verbose: boolean,
-): Promise<string | null> {
-  const content: unknown[] = [];
-  if (image) content.push({ type: 'image', source: { type: 'base64', media_type: image.mediaType, data: image.data } });
-  content.push({ type: 'text', text: userPrompt });
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), LLM_API_TIMEOUT_MS);
-  try {
-    const res = await fetch(ANTHROPIC_ENDPOINT, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': ANTHROPIC_VERSION },
-      body: JSON.stringify({ model, max_tokens: 1500, system: SYSTEM_PROMPT, messages: [{ role: 'user', content }] }),
-      signal: ctrl.signal,
-    });
-    if (!res.ok) {
-      if (verbose) console.warn(`LLM vision-verify HTTP ${res.status}`);
-      return null;
-    }
-    const json = (await res.json()) as {
-      content?: Array<{ type: string; text?: string }>;
-      model?: string;
-      usage?: ApiUsage;
-    };
-    recordApiUsage('vision-verify', json.model ?? model, json.usage);
-    return json.content?.find((c) => c.type === 'text')?.text?.trim() ?? null;
-  } catch (error: unknown) {
-    if (verbose) console.warn(`LLM vision-verify failed: ${(error as Error).message}`);
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 /** Verify one finding with its screenshot; cached by (model, prompt, image bytes). */
-async function verifyOneVision(
-  item: VisionVerifyItem,
-  apiKey: string,
-  options: LlmVerifyOptions,
-): Promise<LlmVerdict | null> {
-  const model = options.model ?? DEFAULT_MODEL;
+async function verifyOneVision(item: VisionVerifyItem, options: LlmVerifyOptions): Promise<LlmVerdict | null> {
   // Render the single item at index 0; remap the parsed verdict to its real index.
   const base = buildUserPrompt([{ ...item, index: 0 }], options.siteContext);
   const userPrompt =
     (item.image ? 'A screenshot of the cited page is attached — use it to judge visual/layout/UX claims. ' : '') + base;
-  const key = `vision-${cacheKey(model, `${userPrompt}\0${item.image?.data ?? 'no-image'}`)}`;
-
-  let cacheFile: string | null = null;
-  if (options.cacheDir) {
-    try {
-      fs.mkdirSync(options.cacheDir, { recursive: true });
-      cacheFile = path.join(options.cacheDir, `${key}.json`);
-      if (fs.existsSync(cacheFile)) {
-        recordCacheHit('vision-verify');
-        const v = parseLlmVerdicts(fs.readFileSync(cacheFile, 'utf8'), [0])[0];
-        return v ? { index: item.index, verdict: v.verdict, reason: v.reason } : null;
-      }
-    } catch {
-      cacheFile = null;
-    }
-  }
-
-  const text = await callModelVision(userPrompt, item.image ?? null, apiKey, model, options.verbose ?? false);
-  if (!text) return null;
-  if (cacheFile) {
-    try {
-      fs.writeFileSync(cacheFile, text);
-    } catch {
-      // best effort
-    }
-  }
-  const v = parseLlmVerdicts(text, [0])[0];
+  const text = await callLlmText({
+    ...llmRequestBase(options),
+    user: userPrompt,
+    category: 'vision-verify',
+    cacheTag: 'vision-verify',
+    cacheKeyParts: [item.image?.data ?? 'no-image'],
+    image: item.image,
+    transport: 'api',
+  });
+  const v = text ? parseLlmVerdicts(text, [0])[0] : undefined;
   return v ? { index: item.index, verdict: v.verdict, reason: v.reason } : null;
 }
 
@@ -355,7 +230,7 @@ export async function llmVerifyFindingsVision(
   const progress = new PhaseProgress('LLM vision checks', items.length);
   const results = await Promise.all(
     items.map((it) =>
-      verifyOneVision(it, apiKey, options).then((r) => {
+      verifyOneVision(it, options).then((r) => {
         progress.tick();
         return r;
       }),
@@ -374,40 +249,6 @@ export async function llmVerifyFindingsVision(
 // degrades silently: no binary / spawn failure / bad output → [], and the
 // caller keeps the deterministic result unchanged.
 // ───────────────────────────────────────────────────────────────────────────
-
-/** Verify one batch via the CLI; cached by payload hash (distinct from API). */
-async function cliVerifyBatch(items: LlmVerifyItem[], options: LlmVerifyOptions): Promise<LlmVerdict[]> {
-  const model = options.model; // undefined → CLI uses the user's default model
-  const userPrompt = buildUserPrompt(items, options.siteContext);
-  const prompt = `${SYSTEM_PROMPT}\n\n${userPrompt}`;
-  const validIndices = items.map((i) => i.index);
-  const key = `cli-${cacheKey(model ?? 'default', userPrompt)}`;
-
-  let cacheFile: string | null = null;
-  if (options.cacheDir) {
-    try {
-      fs.mkdirSync(options.cacheDir, { recursive: true });
-      cacheFile = path.join(options.cacheDir, `${key}.json`);
-      if (fs.existsSync(cacheFile)) {
-        recordCacheHit('finding-verify');
-        return parseLlmVerdicts(fs.readFileSync(cacheFile, 'utf8'), validIndices);
-      }
-    } catch {
-      cacheFile = null;
-    }
-  }
-
-  const text = await callClaudeCli(prompt, model, options.verbose ?? false, undefined, 'finding-verify');
-  if (!text) return [];
-  if (cacheFile) {
-    try {
-      fs.writeFileSync(cacheFile, text);
-    } catch {
-      // best effort
-    }
-  }
-  return parseLlmVerdicts(text, validIndices);
-}
 
 /**
  * Verify the given findings by spawning the Claude CLI (no API key). Returns []
@@ -430,7 +271,7 @@ export async function claudeCliVerifyFindings(
   const progress = new PhaseProgress('LLM verify batches (CLI)', batches.length);
   const out: LlmVerdict[] = [];
   for (const batch of batches) {
-    out.push(...(await cliVerifyBatch(batch, options)));
+    out.push(...(await verifyBatch(batch, 'cli', options)));
     progress.tick();
   }
   progress.done(`LLM verified ${items.length} finding(s) in ${batches.length} batch(es)`);

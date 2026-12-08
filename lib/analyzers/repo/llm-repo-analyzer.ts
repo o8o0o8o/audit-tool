@@ -22,14 +22,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import * as crypto from 'crypto';
-import { callClaudeCli, isClaudeCliAvailable } from '../../phase2/claude-cli';
-import { recordApiUsage, recordCacheHit, type ApiUsage } from '../../utils/llm-usage-tracker';
-
-const ANTHROPIC_ENDPOINT = 'https://api.anthropic.com/v1/messages';
-const ANTHROPIC_VERSION = '2023-06-01';
-const DEFAULT_MODEL = 'claude-sonnet-4-6';
-const LLM_API_TIMEOUT_MS = 120_000;
+import { callLlmText, resolveLlmTransport } from '../../phase4/llm-client';
 
 /** Bounds — keep the prompt cheap and the run snappy. */
 const MAX_FILES = 10;
@@ -239,48 +232,6 @@ export function parseLlmRepoFindings(text: string, allowedFiles: Set<string>): L
   return out;
 }
 
-/** Text-only API call (source review needs no vision). Resolves text or null. */
-async function callModel(userPrompt: string, apiKey: string, model: string, verbose: boolean): Promise<string | null> {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), LLM_API_TIMEOUT_MS);
-  try {
-    const res = await fetch(ANTHROPIC_ENDPOINT, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-api-key': apiKey,
-        'anthropic-version': ANTHROPIC_VERSION,
-      },
-      body: JSON.stringify({
-        model,
-        max_tokens: MAX_OUTPUT_TOKENS,
-        system: SYSTEM_PROMPT,
-        messages: [{ role: 'user', content: [{ type: 'text', text: userPrompt }] }],
-      }),
-      signal: ctrl.signal,
-    });
-    if (!res.ok) {
-      if (verbose) {
-        const body = await res.text().catch(() => '');
-        console.warn(`LLM repo HTTP ${res.status}: ${body.slice(0, 200)}`);
-      }
-      return null;
-    }
-    const json = (await res.json()) as {
-      content?: Array<{ type: string; text?: string }>;
-      model?: string;
-      usage?: ApiUsage;
-    };
-    recordApiUsage('repo', json.model ?? model, json.usage);
-    return json.content?.find((c) => c.type === 'text')?.text?.trim() ?? null;
-  } catch (error: unknown) {
-    if (verbose) console.warn(`LLM repo failed: ${(error as Error).message}`);
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 /**
  * Run the LLM repo pass. Returns validated findings, or [] when no transport is
  * reachable, no source is gatherable, or anything fails. Never throws.
@@ -290,59 +241,25 @@ export async function analyzeRepoWithLlm(
   ctx: RepoContext,
   options: LlmRepoOptions = {},
 ): Promise<LlmRepoFinding[]> {
-  const apiKey = options.apiKey ?? process.env.ANTHROPIC_API_KEY ?? null;
-  const useCli = !apiKey && isClaudeCliAvailable();
-  if (!apiKey && !useCli) return [];
+  if (!resolveLlmTransport(options.apiKey)) return [];
 
   const files = gatherSourceFiles(repoPath, ctx, options.maxFiles ?? MAX_FILES);
   if (files.length === 0) return [];
 
-  const model = useCli ? (options.model ?? 'cli-default') : (options.model ?? DEFAULT_MODEL);
   const userPrompt = buildUserPrompt(ctx, files);
   const allowed = new Set(files.map((f) => f.path));
 
-  if (options.cacheDir) {
-    try {
-      fs.mkdirSync(options.cacheDir, { recursive: true });
-    } catch {
-      // best effort — caching is optional
-    }
-  }
-
-  const key = crypto
-    .createHash('sha256')
-    .update(useCli ? 'cli' : 'api')
-    .update('\0')
-    .update(model)
-    .update('\0')
-    .update(SYSTEM_PROMPT)
-    .update('\0')
-    .update(userPrompt)
-    .digest('hex');
-  const cacheFile = options.cacheDir ? path.join(options.cacheDir, `${key}.json`) : null;
-
-  let text: string | null;
-  if (cacheFile && fs.existsSync(cacheFile)) {
-    recordCacheHit('repo');
-    text = fs.readFileSync(cacheFile, 'utf8');
-  } else {
-    text = useCli
-      ? await callClaudeCli(
-          `${SYSTEM_PROMPT}\n\n${userPrompt}`,
-          options.model,
-          options.verbose ?? false,
-          undefined,
-          'repo',
-        )
-      : await callModel(userPrompt, apiKey as string, model, options.verbose ?? false);
-    if (text && cacheFile) {
-      try {
-        fs.writeFileSync(cacheFile, text);
-      } catch {
-        // best effort
-      }
-    }
-  }
-
+  const text = await callLlmText({
+    system: SYSTEM_PROMPT,
+    user: userPrompt,
+    category: 'repo',
+    cacheDir: options.cacheDir,
+    cacheTag: 'repo',
+    cacheExt: 'json',
+    maxTokens: MAX_OUTPUT_TOKENS,
+    model: options.model,
+    apiKey: options.apiKey,
+    verbose: options.verbose,
+  });
   return text ? parseLlmRepoFindings(text, allowed) : [];
 }

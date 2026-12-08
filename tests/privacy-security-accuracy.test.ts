@@ -4,6 +4,8 @@ import { CSPQualityAnalyzer } from '../lib/analyzers/security/csp-quality-analyz
 import { JsSecretsScanner, findSecrets } from '../lib/analyzers/site-checks/js-secrets-scanner';
 import { BotParityProbe, type RawFetcher } from '../lib/analyzers/site-checks/bot-parity-probe';
 import { ConsentModeAnalyzer, type ConsentState } from '../lib/analyzers/analytics/consent-mode-analyzer';
+import { CorsProbe } from '../lib/analyzers/site-checks/cors-probe';
+import type { HttpProbeFetcher } from '../lib/analyzers/site-checks/http-probe';
 import { SEVERITY } from '../lib/constants';
 import type { PageInfo } from '../lib/types';
 
@@ -121,5 +123,36 @@ void describe('Consent Mode is checked only for Google tags the page loads itsel
       [],
     );
     assert.strictEqual(r.issues[0]?.message, 'Google tags run without Consent Mode');
+  });
+});
+
+void describe('credentialed CORS reflection depends on cookies', () => {
+  const reflecting =
+    (extra: Record<string, string> = {}): HttpProbeFetcher =>
+    async (url, opts) => ({
+      status: 200,
+      url,
+      body: '',
+      headers: {
+        'access-control-allow-origin': opts?.headers?.Origin ?? '',
+        'access-control-allow-credentials': 'true',
+        ...extra,
+      },
+    });
+  const finding = (r: { issues: { message?: string; severity: string }[] }) =>
+    r.issues.find((i) => i.message === 'CORS reflects arbitrary origins with credentials');
+
+  void it('is MEDIUM when the host sets no cookies', async () => {
+    const r = await CorsProbe.probe('https://ex.com', [], reflecting());
+    assert.strictEqual(finding(r)?.severity, SEVERITY.MEDIUM);
+  });
+
+  void it('is HIGH when the endpoint sets a cookie or the crawl saw one for its host', async () => {
+    const own = await CorsProbe.probe('https://ex.com', [], reflecting({ 'set-cookie': 'sid=1; Secure' }));
+    assert.strictEqual(finding(own)?.severity, SEVERITY.HIGH);
+    const crawled = await CorsProbe.probe('https://ex.com', [], reflecting(), ['.ex.com']);
+    assert.strictEqual(finding(crawled)?.severity, SEVERITY.HIGH);
+    const elsewhere = await CorsProbe.probe('https://ex.com', [], reflecting(), ['.doubleclick.net']);
+    assert.strictEqual(finding(elsewhere)?.severity, SEVERITY.MEDIUM);
   });
 });

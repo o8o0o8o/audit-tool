@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { CSPQualityAnalyzer } from '../lib/analyzers/security/csp-quality-analyzer';
 import { JsSecretsScanner, findSecrets } from '../lib/analyzers/site-checks/js-secrets-scanner';
+import { BotParityProbe, type RawFetcher } from '../lib/analyzers/site-checks/bot-parity-probe';
 import { SEVERITY } from '../lib/constants';
 import type { PageInfo } from '../lib/types';
 
@@ -73,5 +74,30 @@ void describe('Twilio API key SID in public JavaScript', () => {
     }));
     assert.strictEqual(r.issues[0].severity, SEVERITY.MEDIUM);
     assert.match(r.issues[0].detail ?? '', /only names the key/);
+  });
+});
+
+void describe('bot parity compares Googlebot smartphone with a phone browser', () => {
+  const page = (title: string) => `<html><head><title>${title}</title></head></html>`;
+  // Dynamic serving: phones get the mobile page, desktops the desktop page.
+  const fetcher: RawFetcher = async (_url, headers) => ({
+    status: 200,
+    body: page(/Mobile/.test(headers['User-Agent']) ? 'Mobile home' : 'Desktop home'),
+  });
+
+  void it('does not report mobile dynamic serving as a difference', async () => {
+    const r = await BotParityProbe.probe('https://ex.com', { fetcher });
+    assert.deepStrictEqual(r.issues, []);
+  });
+
+  void it('still reports tags that differ for Googlebot, without calling it cloaking', async () => {
+    const r = await BotParityProbe.probe('https://ex.com', {
+      fetcher: async (_url, headers) => ({
+        status: 200,
+        body: page(/Googlebot/.test(headers['User-Agent']) ? 'Bot' : 'Human'),
+      }),
+    });
+    assert.strictEqual(r.issues[0]?.message, 'Googlebot is served different SEO tags than browsers');
+    assert.doesNotMatch(r.issues[0].detail ?? '', /cloaking/i);
   });
 });

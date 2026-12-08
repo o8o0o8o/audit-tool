@@ -1,7 +1,10 @@
 /**
- * Bot parity probe: fetches a few sample URLs with a desktop Chrome user agent,
+ * Bot parity probe: fetches a few sample URLs with a mobile Chrome user agent,
  * a Googlebot smartphone user agent and the main AI crawler user agents, and
  * compares what each gets back (status, final URL, title, canonical, robots).
+ * The baseline is a phone browser because Googlebot smartphone is one: a site
+ * that serves phones a different page or an m-dot redirect serves Googlebot
+ * the same, and that is not a difference.
  *
  * Caveat built into every message: CDNs / WAFs commonly block *spoofed*
  * crawler UAs and let the real crawler through after verifying its IP, so a
@@ -15,6 +18,9 @@ import type { SiteCheckResult, SiteProbeResult } from './site-checks-types';
 
 export const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+/** The browser Googlebot smartphone imitates (same Android Chrome, without the crawler token). */
+export const MOBILE_BROWSER_UA =
+  'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 export const GOOGLEBOT_SMARTPHONE_UA =
   'Mozilla/5.0 (Linux; Android 6.0.1; Nexus 5X Build/MMB29P) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)';
 
@@ -222,7 +228,7 @@ export class BotParityProbe {
     let aiCompared = 0;
 
     for (const url of samples) {
-      const browser = await fetchWithChain(url, HEADERS(BROWSER_UA), fetcher);
+      const browser = await fetchWithChain(url, HEADERS(MOBILE_BROWSER_UA), fetcher);
       if (!browser || browser.status !== 200 || browser.challenge) continue; // baseline unusable
       const gb = await fetchWithChain(url, HEADERS(GOOGLEBOT_SMARTPHONE_UA), fetcher);
       if (gb) {
@@ -258,14 +264,14 @@ export class BotParityProbe {
     if (tagDiffs.length) {
       issues.push({
         message: 'Googlebot is served different SEO tags than browsers',
-        detail: `With a Googlebot smartphone user agent these pages return different title, canonical or robots directives than with a desktop browser user agent: ${tagDiffs.join(' | ')}. Serving crawlers different SEO signals is cloaking-adjacent and makes indexing unpredictable; serve the same tags to every user agent.`,
+        detail: `With a Googlebot smartphone user agent these pages return a different title, canonical or robots directive than with a phone browser user agent: ${tagDiffs.join(' | ')}. Google indexes what Googlebot receives, so the tags you see in a browser are not the ones Google uses. Serve the same SEO tags to every user agent.`,
         severity: SEVERITY.HIGH,
       });
     }
     if (gbBlocked.length) {
       issues.push({
         message: 'Requests with a Googlebot user agent are blocked',
-        detail: `A desktop browser user agent gets HTTP 200, but a Googlebot user agent gets: ${gbBlocked.join(' | ')}. CDNs and firewalls often block spoofed Googlebot requests and verify the real crawler by IP, so this may not affect Google. Confirm with URL Inspection (live test) in Google Search Console.`,
+        detail: `A phone browser user agent gets HTTP 200, but a Googlebot user agent gets: ${gbBlocked.join(' | ')}. CDNs and firewalls often block spoofed Googlebot requests and verify the real crawler by IP, so this may not affect Google. Confirm with URL Inspection (live test) in Google Search Console.`,
         severity: SEVERITY.LOW,
       });
     }

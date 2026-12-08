@@ -213,6 +213,7 @@ class ScoreCalculator {
           // crawl-completion order they were collected in (the comparator's
           // lexicographic tiebreak keeps the sample deterministic).
           examples: [...(data.examples ?? [])].sort(compareExamplesWorstFirst).slice(0, 3),
+          ...(data.kind && { kind: data.kind }),
         });
       }
     }

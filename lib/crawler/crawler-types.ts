@@ -13,6 +13,7 @@ import type {
   SitemapUrl,
   Issue,
   ChromePage,
+  FindingKind,
 } from '../types';
 import type { CrUXFieldData } from './crux-api';
 import type { BrowserContext } from 'playwright';
@@ -296,4 +297,4 @@ export interface CrawlPageResult {
   errorType?: string;
 }
 
-export type ReportIssueFn = (message: string, detail: string, severity: string) => void;
+export type ReportIssueFn = (message: string, detail: string, severity: string, kind?: FindingKind) => void;

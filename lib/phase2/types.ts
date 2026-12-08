@@ -6,6 +6,8 @@
  * purpose — Phase 2 needs only a subset of Phase 1's data.
  */
 
+import type { FindingKind } from '../types';
+
 export interface ManifestData {
   version: number;
   format: string;
@@ -35,6 +37,7 @@ export interface IssueDetail {
   /** Set when this finding came from the optional LLM anomaly pass rather
    *  than a deterministic analyzer, so the report can label it. */
   aiDiscovered?: boolean;
+  kind?: FindingKind;
   /** Remediation text supplied by the anomaly pass (used as the Fix). */
   recommendation?: string;
 }
@@ -51,6 +54,7 @@ export interface QuickWin {
   examples?: string[];
   resources?: Array<{ text: string; url: string }>;
   impactScore?: number;
+  kind?: FindingKind;
 }
 
 export interface AnalysisData {

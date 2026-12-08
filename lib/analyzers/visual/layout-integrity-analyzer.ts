@@ -234,6 +234,7 @@ export function evaluateLayout(snapshot: LayoutSnapshot, url: string, where = ''
     issues.push({
       severity: SEVERITY.MEDIUM,
       message: TEXT_OVERLAP_MESSAGE,
+      kind: 'visual:text-overlap',
       detail: `${link} prints text over other text${at} in ${textOverlaps.length} place(s): ${sampleList(textOverlaps)}`,
     });
     for (const p of snapshot.overlaps) {
@@ -250,6 +251,7 @@ export function evaluateLayout(snapshot: LayoutSnapshot, url: string, where = ''
     issues.push({
       severity: SEVERITY.MEDIUM,
       message: DISTORTED_IMAGE_MESSAGE,
+      kind: 'visual:distorted-image',
       detail: `${link} shows ${distorted.length} image(s) stretched or squashed${at}: ${sampleList(distortedImages)}`,
     });
     for (const i of distorted) {
@@ -263,6 +265,7 @@ export function evaluateLayout(snapshot: LayoutSnapshot, url: string, where = ''
     issues.push({
       severity: SEVERITY.LOW,
       message: DEAD_FRAGMENT_MESSAGE,
+      kind: 'visual:dead-fragment',
       detail: `${link} has ${deadFragments.length} in-page link target(s) that are not on the page: ${sampleList(deadFragments)}`,
     });
     for (const l of dead) {
@@ -276,6 +279,7 @@ export function evaluateLayout(snapshot: LayoutSnapshot, url: string, where = ''
     issues.push({
       severity: SEVERITY.LOW,
       message: DUPLICATE_ENTRY_MESSAGE,
+      kind: 'visual:duplicate-entry',
       detail: `${link} lists the same entry more than once in one list: ${sampleList(duplicateEntries)}`,
     });
     for (const d of duplicates) {
@@ -288,6 +292,7 @@ export function evaluateLayout(snapshot: LayoutSnapshot, url: string, where = ''
     issues.push({
       severity: SEVERITY.LOW,
       message: EMPTY_BLOCK_MESSAGE,
+      kind: 'visual:empty-block',
       detail: `${link} has ${snapshot.emptyBlocks.length} block(s) at least a third of a screen tall with nothing in them${at} (tallest ${tallest}px)`,
     });
     for (const b of snapshot.emptyBlocks) highlights.push({ kind: EMPTY_BLOCK_MESSAGE, rect: b.rect, label: 'empty' });
@@ -317,6 +322,7 @@ export function evaluateDesktopLayout(snapshot: LayoutSnapshot, url: string): Is
     issues.push({
       severity: SEVERITY.MEDIUM,
       message: DESKTOP_OVERFLOW_MESSAGE,
+      kind: 'visual:desktop-overflow',
       detail: `<a href="${url}">${url}</a> is ${extra}px wider than a ${snapshot.viewport.width}px desktop window, so it scrolls sideways`,
     });
   }

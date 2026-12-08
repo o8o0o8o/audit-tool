@@ -704,6 +704,7 @@ export function findingsFromDetails(details: Record<string, IssueDetail>): Repor
       count: d.count,
       exampleUrl: exampleUrls[0],
       exampleUrls,
+      kind: d.kind,
     });
   }
   return findings;

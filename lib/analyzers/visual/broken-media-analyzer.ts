@@ -178,6 +178,7 @@ class BrokenMediaAnalyzer {
       issues.push({
         severity: SEVERITY.HIGH,
         message: BROKEN_IMAGES_MESSAGE,
+        kind: 'visual:broken-images',
         detail: `<a href="${url}">${url}</a> has ${brokenImages.length} image(s) that failed to render: ${listUrls(brokenImages)}`,
       });
     }
@@ -189,6 +190,7 @@ class BrokenMediaAnalyzer {
       issues.push({
         severity: SEVERITY.MEDIUM,
         message: FAILED_MEDIA_MESSAGE,
+        kind: 'visual:failed-media',
         detail: `<a href="${url}">${url}</a> has ${failedUrls.length} image/media resource(s) that failed to load: ${listUrls(failedUrls)}`,
       });
     }

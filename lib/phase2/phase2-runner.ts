@@ -16,7 +16,7 @@ import { scoringRulesMarkdown } from '../scoring/scoring-rules';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as zlib from 'zlib';
-import { SCORING, THRESHOLDS } from '../constants';
+import { SCORING, THRESHOLDS, isFindingKind } from '../constants';
 import type { VisualOverlays, OverlayItem, OverlayRect } from '../crawler/visual-overlay-collector';
 import { compareExamplesWorstFirst, formatBytes } from '../utils';
 import { renderMarkdownToPdf } from '../reports/pdf-renderer';
@@ -24,7 +24,7 @@ import { pdfRequested } from '../reports/pdf-policy';
 import { ScoreCalculator } from '../scoring/score-calculator';
 import { classifyIssue, isCataloguedErrorTier } from '../scoring/seo-catalog';
 import { nextjsOverrideFor, isNextjsAudit } from '../scoring/nextjs-recommendations';
-import type { FixRecommendation } from '../types';
+import type { FindingKind, FixRecommendation } from '../types';
 import { normalizeMessage as _normalizeMessage, normalizeMessageForLookup } from '../utils/finding-id';
 import { VISUAL_FINDING_MESSAGES, categorize, isVisualFinding, type Section } from './categorize';
 import { auditTypeLabel, matchesChecks, type CheckName } from '../presets';
@@ -310,8 +310,8 @@ const SEV_BAND: Record<string, number> = { critical: 0, high: 1, medium: 2, low:
  * reshapes the cross-section lists (Top Priority Issues, fallbacks).
  */
 function byImportance(a: [string, IssueDetail], b: [string, IssueDetail]): number {
-  const ca = SECTION_RANK[categorize(a[0])] ?? 99;
-  const cb = SECTION_RANK[categorize(b[0])] ?? 99;
+  const ca = SECTION_RANK[categorize(a[0], a[1].kind)] ?? 99;
+  const cb = SECTION_RANK[categorize(b[0], b[1].kind)] ?? 99;
   if (ca !== cb) return ca - cb;
   const sa = SEV_BAND[(a[1].severity ?? 'medium').toLowerCase()] ?? 2;
   const sb = SEV_BAND[(b[1].severity ?? 'medium').toLowerCase()] ?? 2;
@@ -335,9 +335,9 @@ function byImportance(a: [string, IssueDetail], b: [string, IssueDetail]): numbe
  * Long-term list grouped by category like the rest of the report instead of
  * letting a high-count accessibility item outrank an SEO/performance one.
  */
-function byQuickWinImportance(a: QuickWin, b: QuickWin): number {
-  const ca = SECTION_RANK[categorize(a.issue)] ?? 99;
-  const cb = SECTION_RANK[categorize(b.issue)] ?? 99;
+export function byQuickWinImportance(a: QuickWin, b: QuickWin): number {
+  const ca = SECTION_RANK[categorize(a.issue, a.kind)] ?? 99;
+  const cb = SECTION_RANK[categorize(b.issue, b.kind)] ?? 99;
   if (ca !== cb) return ca - cb;
   const ia = a.impactScore ?? 0;
   const ib = b.impactScore ?? 0;
@@ -429,7 +429,7 @@ export function preparedDetails(
   const details = applySuppression(prepareDetails(artifacts), suppressed);
   if (!checks) return details;
   return Object.fromEntries(
-    Object.entries(details).filter(([message]) => matchesChecks(message, categorize(message), checks)),
+    Object.entries(details).filter(([message, detail]) => matchesChecks(message, categorize(message, detail.kind), checks)),
   );
 }
 
@@ -542,7 +542,7 @@ function bucketDetails(details: Record<string, IssueDetail>): Record<Section, Ar
     agentic: [],
   };
   for (const [message, detail] of Object.entries(details)) {
-    out[categorize(message)].push([message, detail]);
+    out[categorize(message, detail.kind)].push([message, detail]);
   }
   // Sort each bucket by real-world impact (severity × tier × category × breadth).
   for (const sec of Object.keys(out) as Section[]) {
@@ -1214,7 +1214,7 @@ function buildFindingBlock(
     // representative pages carry evidence, so most findings render none.
     // AI-discovered findings supply their own evidence block, so skip them here.
     if (screenshots && embedded && !detail.aiDiscovered) {
-      const block = buildEvidenceBlock(message, shown, screenshots, embedded, probes, siteFacts);
+      const block = buildEvidenceBlock(message, shown, screenshots, embedded, probes, siteFacts, detail.kind);
       if (block) {
         lines.push(block);
         lines.push('');
@@ -1497,7 +1497,7 @@ function buildVisualNote(
   if (artifacts.metadata.visual !== true) return '';
   if (checks && !matchesChecks(VISUAL_FINDING_MESSAGES[0], 'ux', checks)) return '';
   // Raw details, not the suppressed set: a deduped visual finding still means the page had UI issues.
-  if (Object.keys(artifacts.analysis.details ?? {}).some(isVisualFinding)) return '';
+  if (Object.entries(artifacts.analysis.details ?? {}).some(([m, d]) => isVisualFinding(m, d.kind))) return '';
   const note = artifacts.metadata.publicProfile === true ? NO_UI_ISSUES_NOTE_PUBLIC : NO_UI_ISSUES_NOTE;
   return uxRendered ? `${note}\n` : `## ${SECTION_TITLES.ux}\n\n${note}\n`;
 }
@@ -1890,7 +1890,9 @@ export function looksLikeProseExample(example: string): boolean {
   return /^[A-Z].*\.$/.test(t) && !/[<\n{};=]/.test(t) && t.split(/\s+/).length >= 4;
 }
 
-export function evidenceKindFor(message: string): EvidenceKind | null {
+export function evidenceKindFor(message: string, findingKind?: unknown): EvidenceKind | null {
+  // No visual or agentic finding has an evidence card.
+  if (isFindingKind(findingKind)) return null;
   const t = message.toLowerCase();
   if (/\balt (text|attribute)\b/.test(t) && /(without|missing|no\b|empty)/.test(t)) return { type: 'overlay', kind: 'missing-alt' };
   if (/\bcls\b|layout shift/.test(t)) return { type: 'cls' };
@@ -2605,8 +2607,9 @@ function buildEvidenceBlock(
   embedded: Set<string>,
   probes?: ProbeIndex,
   siteFacts?: SiteFacts | null,
+  findingKind?: FindingKind,
 ): string | null {
-  const kind = evidenceKindFor(message);
+  const kind = evidenceKindFor(message, findingKind);
 
   // Kinds that don't require the cited page to be SAMPLED: probe sequences
   // belong to the series (probe shots are their own evidence dirs) and
@@ -2785,7 +2788,7 @@ async function prepareSuppression(artifacts: AuditArtifacts, options: Phase2Opti
   const entries = Object.entries(prepareDetails(artifacts));
   const findings = entries.map(([message, detail], index) => ({
     index,
-    section: categorize(message),
+    section: categorize(message, detail.kind),
     severity: detail.severity ?? 'medium',
     count: detail.count ?? 0,
     message: stripHtml(message),

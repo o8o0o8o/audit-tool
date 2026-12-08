@@ -160,7 +160,7 @@ export function stampPageUrl(detail: string, url: string): string {
  */
 function reportIssues(result: AnalyzerResult, reportIssue: ReportIssueFn, url: string): void {
   for (const issue of result.issues ?? []) {
-    reportIssue(issue.message ?? '', stampPageUrl(issue.detail ?? '', url), issue.severity);
+    reportIssue(issue.message ?? '', stampPageUrl(issue.detail ?? '', url), issue.severity, issue.kind);
   }
   for (const warning of result.warnings ?? []) {
     reportIssue(warning.message ?? '', stampPageUrl(warning.detail ?? '', url), warning.severity);

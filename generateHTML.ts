@@ -192,7 +192,9 @@ function filterFindingsByChecks(jsonData: Record<string, unknown>, checks: reado
     | { details?: Record<string, unknown>; bySeverity?: Record<string, string[]>; overall?: unknown[] }
     | undefined;
   if (!analysis) return;
-  const keep = (message: string) => matchesChecks(message, categorize(message), checks);
+  const details = analysis.details ?? {};
+  const keep = (message: string) =>
+    matchesChecks(message, categorize(message, (details[message] as { kind?: unknown } | undefined)?.kind), checks);
   if (analysis.details) {
     analysis.details = Object.fromEntries(Object.entries(analysis.details).filter(([message]) => keep(message)));
   }

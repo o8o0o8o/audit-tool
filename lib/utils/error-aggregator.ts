@@ -3,8 +3,8 @@
  * Centralized error tracking and aggregation for SEO audit
  */
 
-import type { SeverityLevel, AnalysisDetail } from '../types';
-import { SEVERITY, CRAWL_SETTINGS } from '../constants';
+import type { SeverityLevel, AnalysisDetail, FindingKind } from '../types';
+import { SEVERITY, CRAWL_SETTINGS, isFindingKind } from '../constants';
 import { compareExamplesWorstFirst } from '../utils';
 
 /**
@@ -113,6 +113,7 @@ class ErrorAggregator {
           examples: Array.isArray(detail.examples) ? detail.examples.slice(0, MAX_EXAMPLES) : [],
           // Restore truncated flag, or set it if examples are at limit
           truncated: detail.truncated ?? (Array.isArray(detail.examples) && detail.examples.length >= MAX_EXAMPLES),
+          ...(isFindingKind(detail.kind) ? { kind: detail.kind } : {}),
         };
       }
 
@@ -160,8 +161,14 @@ class ErrorAggregator {
    * @param {string} generalError - General error message (category)
    * @param {string|null} detailedError - Specific error details
    * @param {string} severity - Error severity (critical, high, medium, low)
+   * @param kind - Stable finding kind; the first one seen for a message is kept
    */
-  addError(generalError: string, detailedError: string | null, severity: SeverityLevel | string = SEVERITY.MEDIUM) {
+  addError(
+    generalError: string,
+    detailedError: string | null,
+    severity: SeverityLevel | string = SEVERITY.MEDIUM,
+    kind?: FindingKind,
+  ) {
     // Skip empty general errors
     if (!generalError?.trim()) {
       return;
@@ -186,6 +193,7 @@ class ErrorAggregator {
       }
 
       const details = this.#analysis.details[generalError];
+      if (kind && !details.kind) details.kind = kind;
 
       // Only store up to MAX_EXAMPLES to save memory. Once at the cap, keep the
       // WORST examples (highest embedded metric — request count, unused-code

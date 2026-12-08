@@ -217,7 +217,7 @@ export function buildAuditModel(input: BuildInput, source?: RunSource): SiteDocu
       params,
       title: plain(title),
       severity: (['critical', 'high', 'medium', 'low'].includes(severity) ? severity : 'low') as Finding['severity'],
-      category: categorize(title),
+      category: categorize(title, d.kind),
       scope: d.siteWide || !urls.length ? 'site' : 'page',
       occurrences: Number(d.count ?? examples.length ?? 1) || 1,
       pagesTotal: d.siteWide?.totalPages ?? (urls.length ? scanQuality.pagesOk : null),

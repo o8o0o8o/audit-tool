@@ -7,6 +7,7 @@
  * route findings without an LLM.
  */
 import { isAgenticFinding } from '../analyzers/agentic/agentic-checks';
+import { isFindingKind } from '../constants';
 
 export type Section = 'performance' | 'seo' | 'privacy' | 'accessibility' | 'ux' | 'technical' | 'agentic';
 
@@ -174,12 +175,17 @@ export const VISUAL_FINDING_MESSAGES = [
 
 const VISUAL_FINDING_SET: ReadonlySet<string> = new Set(VISUAL_FINDING_MESSAGES.map((m) => m.toLowerCase()));
 
-/** True for a finding raised by the `--visual` analyzers. Tolerates HTML tags and casing. */
-export function isVisualFinding(message: string): boolean {
+/**
+ * True for a finding raised by the `--visual` analyzers. A known `kind` decides; without one the
+ * message is matched, tolerating HTML tags and casing.
+ */
+export function isVisualFinding(message: string, kind?: unknown): boolean {
+  if (isFindingKind(kind)) return kind.startsWith('visual:');
   return VISUAL_FINDING_SET.has(message.replace(/<[^>]*>/g, '').trim().toLowerCase());
 }
 
-export function categorize(message: string): Section {
+export function categorize(message: string, kind?: unknown): Section {
+  if (isFindingKind(kind)) return kind.startsWith('visual:') ? 'ux' : 'agentic';
   // Visual findings say "image", so they must win over the Performance image rule.
   if (isVisualFinding(message)) return 'ux';
   // axe-core findings are accessibility by definition; their rule text ("Images must have

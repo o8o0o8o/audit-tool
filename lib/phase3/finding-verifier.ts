@@ -1110,7 +1110,7 @@ export function firstExample(detail: IssueDetail): string | undefined {
  */
 export function verifyFinding(message: string, detail: IssueDetail, pages: PageIndex, site?: SiteData): VerificationResult {
   if (detail.aiDiscovered) return unchecked('ai-discovered', 'AI-discovered finding — not deterministically verifiable');
-  if (isVisualFinding(message)) return unchecked('visual', 'rendered-page defect — not re-checkable from crawl data');
+  if (isVisualFinding(message, detail.kind)) return unchecked('visual', 'rendered-page defect — not re-checkable from crawl data');
   if (isNeverRefuteCheckFinding(message))
     return unchecked('domain-exposure', 'domain & exposure check — not re-checkable from crawl data');
   const example = firstExample(detail);

@@ -19,6 +19,20 @@ import {
   type Ga4Event,
   type TagPageInput,
 } from '../lib/analyzers/analytics/tag-runtime-analyzer';
+import {
+  ConsentRejectTest,
+  REJECT_BUTTON_SELECTOR,
+  REJECT_TEXT_SELECTOR,
+  cookiesSetAfter,
+  findRejectButton,
+  trackerVendor,
+  type ConsentBrowser,
+  type ConsentCookie,
+  type ConsentFrame,
+  type ConsentLocator,
+  type ConsentPage,
+  type ConsentRequest,
+} from '../lib/analyzers/site-checks/consent-reject-test';
 import { parse } from 'node-html-parser';
 import type { ChromePage, PageInfo, ParsedPage } from '../lib/types';
 
@@ -366,5 +380,118 @@ void describe('duplicate GA4 page_view is counted per page location', () => {
   void it('still counts two page_views for the same location', () => {
     const d = duplicatePageViews([ga4({ dl: 'https://www.ex.com/en/' }), ga4({ dl: 'https://www.ex.com/en/#top' })]);
     assert.deepStrictEqual(d, [{ tid: 'G-AAAA111111', dl: 'https://www.ex.com/en/', count: 2 }]);
+  });
+});
+
+void describe('trackers after consent is rejected', () => {
+  /** A browser whose jar holds `before` until the reject click, then `after`. */
+  function rejectBrowser(opts: {
+    before: ConsentCookie[];
+    after: ConsentCookie[];
+    requests?: { url: string; type?: string }[];
+    visibleSelector?: string;
+    frameUrl?: string;
+  }): ConsentBrowser {
+    let clicked = false;
+    let listener: ((r: ConsentRequest) => void) | null = null;
+    const loc = (sel: string): ConsentLocator => ({
+      first: () => loc(sel),
+      isVisible: async () => sel === (opts.visibleSelector ?? '#onetrust-reject-all-handler'),
+      click: async () => {
+        clicked = true;
+        for (const r of opts.requests ?? []) listener?.({ url: () => r.url, resourceType: () => r.type ?? 'image' });
+      },
+    });
+    const main: ConsentFrame = { locator: loc, url: () => 'https://ex.com/' };
+    const frames: ConsentFrame[] = [main];
+    if (opts.frameUrl) frames.push({ locator: loc, url: () => opts.frameUrl! });
+    const page: ConsentPage = {
+      locator: loc,
+      goto: async () => undefined,
+      waitForLoadState: async () => undefined,
+      waitForTimeout: async () => undefined,
+      on: (_e, l) => {
+        listener = l;
+      },
+      frames: () => frames,
+      mainFrame: () => main,
+    };
+    return {
+      newContext: async () => ({
+        newPage: async () => page,
+        cookies: async () => (clicked ? opts.after : opts.before),
+        close: async () => undefined,
+      }),
+    };
+  }
+
+  void it('does not blame cookies that were set before the reject click', async () => {
+    const ga = { name: '_ga', domain: '.ex.com', value: 'GA1.1.111.222' };
+    const r = await ConsentRejectTest.probe(rejectBrowser({ before: [ga], after: [ga] }), 'https://ex.com/', {
+      cmpWaitMs: 0,
+    });
+    assert.deepStrictEqual(r.issues, []);
+    assert.strictEqual(r.checks[0].status, 'pass');
+  });
+
+  void it('reports a tracking cookie set or rewritten after the click', async () => {
+    const r = await ConsentRejectTest.probe(
+      rejectBrowser({
+        before: [{ name: '_ga', domain: '.ex.com', value: 'GA1.1.111.222' }],
+        after: [
+          { name: '_ga', domain: '.ex.com', value: 'GA1.1.111.222' },
+          { name: '_fbp', domain: '.ex.com', value: 'fb.1.2.3' },
+        ],
+      }),
+      'https://ex.com/',
+      { cmpWaitMs: 0 },
+    );
+    assert.match(r.issues[0]?.detail ?? '', /_fbp/);
+    assert.doesNotMatch(r.issues[0]?.detail ?? '', /_ga\b/);
+    assert.deepStrictEqual(
+      cookiesSetAfter([{ name: 'a', domain: 'x', value: '1' }], [{ name: 'a', domain: 'x', value: '2' }]).map(
+        (c) => c.name,
+      ),
+      ['a'],
+    );
+  });
+
+  void it('counts tracker hits, not tag script downloads', async () => {
+    assert.strictEqual(trackerVendor('https://connect.facebook.net/en_US/fbevents.js'), null);
+    assert.strictEqual(trackerVendor('https://connect.facebook.net/signals/config/123?v=2.9'), null);
+    assert.strictEqual(trackerVendor('https://snap.licdn.com/li.lms-analytics/insight.min.js'), null);
+    assert.strictEqual(trackerVendor('https://www.clarity.ms/tag/abc123'), null);
+    assert.strictEqual(trackerVendor('https://www.google-analytics.com/analytics.js'), null);
+    assert.strictEqual(trackerVendor('https://www.facebook.com/tr/?id=1&ev=PageView'), 'Meta Pixel');
+    assert.strictEqual(trackerVendor('https://px.ads.linkedin.com/collect?pid=1'), 'LinkedIn Insight');
+    const r = await ConsentRejectTest.probe(
+      rejectBrowser({
+        before: [],
+        after: [],
+        requests: [{ url: 'https://analytics.tiktok.com/i18n/pixel/static/main.abc.js', type: 'script' }],
+      }),
+      'https://ex.com/',
+      { cmpWaitMs: 0 },
+    );
+    assert.deepStrictEqual(r.issues, []);
+  });
+
+  void it('clicks a "Decline" text button only inside a consent container or a consent tool iframe', async () => {
+    // A bare "Decline" button outside any consent container is never clicked.
+    const bare = rejectBrowser({ before: [], after: [], visibleSelector: REJECT_BUTTON_SELECTOR });
+    const r = await ConsentRejectTest.probe(bare, 'https://ex.com/', { cmpWaitMs: 0 });
+    assert.strictEqual(r.checks[0].status, 'skipped');
+    assert.ok(REJECT_TEXT_SELECTOR.startsWith(':is([id*="cookie" i]'));
+    // Inside Sourcepoint's iframe the whole frame is the prompt.
+    const inCmp = rejectBrowser({
+      before: [],
+      after: [],
+      visibleSelector: REJECT_BUTTON_SELECTOR,
+      frameUrl: 'https://cdn.privacy-mgmt.com/index.html?message_id=1',
+    });
+    const found = await findRejectButton(
+      (await (await inCmp.newContext()).newPage()) as unknown as Parameters<typeof findRejectButton>[0],
+    );
+    assert.strictEqual(found?.via, 'button text');
   });
 });

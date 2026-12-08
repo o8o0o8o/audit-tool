@@ -3,7 +3,7 @@
  * `audit_id`; with a domain the newest succeeded audit that holds the data is used, and every
  * result names the audit it used (`audit_id`, `mode`, `scanned_at`) and its scan quality.
  */
-import { and, asc, desc, eq, gt, inArray, lt, ne, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, lt, ne, or, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Db } from '../../db/client';
 import {
@@ -341,9 +341,10 @@ export async function getSite(db: Db, principal: Principal, raw: Record<string, 
         .select({ audit_id: audits.id, finished_at: audits.finishedAt, score: scores.score })
         .from(audits)
         .innerJoin(scores, and(eq(scores.auditId, audits.id), eq(scores.category, 'overall')))
-        .where(and(comparable, eq(audits.scoringVersion, scored.version)))
-        .orderBy(asc(audits.finishedAt))
+        .where(and(comparable, eq(audits.scoringVersion, scored.version), isNotNull(audits.finishedAt)))
+        .orderBy(desc(audits.finishedAt), desc(audits.id))
         .limit(50)
+        .then((rows) => rows.reverse())
     : [];
   let prospect = null;
   if (hasScope(principal, 'prospects:read')) {

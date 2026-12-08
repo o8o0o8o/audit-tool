@@ -1,6 +1,30 @@
 import { SEVERITY } from '../../constants';
-import { formatUrlList, escapeHtml, truncateText, normalizeUrlForComparison, basePathForComparison } from '../../utils';
-import type { Issue, PageInfo } from '../../types';
+import {
+  formatUrlList,
+  escapeHtml,
+  truncateText,
+  normalizeUrlForComparison,
+  basePathForComparison,
+  getPaginationSeriesKey,
+} from '../../utils';
+import type { Issue, PageInfo, SeverityLevel } from '../../types';
+import { canonicalPointsElsewhere, isNoindex, languageVersionGroups } from './crawl-graph-checks';
+
+/**
+ * Why a page is left out of the duplicate title/description comparison, or null
+ * when it is compared. Such pages are expected to share a title with the page
+ * that ranks: search engines index only that one.
+ */
+export function duplicateExclusionReason(url: string, page: PageInfo): string | null {
+  // A redirect source (`/x` → `/x/`, old path → new path) holds the
+  // destination's title; the redirect is its own per-page finding.
+  if (page.hasRedirects) return 'redirect';
+  if (isNoindex(page)) return 'noindex';
+  if (canonicalPointsElsewhere(page, url)) return 'canonicalised';
+  // Page 2, 3… of a list (/page/N, ?page=N) repeat the list's title by design.
+  if (getPaginationSeriesKey(url)) return 'paginated';
+  return null;
+}
 
 /**
  * Site-wide Duplicate Checker
@@ -25,22 +49,18 @@ class DuplicateChecker {
     // a single page (e.g. the homepage `https://site.com` vs `https://site.com/`)
     // is reported as a "duplicate title" of itself: a false positive that also
     // inflates every duplicate finding's occurrence count.
+    // Language versions (pages that list each other as hreflang alternates)
+    // count as one page, so a title kept in English on /de/ is not a duplicate.
     const titleSeen: Record<string, Set<string>> = {};
     const descriptionSeen: Record<string, Set<string>> = {};
+    const languageGroupOf = languageVersionGroups(allPages);
 
     // Build maps of titles and descriptions
     for (const url in allPages) {
       const page = allPages[url];
+      if (duplicateExclusionReason(url, page)) continue;
 
-      // Skip redirect sources: a URL that redirected (e.g. the no-slash
-      // `/x` → `/x/`, or an old path → new path) was followed to its final
-      // page, so its title/description are the DESTINATION's, not a second
-      // distinct page. Counting it would report the destination's own title as
-      // a "duplicate" of itself — the classic trailing-slash twin inflation.
-      // The redirect itself is already surfaced as a per-page redirect finding.
-      if (page.hasRedirects) continue;
-
-      const normUrl = normalizeUrlForComparison(url);
+      const normUrl = languageGroupOf(normalizeUrlForComparison(url));
 
       // Track titles (skip empty ones as they're already reported)
       if (page.title?.trim()) {
@@ -69,18 +89,29 @@ class DuplicateChecker {
     const duplicateTitleCount = DuplicateChecker.emitDuplicateIssues(titleMap, duplicateTitles, issues, {
       noun: 'title',
       crossPathMessage: 'Duplicate page titles found',
+      // The title is a ranking and click signal, and two indexable pages with
+      // one title compete for the same query; Google may rewrite either.
+      crossPathSeverity: SEVERITY.MEDIUM,
       paramMessage: 'Parameterized URLs share a title',
       format: (title) => escapeHtml(title),
     });
 
     // Find and report duplicate descriptions (same split as titles).
     const duplicateDescriptions = new Map<string, string[]>();
-    const duplicateDescriptionCount = DuplicateChecker.emitDuplicateIssues(descriptionMap, duplicateDescriptions, issues, {
-      noun: 'description',
-      crossPathMessage: 'Duplicate meta descriptions found',
-      paramMessage: 'Parameterized URLs share a description',
-      format: (description) => escapeHtml(truncateText(description, 100)),
-    });
+    const duplicateDescriptionCount = DuplicateChecker.emitDuplicateIssues(
+      descriptionMap,
+      duplicateDescriptions,
+      issues,
+      {
+        noun: 'description',
+        crossPathMessage: 'Duplicate meta descriptions found',
+        // The description is not a ranking signal: Google writes its own snippet
+        // when it is not useful, so a shared one costs only snippet quality.
+        crossPathSeverity: SEVERITY.LOW,
+        paramMessage: 'Parameterized URLs share a description',
+        format: (description) => escapeHtml(truncateText(description, 100)),
+      },
+    );
 
     if (duplicateTitleCount > 0) {
       console.log(`Found ${duplicateTitleCount} duplicate titles`);
@@ -146,6 +177,7 @@ class DuplicateChecker {
     opts: {
       noun: 'title' | 'description';
       crossPathMessage: string;
+      crossPathSeverity: SeverityLevel;
       paramMessage: string;
       format: (value: string) => string;
     },
@@ -165,7 +197,8 @@ class DuplicateChecker {
         issues.push({
           message: opts.crossPathMessage,
           detail: `The ${opts.noun} "${display}" is used on ${crossPathReps.length} pages:<ul>${formatUrlList(crossPathReps)}</ul>`,
-          severity: SEVERITY.MEDIUM,
+          severity: opts.crossPathSeverity,
+          pages: crossPathReps.length,
         });
       }
 
@@ -178,6 +211,7 @@ class DuplicateChecker {
           message: opts.paramMessage,
           detail: `The ${opts.noun} "${display}" is shared by ${group.length} parameterized URLs of the same page (<code>${escapeHtml(base)}</code>) — these are one page viewed through different query strings, not separate pages:<ul>${formatUrlList(group)}</ul>`,
           severity: SEVERITY.MEDIUM,
+          pages: group.length,
         });
       }
     }

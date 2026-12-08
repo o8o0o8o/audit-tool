@@ -6,7 +6,14 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { PageInfo, SitemapUrl } from '../lib/types';
-import { checkAlternateDuplicates, processLinkTags, processRedirects } from '../lib/crawler/page-data-builder';
+import {
+  checkAlternateDuplicates,
+  processLinkTags,
+  processRedirects,
+  processTitle,
+  processMetaTags,
+} from '../lib/crawler/page-data-builder';
+import { DuplicateChecker } from '../lib/analyzers/site-wide/duplicate-checker';
 import { checkHreflangTargets } from '../lib/analyzers/site-wide/crawl-graph-checks';
 
 type Reported = { message: string; detail: string; severity: string };
@@ -107,6 +114,23 @@ void describe('hreflang alternates', () => {
   });
 });
 
+// ─── 5. Duplicate titles/descriptions are reported by the site-wide check only ─
+
+void describe('per-page duplicate title/description findings', () => {
+  void it('a second page with the same title or description gets no per-page finding', () => {
+    const c = collector();
+    const titles = new Map<string, string>();
+    const descriptions = new Map<string, string>();
+    const description =
+      'A description that is long enough to pass the length check for meta descriptions here, really it is long enough.';
+    for (const url of [`${O}/a`, `${O}/b`]) {
+      processTitle('Same title for both pages on this site', url, titles, c.report);
+      processMetaTags([{ name: 'description', content: description }], {} as PageInfo, url, descriptions, c.report);
+    }
+    assert.ok(!c.messages().some((m) => /identical/.test(m)), c.messages().join('\n'));
+  });
+});
+
 // ─── 12. The start URL's redirect is not a link to fix ──────────────────────────
 
 void describe('redirect of the start URL', () => {
@@ -121,6 +145,51 @@ void describe('redirect of the start URL', () => {
     assert.deepEqual(c.messages(), []);
     processRedirects({} as PageInfo, chain(`${O}/old`, `${O}/new`), `${O}/old`, c.report);
     assert.deepEqual(c.messages(), ['Requested URLs redirect before serving the page']);
+  });
+});
+
+void describe('DuplicateChecker', () => {
+  const page = (over: Partial<PageInfo> = {}) =>
+    ({ title: 'Shared title on this site', status: 200, ...over }) as PageInfo;
+
+  void it('leaves out noindex, canonicalised, paginated and language-version pages', () => {
+    const langs = [
+      { hreflang: 'en', href: `${O}/a` },
+      { hreflang: 'de', href: `${O}/de/a` },
+    ];
+    const out = DuplicateChecker.checkDuplicates({
+      [`${O}/a`]: page({ alternates: langs }),
+      [`${O}/de/a`]: page({ alternates: langs }),
+      [`${O}/hidden`]: page({ noindex: true }),
+      [`${O}/print`]: page({ canonical: `${O}/a` }),
+      [`${O}/blog/page/2`]: page(),
+      [`${O}/blog?page=3`]: page(),
+    });
+    assert.deepEqual(out.issues, []);
+  });
+
+  void it('two indexable pages with one title: one MEDIUM finding counting both pages', () => {
+    const out = DuplicateChecker.checkDuplicates({
+      [`${O}/a`]: page({ canonical: `${O}/a/` }),
+      [`${O}/b`]: page(),
+      [`${O}/c`]: page({ description: 'Same description', title: 'C' }),
+      [`${O}/d`]: page({ description: 'Same description', title: 'D' }),
+    });
+    const titles = out.issues.filter((i) => i.message === 'Duplicate page titles found');
+    assert.equal(titles.length, 1);
+    assert.equal(titles[0].severity, 'medium');
+    assert.equal(titles[0].pages, 2);
+    const descriptions = out.issues.filter((i) => i.message === 'Duplicate meta descriptions found');
+    assert.equal(descriptions[0].severity, 'low');
+    assert.equal(descriptions[0].pages, 2);
+  });
+
+  void it('a one-way hreflang link does not make two pages language versions', () => {
+    const out = DuplicateChecker.checkDuplicates({
+      [`${O}/a`]: page({ alternates: [{ hreflang: 'de', href: `${O}/b` }] }),
+      [`${O}/b`]: page(),
+    });
+    assert.equal(out.issues.length, 1);
   });
 });
 

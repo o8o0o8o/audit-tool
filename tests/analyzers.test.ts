@@ -493,15 +493,16 @@ void describe('redirect-source exclusion (trailing-slash twin inflation)', () =>
   });
 
   void it('DuplicateChecker reframes same-page parameterized variants (faceted nav), not "duplicate titles"', () => {
-    // /insights/page/2 and /insights/page/2?postType=case-study are ONE page
-    // viewed through a query-string filter — they share a title by design. The
-    // remedy is canonicalize/noindex, not a unique title, so the finding must be
-    // the parameterized variant, NOT the cross-page "Duplicate page titles found".
+    // /insights and /insights?postType=case-study are ONE page viewed through
+    // a query-string filter — they share a title by design. The remedy is
+    // canonicalize/noindex, not a unique title, so the finding must be the
+    // parameterized variant, NOT the cross-page "Duplicate page titles found".
+    // (Paginated URLs such as /insights/page/2 are left out of the comparison.)
     const out = DuplicateChecker.checkDuplicates({
-      'https://e.com/insights/page/2': { title: 'Insights | Page 2', description: 'Insights page 2 description here' },
-      'https://e.com/insights/page/2?postType=case-study': {
-        title: 'Insights | Page 2',
-        description: 'Insights page 2 description here',
+      'https://e.com/insights': { title: 'Insights', description: 'Insights description here' },
+      'https://e.com/insights?postType=case-study': {
+        title: 'Insights',
+        description: 'Insights description here',
       },
     } as unknown as Record<string, PageInfo>);
     const msgs = out.issues.map((i) => i.message);

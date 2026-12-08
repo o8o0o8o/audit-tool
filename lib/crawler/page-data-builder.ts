@@ -90,16 +90,6 @@ export function extractHeadLinks(parsedPage: ParsedElement, pageUrl: string, pag
 }
 
 /**
- * Render a URL for display inside a finding's prose WITHOUT its scheme, so it
- * reads as a human-facing page reference and is NOT matched by the verifiers'
- * `https?://…` cited-URL extractor (`extractUrls`/`exampleUrls`). Used to name
- * the page a duplicate title/description collides with.
- */
-function displayUrlNoScheme(url: string): string {
-  return url.replace(/^https?:\/\//, '');
-}
-
-/**
  * Process title validation
  */
 export function processTitle(
@@ -140,23 +130,12 @@ export function processTitle(
     );
   }
 
-  // Normalize title for duplicate comparison (handles whitespace variations).
-  // Name the FIRST page that carried this title so the finding says what it
-  // collides with, not just "this page". The first-seen URL is rendered without
-  // its scheme so it is NOT picked up as a second cited example URL by the
-  // verifier's URL extractor (which would flip the duplicate check to a brittle
-  // two-page comparison); "this page" stays the sole cited example.
+  // Duplicate titles are reported once per shared value by the site-wide
+  // DuplicateChecker ("Duplicate page titles found"), which can skip noindex,
+  // canonicalised, paginated and language-version pages. The map is still
+  // filled so callers keep their shape.
   const normalizedTitle = normalizeTextForComparison(title);
-  const firstTitleUrl = uniqueTitles.get(normalizedTitle);
-  if (firstTitleUrl !== undefined) {
-    reportIssue(
-      `Some pages have identical titles`,
-      `Title "${escapeHtml(title)}" is duplicated for this page <a href="${escapedUrl}">${escapedUrl}</a> — identical to the title on ${escapeHtml(displayUrlNoScheme(firstTitleUrl))}`,
-      SEVERITY.HIGH,
-    );
-  } else {
-    uniqueTitles.set(normalizedTitle, url);
-  }
+  if (!uniqueTitles.has(normalizedTitle)) uniqueTitles.set(normalizedTitle, url);
   return { title: processedTitle, titleLength };
 }
 
@@ -239,21 +218,10 @@ export function processMetaTags(
         );
       }
 
-      // Normalize description for duplicate comparison (handles whitespace
-      // variations). Name the first page that carried it — see processTitle for
-      // why the first-seen URL is rendered scheme-less (kept out of the verifier's
-      // cited-URL set so "this page" stays the sole example).
+      // Duplicate descriptions are reported by the site-wide DuplicateChecker
+      // ("Duplicate meta descriptions found"); see processTitle.
       const normalizedDesc = normalizeTextForComparison(content);
-      const firstDescUrl = content ? uniqueDescriptions.get(normalizedDesc) : undefined;
-      if (content && firstDescUrl !== undefined) {
-        reportIssue(
-          `Some pages have identical descriptions`,
-          `Description "${escapeHtml(content.substring(0, 50))}..." is duplicated for this page <a href="${escapedUrl}">${escapedUrl}</a> — identical to the description on ${escapeHtml(displayUrlNoScheme(firstDescUrl))}`,
-          SEVERITY.HIGH,
-        );
-      } else if (content) {
-        uniqueDescriptions.set(normalizedDesc, url);
-      }
+      if (content && !uniqueDescriptions.has(normalizedDesc)) uniqueDescriptions.set(normalizedDesc, url);
     }
 
     // Check for deprecated keywords meta tag

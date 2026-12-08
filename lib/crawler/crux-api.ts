@@ -8,6 +8,12 @@ import type { IncomingMessage } from 'http';
 
 // ─── CrUX-specific interfaces ───────────────────────────────────────────────
 
+type RequestFailure =
+  | { kind: 'status'; status: number | undefined; body: string }
+  | { kind: 'parse'; error: Error }
+  | { kind: 'network'; error: Error }
+  | { kind: 'timeout' };
+
 interface CrUXHistogramBucket {
   start: number;
   end?: number;
@@ -191,71 +197,88 @@ class CrUXAPI {
     apiKey: string,
     formFactor: string,
   ): Promise<CrUXFieldData | null> {
+    const body = JSON.stringify({
+      [targetType]: target,
+      formFactor: formFactor,
+      metrics: [
+        'largest_contentful_paint',
+        'cumulative_layout_shift',
+        'interaction_to_next_paint',
+        'first_contentful_paint',
+      ],
+    });
+    const url = apiKey ? `${this.#API_ENDPOINT}?key=${apiKey}` : this.#API_ENDPOINT;
+
+    return this.#requestJson('POST', url, {
+      body,
+      timeoutMs: 10000,
+      parse: (json) => this.#parseCrUXResponse(json as CrUXRawResponse, target, targetType),
+      onFailure: (failure) => {
+        if (failure.kind === 'status') {
+          let detail: string;
+          try {
+            const errBody = JSON.parse(failure.body) as { error?: { message?: string }; message?: string };
+            detail = errBody.error?.message ?? errBody.message ?? failure.body.slice(0, 200);
+          } catch {
+            detail = failure.body.slice(0, 200);
+          }
+          console.error(`   CrUX API error (${targetType}=${target}): HTTP ${failure.status}: ${detail}`);
+        } else if (failure.kind === 'parse') {
+          console.error(`   CrUX API parse error: ${failure.error.message}`);
+        } else if (failure.kind === 'network') {
+          console.error(`   CrUX API request error: ${failure.error.message}`);
+        }
+      },
+    });
+  }
+
+  /**
+   * Send one HTTPS request and resolve `parse(JSON body)` on a 200, or null on any other status, unparseable
+   * body, request error or timeout (the request is destroyed). `onFailure` is told which of those happened.
+   */
+  static #requestJson<T>(
+    method: 'GET' | 'POST',
+    url: string,
+    opts: {
+      body?: string;
+      timeoutMs: number;
+      parse: (json: unknown) => T;
+      onFailure?: (failure: RequestFailure) => void;
+    },
+  ): Promise<T | null> {
     return new Promise((resolve) => {
-      const requestBody = JSON.stringify({
-        [targetType]: target,
-        formFactor: formFactor,
-        metrics: [
-          'largest_contentful_paint',
-          'cumulative_layout_shift',
-          'interaction_to_next_paint',
-          'first_contentful_paint',
-        ],
-      });
-
-      const url = apiKey ? `${this.#API_ENDPOINT}?key=${apiKey}` : this.#API_ENDPOINT;
-
-      const options = {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Content-Length': Buffer.byteLength(requestBody),
-        },
-        timeout: 10000,
+      const fail = (failure: RequestFailure) => {
+        opts.onFailure?.(failure);
+        resolve(null);
       };
+      const headers =
+        opts.body === undefined
+          ? undefined
+          : { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(opts.body) };
 
-      const req = https.request(url, options, (res: IncomingMessage) => {
+      const req = https.request(url, { method, headers, timeout: opts.timeoutMs }, (res: IncomingMessage) => {
         let data = '';
-
         res.on('data', (chunk: Buffer | string) => {
           data += chunk;
         });
-
         res.on('end', () => {
+          if (res.statusCode !== 200) {
+            fail({ kind: 'status', status: res.statusCode, body: data });
+            return;
+          }
           try {
-            if (res.statusCode === 200) {
-              const parsed = JSON.parse(data) as CrUXRawResponse;
-              resolve(this.#parseCrUXResponse(parsed, target, targetType));
-            } else {
-              // Log the actual error for debugging
-              let errorMsg = `HTTP ${res.statusCode}`;
-              try {
-                const errBody = JSON.parse(data) as { error?: { message?: string }; message?: string };
-                errorMsg += `: ${errBody.error?.message ?? errBody.message ?? data.slice(0, 200)}`;
-              } catch {
-                errorMsg += `: ${data.slice(0, 200)}`;
-              }
-              console.error(`   CrUX API error (${targetType}=${target}): ${errorMsg}`);
-              resolve(null);
-            }
+            resolve(opts.parse(JSON.parse(data)));
           } catch (e: unknown) {
-            console.error(`   CrUX API parse error: ${(e as Error).message}`);
-            resolve(null);
+            fail({ kind: 'parse', error: e as Error });
           }
         });
       });
-
-      req.on('error', (e: Error) => {
-        console.error(`   CrUX API request error: ${e.message}`);
-        resolve(null);
-      });
-
+      req.on('error', (error: Error) => fail({ kind: 'network', error }));
       req.on('timeout', () => {
         req.destroy();
-        resolve(null);
+        fail({ kind: 'timeout' });
       });
-
-      req.write(requestBody);
+      if (opts.body !== undefined) req.write(opts.body);
       req.end();
     });
   }
@@ -338,42 +361,19 @@ class CrUXAPI {
    * @private
    */
   static async #fetchViaPSI(urlOrOrigin: string, apiKey: string | null = null): Promise<CrUXFieldData | null> {
-    return new Promise((resolve) => {
-      let origin: string;
-      try {
-        origin = new URL(urlOrOrigin).origin;
-      } catch {
-        resolve(null);
-        return;
-      }
+    let origin: string;
+    try {
+      origin = new URL(urlOrOrigin).origin;
+    } catch {
+      return null;
+    }
 
-      let psiUrl = `${this.#PSI_ENDPOINT}?url=${encodeURIComponent(origin)}&category=performance&strategy=mobile`;
-      if (apiKey) psiUrl += `&key=${apiKey}`;
+    let psiUrl = `${this.#PSI_ENDPOINT}?url=${encodeURIComponent(origin)}&category=performance&strategy=mobile`;
+    if (apiKey) psiUrl += `&key=${apiKey}`;
 
-      const request = https.get(psiUrl, { timeout: 15000 }, (res: IncomingMessage) => {
-        let data = '';
-        res.on('data', (chunk: Buffer | string) => {
-          data += chunk;
-        });
-        res.on('end', () => {
-          try {
-            if (res.statusCode !== 200) {
-              resolve(null);
-              return;
-            }
-            const parsed = JSON.parse(data) as PSIRawResponse;
-            const cruxData = this.#parsePSIResponse(parsed, origin);
-            resolve(cruxData);
-          } catch {
-            resolve(null);
-          }
-        });
-      });
-      request.on('error', () => resolve(null));
-      request.on('timeout', () => {
-        request.destroy();
-        resolve(null);
-      });
+    return this.#requestJson('GET', psiUrl, {
+      timeoutMs: 15000,
+      parse: (json) => this.#parsePSIResponse(json as PSIRawResponse, origin),
     });
   }
 
@@ -614,30 +614,9 @@ class CrUXAPI {
       `&category=performance&category=accessibility&category=best-practices&category=seo`;
     if (key) psiUrl += `&key=${key}`;
 
-    return new Promise((resolve) => {
-      const request = https.get(psiUrl, { timeout: timeoutMs }, (res: IncomingMessage) => {
-        let data = '';
-        res.on('data', (chunk: Buffer | string) => {
-          data += chunk;
-        });
-        res.on('end', () => {
-          try {
-            if (res.statusCode !== 200) {
-              resolve(null);
-              return;
-            }
-            const parsed = JSON.parse(data) as PSIRawLighthouseResponse;
-            resolve(this.#parseLabSummary(parsed, url, strategy));
-          } catch {
-            resolve(null);
-          }
-        });
-      });
-      request.on('error', () => resolve(null));
-      request.on('timeout', () => {
-        request.destroy();
-        resolve(null);
-      });
+    return this.#requestJson('GET', psiUrl, {
+      timeoutMs,
+      parse: (json) => this.#parseLabSummary(json as PSIRawLighthouseResponse, url, strategy),
     });
   }
 

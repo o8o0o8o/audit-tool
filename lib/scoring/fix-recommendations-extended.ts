@@ -17,10 +17,10 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   // ─── Security: SSL / TLS / HTTPS ──────────────────────────────────────────
   'SSL certificate is invalid': {
     effort: '1-2 hours',
-    fix: 'Replace the invalid certificate immediately. Use Let\'s Encrypt (free, automated) or your CDN/host\'s managed certificate. Verify the certificate chain is complete and the hostname matches.',
+    fix: "Replace the invalid certificate immediately. Use Let's Encrypt (free, automated) or your CDN/host's managed certificate. Verify the certificate chain is complete and the hostname matches.",
     example: 'sudo certbot --nginx -d example.com -d www.example.com',
     resources: [
-      { text: 'Let\'s Encrypt', url: 'https://letsencrypt.org/getting-started/' },
+      { text: "Let's Encrypt", url: 'https://letsencrypt.org/getting-started/' },
       { text: 'SSL Labs Test', url: 'https://www.ssllabs.com/ssltest/' },
     ],
   },
@@ -28,13 +28,23 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
     effort: '30 minutes',
     fix: 'Renew the certificate immediately. Set up auto-renewal (certbot/acme.sh) so this never happens again. Monitor expiry with an external uptime tool.',
     example: 'sudo certbot renew --force-renewal\n# Schedule: 0 3 * * * certbot renew --quiet',
-    resources: [{ text: 'Certbot Auto-Renewal', url: 'https://eff-certbot.readthedocs.io/en/latest/using.html#automated-renewals' }],
+    resources: [
+      {
+        text: 'Certbot Auto-Renewal',
+        url: 'https://eff-certbot.readthedocs.io/en/latest/using.html#automated-renewals',
+      },
+    ],
   },
   'SSL certificate expiring very soon': {
     effort: '30 minutes',
     fix: 'Renew the certificate now — fewer than 7 days remain. Configure automatic renewal so future renewals happen 30 days before expiry.',
     example: 'certbot renew --force-renewal',
-    resources: [{ text: 'Renewing certificates', url: 'https://eff-certbot.readthedocs.io/en/latest/using.html#renewing-certificates' }],
+    resources: [
+      {
+        text: 'Renewing certificates',
+        url: 'https://eff-certbot.readthedocs.io/en/latest/using.html#renewing-certificates',
+      },
+    ],
   },
   'SSL certificate expiring soon': {
     effort: '30 minutes',
@@ -62,9 +72,9 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   },
   'Self-signed certificate detected': {
     effort: '30 minutes',
-    fix: 'Replace the self-signed certificate with one from a trusted CA (Let\'s Encrypt is free). Browsers reject self-signed certs in production.',
+    fix: "Replace the self-signed certificate with one from a trusted CA (Let's Encrypt is free). Browsers reject self-signed certs in production.",
     example: 'sudo certbot --nginx -d example.com',
-    resources: [{ text: 'Let\'s Encrypt', url: 'https://letsencrypt.org/getting-started/' }],
+    resources: [{ text: "Let's Encrypt", url: 'https://letsencrypt.org/getting-started/' }],
   },
   'Outdated TLS version': {
     effort: '20 minutes',
@@ -81,16 +91,20 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'Page not using HTTPS': {
     effort: '1-2 hours',
     fix: 'Serve every page over HTTPS. Redirect HTTP→HTTPS (301), set HSTS, and update internal links/canonicals to HTTPS.',
-    example: 'nginx:\nserver { listen 80; return 301 https://$host$request_uri; }\nadd_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;',
+    example:
+      'nginx:\nserver { listen 80; return 301 https://$host$request_uri; }\nadd_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;',
     resources: [{ text: 'HTTPS Migration', url: 'https://web.dev/articles/why-https-matters' }],
   },
   'Site not using HTTPS': {
     effort: '2-4 hours',
-    fix: 'Migrate the entire site to HTTPS. Obtain a certificate (Let\'s Encrypt), force HTTPS via 301 redirect, enable HSTS, update canonicals, hreflang, and sitemap to HTTPS.',
+    fix: "Migrate the entire site to HTTPS. Obtain a certificate (Let's Encrypt), force HTTPS via 301 redirect, enable HSTS, update canonicals, hreflang, and sitemap to HTTPS.",
     example: 'Combine certbot + nginx HTTPS redirect + HSTS header in one deploy step.',
     resources: [
       { text: 'HTTPS Migration', url: 'https://web.dev/articles/why-https-matters' },
-      { text: 'Google HTTPS Guide', url: 'https://developers.google.com/search/docs/crawling-indexing/site-move-with-url-changes' },
+      {
+        text: 'Google HTTPS Guide',
+        url: 'https://developers.google.com/search/docs/crawling-indexing/site-move-with-url-changes',
+      },
     ],
   },
   'Some pages still on HTTP': {
@@ -104,7 +118,8 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'Active mixed content detected (blocked)': {
     effort: '30 minutes',
     fix: 'Find every http:// reference in <script>, <iframe>, <link rel="stylesheet">, XHR/fetch calls and rewrite to https://. Browsers block these outright on HTTPS pages.',
-    example: 'Replace <script src="http://cdn.../jquery.js"> with <script src="https://cdn.../jquery.js"> or self-host.',
+    example:
+      'Replace <script src="http://cdn.../jquery.js"> with <script src="https://cdn.../jquery.js"> or self-host.',
     resources: [{ text: 'Mixed Content', url: 'https://web.dev/articles/what-is-mixed-content' }],
   },
   'Active mixed content across site': {
@@ -129,7 +144,9 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
     effort: '20 minutes',
     fix: 'Change every <form action="http://...">  to use https://. Submitting credentials/PII over HTTP leaks data in transit and most browsers warn the user.',
     example: '<form action="https://example.com/login" method="post">',
-    resources: [{ text: 'Mixed Content Forms', url: 'https://developer.mozilla.org/en-US/docs/Web/Security/Mixed_content' }],
+    resources: [
+      { text: 'Mixed Content Forms', url: 'https://developer.mozilla.org/en-US/docs/Web/Security/Mixed_content' },
+    ],
   },
   'Internal links use HTTP instead of HTTPS': {
     effort: '30 minutes',
@@ -146,8 +163,9 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   // ─── Security: CSP / headers / info disclosure ───────────────────────────
   'Content-Security-Policy missing recommended directives': {
     effort: '1 hour',
-    fix: 'Strengthen CSP by adding object-src \'none\', base-uri \'self\', frame-ancestors \'none\' (or \'self\'), and tightening script-src/style-src. Use nonces or hashes instead of \'unsafe-inline\'.',
-    example: "Content-Security-Policy: default-src 'self'; script-src 'self' 'nonce-abc'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+    fix: "Strengthen CSP by adding object-src 'none', base-uri 'self', frame-ancestors 'none' (or 'self'), and tightening script-src/style-src. Use nonces or hashes instead of 'unsafe-inline'.",
+    example:
+      "Content-Security-Policy: default-src 'self'; script-src 'self' 'nonce-abc'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
     resources: [{ text: 'CSP', url: 'https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CSP' }],
   },
   'Server version disclosed in response headers': {
@@ -165,7 +183,8 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'Potentially sensitive information in HTML comments': {
     effort: '30 minutes',
     fix: 'Strip development/debug comments from production HTML. They may leak paths, API keys, internal hostnames, or TODO/security notes.',
-    example: 'Configure your bundler to strip HTML comments in production (Webpack html-minifier-terser: removeComments: true).',
+    example:
+      'Configure your bundler to strip HTML comments in production (Webpack html-minifier-terser: removeComments: true).',
     resources: [],
   },
   'Source maps exposed in production': {
@@ -184,12 +203,18 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
     effort: '15 minutes',
     fix: 'Tighten Permissions-Policy: explicitly deny features you do not use (camera, microphone, geolocation, payment). Allow only the origins that need them.',
     example: 'Permissions-Policy: camera=(), microphone=(), geolocation=(self), payment=()',
-    resources: [{ text: 'Permissions Policy', url: 'https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Permissions-Policy' }],
+    resources: [
+      {
+        text: 'Permissions Policy',
+        url: 'https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Permissions-Policy',
+      },
+    ],
   },
   'External stylesheets missing Subresource Integrity (SRI)': {
     effort: '15 minutes',
     fix: 'Add integrity + crossorigin to all <link rel="stylesheet" href="https://cdn..."> tags so a compromised CDN cannot inject styles.',
-    example: '<link rel="stylesheet" href="https://cdn.example.com/lib.css" integrity="sha384-..." crossorigin="anonymous">',
+    example:
+      '<link rel="stylesheet" href="https://cdn.example.com/lib.css" integrity="sha384-..." crossorigin="anonymous">',
     resources: [{ text: 'SRI', url: 'https://developer.mozilla.org/en-US/docs/Web/Security/Subresource_Integrity' }],
   },
 
@@ -260,7 +285,9 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'Low site indexability': {
     effort: '2-4 hours',
     fix: 'Less than 50% of the site is indexable. Audit noindex tags, X-Robots-Tag headers, canonical chains, and robots.txt rules to find the cause.',
-    resources: [{ text: 'Indexing Issues', url: 'https://developers.google.com/search/docs/crawling-indexing/block-indexing' }],
+    resources: [
+      { text: 'Indexing Issues', url: 'https://developers.google.com/search/docs/crawling-indexing/block-indexing' },
+    ],
   },
   'Pages in sitemap are marked noindex': {
     effort: '30 minutes',
@@ -277,7 +304,12 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
     effort: '30 minutes',
     fix: 'Add discovered indexable pages to sitemap.xml. Missing entries delay indexing.',
     example: '<url><loc>https://example.com/new-page</loc><lastmod>2025-12-09</lastmod></url>',
-    resources: [{ text: 'Sitemap Guide', url: 'https://developers.google.com/search/docs/crawling-indexing/sitemaps/build-sitemap' }],
+    resources: [
+      {
+        text: 'Sitemap Guide',
+        url: 'https://developers.google.com/search/docs/crawling-indexing/sitemaps/build-sitemap',
+      },
+    ],
   },
   'High percentage of non-indexable pages': {
     effort: '1 hour',
@@ -299,7 +331,12 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'Many pages canonicalized to other URLs': {
     effort: '1 hour',
     fix: 'Many pages declare a canonical to a different URL. Investigate whether canonicals point to the right authoritative version; cross-domain or chained canonicals waste crawl budget.',
-    resources: [{ text: 'Canonicalization', url: 'https://developers.google.com/search/docs/crawling-indexing/consolidate-duplicate-urls' }],
+    resources: [
+      {
+        text: 'Canonicalization',
+        url: 'https://developers.google.com/search/docs/crawling-indexing/consolidate-duplicate-urls',
+      },
+    ],
   },
   'Many pages with non-self-referencing canonicals': {
     effort: '30 minutes',
@@ -322,7 +359,9 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
     effort: '20 minutes',
     fix: 'A wildcard Disallow blocks important bots (Googlebot, Bingbot). Move bot-specific rules above the wildcard rule, since robots.txt matches the longest applicable User-agent group.',
     example: 'User-agent: Googlebot\nAllow: /\n\nUser-agent: *\nDisallow: /private/',
-    resources: [{ text: 'robots.txt spec', url: 'https://developers.google.com/search/docs/crawling-indexing/robots/intro' }],
+    resources: [
+      { text: 'robots.txt spec', url: 'https://developers.google.com/search/docs/crawling-indexing/robots/intro' },
+    ],
   },
   'Conflicting rules in robots.txt': {
     effort: '15 minutes',
@@ -362,17 +401,23 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
     effort: '5 minutes',
     fix: 'Add Sitemap: directives to robots.txt so crawlers can discover your sitemap(s).',
     example: 'Sitemap: https://example.com/sitemap.xml',
-    resources: [{ text: 'Sitemaps', url: 'https://developers.google.com/search/docs/crawling-indexing/sitemaps/overview' }],
+    resources: [
+      { text: 'Sitemaps', url: 'https://developers.google.com/search/docs/crawling-indexing/sitemaps/overview' },
+    ],
   },
   'robots.txt exceeds size limit': {
     effort: '20 minutes',
     fix: 'Googlebot parses up to 500 KiB of robots.txt — anything beyond is ignored. Consolidate rules, remove comments, and split traffic by subdomain if needed.',
-    resources: [{ text: 'robots.txt Limits', url: 'https://developers.google.com/search/docs/crawling-indexing/robots/intro' }],
+    resources: [
+      { text: 'robots.txt Limits', url: 'https://developers.google.com/search/docs/crawling-indexing/robots/intro' },
+    ],
   },
   'robots.txt too large to analyse': {
     effort: '20 minutes',
     fix: 'Shrink robots.txt: list each User-agent once per group, merge duplicate rules and remove generated lines. Every rule applies to each User-agent of its group, so keep groups that list many agents to a few rules.',
-    resources: [{ text: 'robots.txt Limits', url: 'https://developers.google.com/search/docs/crawling-indexing/robots/intro' }],
+    resources: [
+      { text: 'robots.txt Limits', url: 'https://developers.google.com/search/docs/crawling-indexing/robots/intro' },
+    ],
   },
   'robots.txt is empty': {
     effort: '10 minutes',
@@ -389,7 +434,12 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'Error fetching robots.txt': {
     effort: '30 minutes',
     fix: 'robots.txt returned an HTTP error. If 4xx, host an empty robots.txt to avoid crawler confusion. If 5xx, fix the server — Googlebot will pause crawling on persistent 5xx.',
-    resources: [{ text: 'robots.txt errors', url: 'https://developers.google.com/search/docs/crawling-indexing/robots/robots_txt#handling-http-result-codes' }],
+    resources: [
+      {
+        text: 'robots.txt errors',
+        url: 'https://developers.google.com/search/docs/crawling-indexing/robots/robots_txt#handling-http-result-codes',
+      },
+    ],
   },
 
   // ─── Sitemap ─────────────────────────────────────────────────────────────
@@ -401,7 +451,8 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'Incorrect origin in sitemap': {
     effort: '15 minutes',
     fix: 'All <loc> URLs must use the same origin (scheme + host + port) as the sitemap location. Cross-host entries are ignored.',
-    example: 'If sitemap is at https://www.example.com/sitemap.xml, every <loc> must start with https://www.example.com/',
+    example:
+      'If sitemap is at https://www.example.com/sitemap.xml, every <loc> must start with https://www.example.com/',
     resources: [],
   },
   'Invalid URL format in sitemap': {
@@ -418,14 +469,25 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'Sitemap index contains non-absolute <loc> URLs': {
     effort: '15 minutes',
     fix: 'Every <loc> in a sitemap index must be a fully-qualified absolute URL, not a path. Usually caused by a misconfigured base-URL setting in the sitemap generator (e.g. a Hugo site with baseURL set to "/"). A relative loc here risks the whole nested sitemap — or the entire index — being ignored by search engines.',
-    example: '<sitemap><loc>https://example.com/sitemap-pages.xml</loc></sitemap>   <!-- NOT <loc>/sitemap-pages.xml</loc> -->',
-    resources: [{ text: 'Sitemap Guide', url: 'https://developers.google.com/search/docs/crawling-indexing/sitemaps/build-sitemap' }],
+    example:
+      '<sitemap><loc>https://example.com/sitemap-pages.xml</loc></sitemap>   <!-- NOT <loc>/sitemap-pages.xml</loc> -->',
+    resources: [
+      {
+        text: 'Sitemap Guide',
+        url: 'https://developers.google.com/search/docs/crawling-indexing/sitemaps/build-sitemap',
+      },
+    ],
   },
   'Sitemap contains non-absolute <loc> URLs': {
     effort: '15 minutes',
-    fix: 'Every <loc> in a sitemap must be a fully-qualified absolute URL, not a path. Usually caused by a misconfigured base-URL setting in the sitemap generator. Narrower impact than the same issue on a sitemap index — only this sitemap\'s URLs are affected.',
+    fix: "Every <loc> in a sitemap must be a fully-qualified absolute URL, not a path. Usually caused by a misconfigured base-URL setting in the sitemap generator. Narrower impact than the same issue on a sitemap index — only this sitemap's URLs are affected.",
     example: '<url><loc>https://example.com/page</loc></url>   <!-- NOT <loc>/page</loc> -->',
-    resources: [{ text: 'Sitemap Guide', url: 'https://developers.google.com/search/docs/crawling-indexing/sitemaps/build-sitemap' }],
+    resources: [
+      {
+        text: 'Sitemap Guide',
+        url: 'https://developers.google.com/search/docs/crawling-indexing/sitemaps/build-sitemap',
+      },
+    ],
   },
   'Sitemap URL uses HTTP instead of HTTPS': {
     effort: '5 minutes',
@@ -436,7 +498,12 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
     effort: '30 minutes',
     fix: 'Sitemaps are capped at 50,000 URLs and 50 MB uncompressed. Split into multiple sitemaps and reference them from a sitemap index.',
     example: '<sitemapindex><sitemap><loc>https://example.com/sitemap-1.xml</loc></sitemap>...</sitemapindex>',
-    resources: [{ text: 'Sitemap Index', url: 'https://developers.google.com/search/docs/crawling-indexing/sitemaps/large-sitemaps' }],
+    resources: [
+      {
+        text: 'Sitemap Index',
+        url: 'https://developers.google.com/search/docs/crawling-indexing/sitemaps/large-sitemaps',
+      },
+    ],
   },
   'Failed to fetch nested sitemap': {
     effort: '20 minutes',
@@ -474,7 +541,9 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
     effort: '20 minutes',
     fix: 'hreflang href values must be absolute URLs (https://...) — relative URLs are ignored by Google.',
     example: '<link rel="alternate" hreflang="de" href="https://example.com/de/page">',
-    resources: [{ text: 'hreflang', url: 'https://developers.google.com/search/docs/specialty/international/localized-versions' }],
+    resources: [
+      { text: 'hreflang', url: 'https://developers.google.com/search/docs/specialty/international/localized-versions' },
+    ],
   },
   'Duplicate hreflang assignment within language group': {
     effort: '20 minutes',
@@ -484,13 +553,21 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'Incomplete bidirectional hreflang links': {
     effort: '30 minutes',
     fix: 'hreflang must be reciprocal: if A links to B with hreflang="de", B must link back to A with hreflang="en". Add the missing reverse links.',
-    resources: [{ text: 'Reciprocal hreflang', url: 'https://developers.google.com/search/docs/specialty/international/localized-versions#bi-directional' }],
+    resources: [
+      {
+        text: 'Reciprocal hreflang',
+        url: 'https://developers.google.com/search/docs/specialty/international/localized-versions#bi-directional',
+      },
+    ],
   },
   'Many pages missing hreflang on multilanguage site': {
     effort: '1-2 hours',
     fix: 'Add hreflang annotations to every language variant. Easiest at the layout level (head injection) or via HTTP Link headers / sitemap-based hreflang.',
-    example: '<link rel="alternate" hreflang="en" href="https://example.com/en/">\n<link rel="alternate" hreflang="x-default" href="https://example.com/">',
-    resources: [{ text: 'hreflang', url: 'https://developers.google.com/search/docs/specialty/international/localized-versions' }],
+    example:
+      '<link rel="alternate" hreflang="en" href="https://example.com/en/">\n<link rel="alternate" hreflang="x-default" href="https://example.com/">',
+    resources: [
+      { text: 'hreflang', url: 'https://developers.google.com/search/docs/specialty/international/localized-versions' },
+    ],
   },
   'Pages missing self-referential hreflang': {
     effort: '15 minutes',
@@ -511,7 +588,12 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'Inconsistent international URL structure': {
     effort: '1 hour',
     fix: 'Mixing /en/, ?lang=en, en.example.com and example.com/en across pages confuses crawlers. Standardize on one strategy (subdir, subdomain, or ccTLD).',
-    resources: [{ text: 'International Site Structure', url: 'https://developers.google.com/search/docs/specialty/international/managing-multi-regional-sites' }],
+    resources: [
+      {
+        text: 'International Site Structure',
+        url: 'https://developers.google.com/search/docs/specialty/international/managing-multi-regional-sites',
+      },
+    ],
   },
   'Significant content length disparity across languages': {
     effort: '2-4 hours',
@@ -528,7 +610,9 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
     effort: '5 minutes',
     fix: 'Add a lang attribute to <html>. Helps screen readers pronounce correctly and helps search engines target the right locale.',
     example: '<html lang="en">',
-    resources: [{ text: 'html lang', url: 'https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Global_attributes/lang' }],
+    resources: [
+      { text: 'html lang', url: 'https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Global_attributes/lang' },
+    ],
   },
   'Pages missing HTML lang attribute': {
     effort: '5 minutes',
@@ -543,7 +627,8 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'Large third-party payload': {
     effort: '2-4 hours',
     fix: 'Third-party resources (scripts, embeds, media, fonts) exceed the budget (the detail shows the size and which band it crossed). Audit /third-party-summary in Chrome DevTools: defer non-critical scripts, lazy-load embeds and videos with facades, self-host or compress heavy media, and remove unused vendors.',
-    example: '<script src="analytics.js" defer></script>\n<!-- Use lite-youtube-embed instead of full YouTube iframe -->',
+    example:
+      '<script src="analytics.js" defer></script>\n<!-- Use lite-youtube-embed instead of full YouTube iframe -->',
     resources: [{ text: 'Optimizing 3rd-Party', url: 'https://web.dev/articles/optimizing-third-party-javascript' }],
   },
   'Heavy advertising scripts': {
@@ -582,7 +667,8 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'Most pages lack resource hints': {
     effort: '15 minutes',
     fix: 'Add preconnect/dns-prefetch hints for third-party origins used early in the page (fonts, analytics, CDN).',
-    example: '<link rel="preconnect" href="https://fonts.googleapis.com">\n<link rel="dns-prefetch" href="https://www.google-analytics.com">',
+    example:
+      '<link rel="preconnect" href="https://fonts.googleapis.com">\n<link rel="dns-prefetch" href="https://www.google-analytics.com">',
     resources: [{ text: 'Resource Hints', url: 'https://web.dev/articles/preconnect-and-dns-prefetch' }],
   },
   'Many pages have render-blocking third-party scripts': {
@@ -683,7 +769,8 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'Too many font files loaded': {
     effort: '30 minutes',
     fix: 'Reduce the number of font files. Use one or two weights per family and variable fonts where possible.',
-    example: '@font-face { font-family: "Inter"; src: url("/Inter.var.woff2") format("woff2-variations"); font-weight: 100 900; }',
+    example:
+      '@font-face { font-family: "Inter"; src: url("/Inter.var.woff2") format("woff2-variations"); font-weight: 100 900; }',
     resources: [{ text: 'Variable Fonts', url: 'https://web.dev/articles/variable-fonts' }],
   },
   'Critical font not preloaded': {
@@ -760,7 +847,9 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
     effort: '20 minutes',
     fix: 'Add <link rel="preload"> for the LCP image in your shared head template so every page benefits.',
     example: '<link rel="preload" as="image" href="/hero.webp" fetchpriority="high">',
-    resources: [{ text: 'Preload LCP', url: 'https://web.dev/articles/optimize-lcp#optimize_when_the_resource_is_discovered' }],
+    resources: [
+      { text: 'Preload LCP', url: 'https://web.dev/articles/optimize-lcp#optimize_when_the_resource_is_discovered' },
+    ],
   },
   'LCP image missing fetchpriority="high"': {
     effort: '5 minutes',
@@ -793,7 +882,8 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'Pages serve images only as JPG/PNG instead of WebP/AVIF': {
     effort: '1 hour',
     fix: 'Serve modern formats (AVIF, WebP) with JPEG/PNG fallbacks via <picture>. Modern formats are 30-50% smaller.',
-    example: '<picture>\n  <source srcset="hero.avif" type="image/avif">\n  <source srcset="hero.webp" type="image/webp">\n  <img src="hero.jpg" alt="...">\n</picture>',
+    example:
+      '<picture>\n  <source srcset="hero.avif" type="image/avif">\n  <source srcset="hero.webp" type="image/webp">\n  <img src="hero.jpg" alt="...">\n</picture>',
     resources: [],
   },
   'Some images are significantly larger than their display size': {
@@ -814,7 +904,7 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   },
   'Image links without alt text': {
     effort: '15 minutes',
-    fix: 'When an <img> is the only content of an <a>, the alt text becomes the link\'s accessible name. Add descriptive alt — empty alt makes the link unreachable for screen readers.',
+    fix: "When an <img> is the only content of an <a>, the alt text becomes the link's accessible name. Add descriptive alt — empty alt makes the link unreachable for screen readers.",
     example: '<a href="/product"><img src="thumb.jpg" alt="Blue ceramic coffee mug"></a>',
     resources: [],
   },
@@ -828,7 +918,9 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'Long redirect chain detected': {
     effort: '20 minutes',
     fix: 'Reduce A→B→C→D chains to a single A→D hop. Each redirect adds a round-trip.',
-    resources: [{ text: '301 Redirects', url: 'https://developers.google.com/search/docs/crawling-indexing/301-redirects' }],
+    resources: [
+      { text: '301 Redirects', url: 'https://developers.google.com/search/docs/crawling-indexing/301-redirects' },
+    ],
   },
   'Pages with long redirect chains': {
     effort: '30 minutes',
@@ -942,7 +1034,12 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'Site heavily relies on JavaScript rendering': {
     effort: '4-8 hours',
     fix: 'Significant content is rendered client-side. Search engines may not see it consistently. Add SSR or static prerendering for SEO-critical pages.',
-    resources: [{ text: 'SEO & JavaScript', url: 'https://developers.google.com/search/docs/crawling-indexing/javascript/javascript-seo-basics' }],
+    resources: [
+      {
+        text: 'SEO & JavaScript',
+        url: 'https://developers.google.com/search/docs/crawling-indexing/javascript/javascript-seo-basics',
+      },
+    ],
   },
   'Significant content rendered by JavaScript': {
     effort: '2-4 hours',
@@ -962,7 +1059,9 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'Slow JavaScript rendering': {
     effort: '2 hours',
     fix: 'Reduce main-thread work: code-split, defer non-critical JS, lazy-hydrate, and avoid blocking long tasks.',
-    resources: [{ text: 'Reduce JavaScript', url: 'https://web.dev/articles/reduce-javascript-payloads-with-code-splitting' }],
+    resources: [
+      { text: 'Reduce JavaScript', url: 'https://web.dev/articles/reduce-javascript-payloads-with-code-splitting' },
+    ],
   },
   'Page titles rendered by JavaScript': {
     effort: '1 hour',
@@ -981,7 +1080,7 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   },
   'Main content rendered by JavaScript': {
     effort: '2-4 hours',
-    fix: 'Move the page\'s main content into the SSR output. Hydrate for interactivity after.',
+    fix: "Move the page's main content into the SSR output. Hydrate for interactivity after.",
     resources: [],
   },
   'H1 heading rendered by JavaScript': {
@@ -998,7 +1097,9 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
     effort: '2-4 hours',
     fix: 'Hash-based URLs (/#/page) are not indexable. Switch the router to history-mode (pushState) with server fallback.',
     example: '// React Router: createBrowserRouter instead of createHashRouter.',
-    resources: [{ text: 'history.pushState', url: 'https://developer.mozilla.org/en-US/docs/Web/API/History/pushState' }],
+    resources: [
+      { text: 'history.pushState', url: 'https://developer.mozilla.org/en-US/docs/Web/API/History/pushState' },
+    ],
   },
   'Recurring JavaScript errors detected': {
     effort: '1 hour',
@@ -1026,7 +1127,9 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
     effort: '2-4 hours',
     fix: 'Significant JavaScript shipped but unused per page. Code-split routes, defer non-critical modules, and remove unused dependencies.',
     example: '// Dynamic import:\nconst Chart = lazy(() => import("./Chart"));',
-    resources: [{ text: 'Code Splitting', url: 'https://web.dev/articles/reduce-javascript-payloads-with-code-splitting' }],
+    resources: [
+      { text: 'Code Splitting', url: 'https://web.dev/articles/reduce-javascript-payloads-with-code-splitting' },
+    ],
   },
   'Site-wide: % of CSS is unused on average': {
     effort: '1 hour',
@@ -1044,12 +1147,22 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'Favicon missing': {
     effort: '15 minutes',
     fix: 'Add <link rel="icon" href="/favicon.png" sizes="48x48"> to every page, or serve a real icon at /favicon.ico.',
-    resources: [{ text: 'Google: Define a favicon', url: 'https://developers.google.com/search/docs/appearance/favicon-in-search' }],
+    resources: [
+      {
+        text: 'Google: Define a favicon',
+        url: 'https://developers.google.com/search/docs/appearance/favicon-in-search',
+      },
+    ],
   },
   'Favicon returns error status': {
     effort: '15 minutes',
     fix: 'The <link rel="icon"> href points to a file that does not load. Upload the icon or fix the href.',
-    resources: [{ text: 'Google: Define a favicon', url: 'https://developers.google.com/search/docs/appearance/favicon-in-search' }],
+    resources: [
+      {
+        text: 'Google: Define a favicon',
+        url: 'https://developers.google.com/search/docs/appearance/favicon-in-search',
+      },
+    ],
   },
   'Favicon is not an image': {
     effort: '15 minutes',
@@ -1059,12 +1172,19 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'Favicon smaller than 48px': {
     effort: '15 minutes',
     fix: 'Provide a favicon of at least 48×48px (multiples of 48 work best) so search results show a sharp icon.',
-    resources: [{ text: 'Google: Define a favicon', url: 'https://developers.google.com/search/docs/appearance/favicon-in-search' }],
+    resources: [
+      {
+        text: 'Google: Define a favicon',
+        url: 'https://developers.google.com/search/docs/appearance/favicon-in-search',
+      },
+    ],
   },
   'Web manifest failed to load': {
     effort: '15 minutes',
     fix: 'The <link rel="manifest"> href returns an error. Upload the manifest file or fix the href.',
-    resources: [{ text: 'Web App Manifest', url: 'https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps/Manifest' }],
+    resources: [
+      { text: 'Web App Manifest', url: 'https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps/Manifest' },
+    ],
   },
   'Manifest icon returns 404': {
     effort: '15 minutes',
@@ -1081,7 +1201,9 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'Web manifest not parsed': {
     effort: '20 minutes',
     fix: 'manifest.json is invalid JSON or the file fails to load. Validate at manifest-validator.appspot.com and fix syntax.',
-    resources: [{ text: 'Web App Manifest', url: 'https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps/Manifest' }],
+    resources: [
+      { text: 'Web App Manifest', url: 'https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps/Manifest' },
+    ],
   },
   'Invalid manifest JSON': {
     effort: '15 minutes',
@@ -1092,12 +1214,15 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
     effort: '15 minutes',
     fix: 'Add required fields: name, short_name, start_url, display, icons.',
     example: '{ "name": "...", "short_name": "...", "start_url": "/", "display": "standalone", "icons": [...] }',
-    resources: [{ text: 'Manifest Fields', url: 'https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps/Manifest' }],
+    resources: [
+      { text: 'Manifest Fields', url: 'https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps/Manifest' },
+    ],
   },
   'Manifest missing required icon sizes': {
     effort: '20 minutes',
     fix: 'Add at least 192×192 and 512×512 PNG icons in the manifest icons array.',
-    example: '{ "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }, { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" }] }',
+    example:
+      '{ "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }, { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" }] }',
     resources: [],
   },
   'Manifest has no icons': {
@@ -1140,14 +1265,17 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'Spelling errors detected': {
     effort: '30 minutes',
     fix: 'Proofread the flagged copy and correct the misspellings in the source content (CMS entry or component text). Add a spell-check step to your editorial/PR workflow to catch them before publish.',
-    resources: [
-      { text: 'cspell', url: 'https://cspell.org/' },
-    ],
+    resources: [{ text: 'cspell', url: 'https://cspell.org/' }],
   },
   'pages have near-duplicate content': {
     effort: '2-4 hours',
     fix: 'Pages with high text overlap. Either canonical to the master version, merge, or differentiate the content.',
-    resources: [{ text: 'Duplicate Content', url: 'https://developers.google.com/search/docs/crawling-indexing/consolidate-duplicate-urls' }],
+    resources: [
+      {
+        text: 'Duplicate Content',
+        url: 'https://developers.google.com/search/docs/crawling-indexing/consolidate-duplicate-urls',
+      },
+    ],
   },
   'pages have very similar content': {
     effort: '2 hours',
@@ -1171,7 +1299,7 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   },
   'Near-duplicate page titles detected': {
     effort: '30 minutes',
-    fix: 'Some titles differ only by a few words. Make titles uniquely descriptive of each page\'s topic.',
+    fix: "Some titles differ only by a few words. Make titles uniquely descriptive of each page's topic.",
     resources: [],
   },
   'Duplicate page titles found': {
@@ -1308,7 +1436,12 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'pages use infinite scroll without pagination fallback': {
     effort: '2-4 hours',
     fix: 'Infinite scroll without crawlable pagination hides content from search engines. Provide /page/2/, /page/3/ links as a fallback.',
-    resources: [{ text: 'Infinite scroll SEO', url: 'https://developers.google.com/search/docs/specialty/ecommerce/pagination-and-incremental-page-loading' }],
+    resources: [
+      {
+        text: 'Infinite scroll SEO',
+        url: 'https://developers.google.com/search/docs/specialty/ecommerce/pagination-and-incremental-page-loading',
+      },
+    ],
   },
   'Infinite scroll without pagination fallback': {
     effort: '2 hours',
@@ -1380,7 +1513,9 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
     effort: '15 minutes',
     fix: 'target="_blank" links should set rel="noopener noreferrer" to prevent tabnabbing.',
     example: '<a href="https://external.com" target="_blank" rel="noopener noreferrer">External</a>',
-    resources: [{ text: 'noopener', url: 'https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Attributes/rel/noopener' }],
+    resources: [
+      { text: 'noopener', url: 'https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Attributes/rel/noopener' },
+    ],
   },
   'Internal links using nofollow attribute': {
     effort: '15 minutes',
@@ -1396,7 +1531,12 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
     effort: '10 minutes',
     fix: 'Mark affiliate links with rel="sponsored" (or rel="nofollow"). Required by Google\'s policies.',
     example: '<a href="https://partner.com/?aff=123" rel="sponsored">Buy</a>',
-    resources: [{ text: 'rel="sponsored"', url: 'https://developers.google.com/search/docs/essentials/spam-policies#affiliate-content' }],
+    resources: [
+      {
+        text: 'rel="sponsored"',
+        url: 'https://developers.google.com/search/docs/essentials/spam-policies#affiliate-content',
+      },
+    ],
   },
   'Affiliate links may need disclosure': {
     effort: '15 minutes',
@@ -1478,27 +1618,45 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'Significant crawl budget waste detected': {
     effort: '1-2 hours',
     fix: 'Crawlers spend significant budget on non-indexable URLs. Audit redirects, faceted URLs, and parameter URLs; block what should not be crawled.',
-    resources: [{ text: 'Crawl Budget', url: 'https://developers.google.com/search/docs/crawling-indexing/large-site-managing-crawl-budget' }],
+    resources: [
+      {
+        text: 'Crawl Budget',
+        url: 'https://developers.google.com/search/docs/crawling-indexing/large-site-managing-crawl-budget',
+      },
+    ],
   },
   'Broken "next" pagination wastes crawl budget': {
     effort: '1-2 hours',
     fix: 'A "next" link stays clickable past the last real page, advancing into empty, duplicate, or soft-404 listings forever. Stop rendering the "next" control on the final page of results (compute the real last page from total item count), and return a genuine 404 for out-of-range page numbers so crawlers stop following the series.',
-    resources: [{ text: 'Crawl Budget', url: 'https://developers.google.com/search/docs/crawling-indexing/large-site-managing-crawl-budget' }],
+    resources: [
+      {
+        text: 'Crawl Budget',
+        url: 'https://developers.google.com/search/docs/crawling-indexing/large-site-managing-crawl-budget',
+      },
+    ],
   },
 
   // ─── SEO: technical / response headers ───────────────────────────────────
   'soft 404 pages detected': {
     effort: '1 hour',
     fix: 'Pages return 200 OK but display "not found" content. Return a proper 404 status, or redirect to a relevant alternative.',
-    resources: [{ text: 'Soft 404s', url: 'https://developers.google.com/search/docs/crawling-indexing/http-network-errors#soft-404-errors' }],
+    resources: [
+      {
+        text: 'Soft 404s',
+        url: 'https://developers.google.com/search/docs/crawling-indexing/http-network-errors#soft-404-errors',
+      },
+    ],
   },
 
   // ─── SEO: structured data ────────────────────────────────────────────────
   'FAQPage missing mainEntity array': {
     effort: '10 minutes',
     fix: 'FAQPage schema requires a mainEntity array of Question/Answer pairs.',
-    example: '{"@type":"FAQPage","mainEntity":[{"@type":"Question","name":"...","acceptedAnswer":{"@type":"Answer","text":"..."}}]}',
-    resources: [{ text: 'FAQPage', url: 'https://developers.google.com/search/docs/appearance/structured-data/faqpage' }],
+    example:
+      '{"@type":"FAQPage","mainEntity":[{"@type":"Question","name":"...","acceptedAnswer":{"@type":"Answer","text":"..."}}]}',
+    resources: [
+      { text: 'FAQPage', url: 'https://developers.google.com/search/docs/appearance/structured-data/faqpage' },
+    ],
   },
   'FAQPage has no questions': {
     effort: '15 minutes',
@@ -1545,8 +1703,14 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'BreadcrumbList missing itemListElement': {
     effort: '10 minutes',
     fix: 'BreadcrumbList requires an itemListElement array with ListItem entries.',
-    example: '{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://example.com/"}]}',
-    resources: [{ text: 'BreadcrumbList', url: 'https://developers.google.com/search/docs/appearance/structured-data/breadcrumb' }],
+    example:
+      '{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://example.com/"}]}',
+    resources: [
+      {
+        text: 'BreadcrumbList',
+        url: 'https://developers.google.com/search/docs/appearance/structured-data/breadcrumb',
+      },
+    ],
   },
   'Breadcrumb item missing name': {
     effort: '5 minutes',
@@ -1561,8 +1725,11 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'Product schema missing offers/pricing information': {
     effort: '15 minutes',
     fix: 'Product schema should include offers with price/priceCurrency for rich results.',
-    example: '{"@type":"Product","offers":{"@type":"Offer","price":"19.99","priceCurrency":"USD","availability":"https://schema.org/InStock"}}',
-    resources: [{ text: 'Product', url: 'https://developers.google.com/search/docs/appearance/structured-data/product' }],
+    example:
+      '{"@type":"Product","offers":{"@type":"Offer","price":"19.99","priceCurrency":"USD","availability":"https://schema.org/InStock"}}',
+    resources: [
+      { text: 'Product', url: 'https://developers.google.com/search/docs/appearance/structured-data/product' },
+    ],
   },
   'Product offer missing price': {
     effort: '5 minutes',
@@ -1615,7 +1782,12 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
     effort: '15 minutes',
     fix: 'Add an Organization schema on the homepage/about page with name, url, logo, sameAs.',
     example: '{"@type":"Organization","name":"...","url":"...","logo":"...","sameAs":["https://twitter.com/..."]}',
-    resources: [{ text: 'Organization', url: 'https://developers.google.com/search/docs/appearance/structured-data/organization' }],
+    resources: [
+      {
+        text: 'Organization',
+        url: 'https://developers.google.com/search/docs/appearance/structured-data/organization',
+      },
+    ],
   },
   'Inconsistent Organization schema across pages': {
     effort: '30 minutes',
@@ -1626,7 +1798,9 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
     effort: '15 minutes',
     fix: 'Fix VideoObject schema — required fields: name, description, thumbnailUrl, uploadDate.',
     example: '{"@type":"VideoObject","name":"...","thumbnailUrl":"...","uploadDate":"2025-..."}',
-    resources: [{ text: 'VideoObject', url: 'https://developers.google.com/search/docs/appearance/structured-data/video' }],
+    resources: [
+      { text: 'VideoObject', url: 'https://developers.google.com/search/docs/appearance/structured-data/video' },
+    ],
   },
   'VideoObject missing video URL': {
     effort: '5 minutes',
@@ -1646,7 +1820,12 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'Low structured data coverage': {
     effort: '2-4 hours',
     fix: 'Few pages have structured data. Add Article/Product/FAQ schema based on content type.',
-    resources: [{ text: 'Structured Data', url: 'https://developers.google.com/search/docs/appearance/structured-data/intro-structured-data' }],
+    resources: [
+      {
+        text: 'Structured Data',
+        url: 'https://developers.google.com/search/docs/appearance/structured-data/intro-structured-data',
+      },
+    ],
   },
   'missing required field': {
     effort: '10 minutes',
@@ -1658,17 +1837,26 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'Article missing required field': {
     effort: '10 minutes',
     fix: 'Add the missing required field to the Article schema (headline, author, datePublished, image).',
-    resources: [{ text: 'Article schema', url: 'https://developers.google.com/search/docs/appearance/structured-data/article' }],
+    resources: [
+      { text: 'Article schema', url: 'https://developers.google.com/search/docs/appearance/structured-data/article' },
+    ],
   },
   'Product missing required field': {
     effort: '10 minutes',
     fix: 'Add the missing required field to the Product schema (name, image, offers).',
-    resources: [{ text: 'Product schema', url: 'https://developers.google.com/search/docs/appearance/structured-data/product' }],
+    resources: [
+      { text: 'Product schema', url: 'https://developers.google.com/search/docs/appearance/structured-data/product' },
+    ],
   },
   'LocalBusiness missing required field': {
     effort: '10 minutes',
     fix: 'Add the missing required field to the LocalBusiness schema (name, address, telephone).',
-    resources: [{ text: 'LocalBusiness schema', url: 'https://developers.google.com/search/docs/appearance/structured-data/local-business' }],
+    resources: [
+      {
+        text: 'LocalBusiness schema',
+        url: 'https://developers.google.com/search/docs/appearance/structured-data/local-business',
+      },
+    ],
   },
   'Person missing required field': {
     effort: '5 minutes',
@@ -1678,24 +1866,31 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'Event missing required field': {
     effort: '10 minutes',
     fix: 'Add the missing required field to the Event schema (name, startDate, location).',
-    resources: [{ text: 'Event schema', url: 'https://developers.google.com/search/docs/appearance/structured-data/event' }],
+    resources: [
+      { text: 'Event schema', url: 'https://developers.google.com/search/docs/appearance/structured-data/event' },
+    ],
   },
   'Recipe missing required field': {
     effort: '10 minutes',
     fix: 'Add the missing required field to the Recipe schema (name, image, recipeIngredient, recipeInstructions).',
-    resources: [{ text: 'Recipe schema', url: 'https://developers.google.com/search/docs/appearance/structured-data/recipe' }],
+    resources: [
+      { text: 'Recipe schema', url: 'https://developers.google.com/search/docs/appearance/structured-data/recipe' },
+    ],
   },
   'VideoObject missing required field': {
     effort: '10 minutes',
     fix: 'Add the missing required field to the VideoObject schema (name, thumbnailUrl, uploadDate, contentUrl or embedUrl).',
-    resources: [{ text: 'VideoObject schema', url: 'https://developers.google.com/search/docs/appearance/structured-data/video' }],
+    resources: [
+      { text: 'VideoObject schema', url: 'https://developers.google.com/search/docs/appearance/structured-data/video' },
+    ],
   },
 
   // ─── Social / E-E-A-T / Trust ────────────────────────────────────────────
   'Pages missing social media tags': {
     effort: '30 minutes',
     fix: 'Add Open Graph (og:title, og:description, og:image, og:url) and Twitter Card tags in your shared head template.',
-    example: '<meta property="og:title" content="...">\n<meta property="og:image" content="https://...">\n<meta name="twitter:card" content="summary_large_image">',
+    example:
+      '<meta property="og:title" content="...">\n<meta property="og:image" content="https://...">\n<meta name="twitter:card" content="summary_large_image">',
     resources: [{ text: 'Open Graph', url: 'https://ogp.me/' }],
   },
   'Low Open Graph tag coverage': {
@@ -1724,7 +1919,9 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
     effort: '1-2 hours',
     fix: 'Your Money Your Life (medical, financial, legal) pages need a credible author byline with credentials. Strong E-E-A-T signal.',
     example: 'Author: Dr. Jane Smith, MD — Cardiologist (15 years)',
-    resources: [{ text: 'E-E-A-T', url: 'https://developers.google.com/search/docs/fundamentals/creating-helpful-content' }],
+    resources: [
+      { text: 'E-E-A-T', url: 'https://developers.google.com/search/docs/fundamentals/creating-helpful-content' },
+    ],
   },
   'YMYL page lacks trust signals': {
     effort: '1-2 hours',
@@ -1739,7 +1936,9 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'Low E-E-A-T signals across site': {
     effort: '4-8 hours',
     fix: 'Audit Experience/Expertise/Authoritativeness/Trust signals: author bios, about page, contact, privacy policy, citations.',
-    resources: [{ text: 'E-E-A-T', url: 'https://developers.google.com/search/docs/fundamentals/creating-helpful-content' }],
+    resources: [
+      { text: 'E-E-A-T', url: 'https://developers.google.com/search/docs/fundamentals/creating-helpful-content' },
+    ],
   },
   'dateModified is earlier than datePublished': {
     effort: '5 minutes',
@@ -1763,7 +1962,12 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
     effort: '10 minutes',
     fix: 'Add autocomplete attributes to common fields (email, name, address, cc-number, etc). Helps both UX and accessibility.',
     example: '<input type="email" autocomplete="email" name="email">',
-    resources: [{ text: 'autocomplete', url: 'https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Attributes/autocomplete' }],
+    resources: [
+      {
+        text: 'autocomplete',
+        url: 'https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Attributes/autocomplete',
+      },
+    ],
   },
   'Form uses positive tabindex': {
     effort: '15 minutes',
@@ -1785,7 +1989,7 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   },
   'Placeholder used instead of label': {
     effort: '15 minutes',
-    fix: 'Placeholder is not a label — it disappears on focus and has poor contrast. Always pair an input with a visible <label>.',
+    fix: 'Screen readers do read a placeholder as the field name, but it disappears as soon as the visitor types and is often low-contrast, so people lose track of what the field asks for. Best practice: pair each input with a visible <label> and keep the placeholder for an example value.',
     example: '<label for="email">Email</label>\n<input id="email" placeholder="you@example.com">',
     resources: [],
   },
@@ -1805,7 +2009,9 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
     effort: '1-2 hours',
     fix: 'Provide captions (WebVTT) and a transcript for every video. Required by WCAG 1.2.2 and helps SEO.',
     example: '<video controls><track kind="captions" src="captions.vtt" srclang="en"></video>',
-    resources: [{ text: 'WCAG Captions', url: 'https://www.w3.org/WAI/WCAG21/Understanding/captions-prerecorded.html' }],
+    resources: [
+      { text: 'WCAG Captions', url: 'https://www.w3.org/WAI/WCAG21/Understanding/captions-prerecorded.html' },
+    ],
   },
   'videos across site lack captions': {
     effort: '2-4 hours',
@@ -1877,7 +2083,7 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   },
   'Ad density exceeds 30% of viewport': {
     effort: '1 hour',
-    fix: 'Reduce above-the-fold ads. Google\'s ad-density guidelines penalize >30% above-the-fold ad coverage.',
+    fix: "Reduce above-the-fold ads. Google's ad-density guidelines penalize >30% above-the-fold ad coverage.",
     resources: [{ text: 'Ad Experience', url: 'https://support.google.com/adsense/answer/9959599' }],
   },
   'High ad density (% of viewport)': {
@@ -1928,7 +2134,9 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
     effort: '15 minutes',
     fix: 'Next.js App Router: export a `metadata` (or `generateMetadata`) object from the root layout so default title/description are set.',
     example: 'export const metadata = { title: { default: "Site", template: "%s | Site" }, description: "..." };',
-    resources: [{ text: 'Next Metadata', url: 'https://nextjs.org/docs/app/api-reference/functions/generate-metadata' }],
+    resources: [
+      { text: 'Next Metadata', url: 'https://nextjs.org/docs/app/api-reference/functions/generate-metadata' },
+    ],
   },
   'No page files export metadata': {
     effort: '30 minutes',
@@ -1943,14 +2151,20 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'Missing robots.ts in Next.js App Router': {
     effort: '5 minutes',
     fix: 'Add app/robots.ts to generate robots.txt from code so it stays in sync with your routes.',
-    example: 'export default function robots() { return { rules: [{ userAgent: "*", allow: "/" }], sitemap: "https://example.com/sitemap.xml" }; }',
-    resources: [{ text: 'Next robots', url: 'https://nextjs.org/docs/app/api-reference/file-conventions/metadata/robots' }],
+    example:
+      'export default function robots() { return { rules: [{ userAgent: "*", allow: "/" }], sitemap: "https://example.com/sitemap.xml" }; }',
+    resources: [
+      { text: 'Next robots', url: 'https://nextjs.org/docs/app/api-reference/file-conventions/metadata/robots' },
+    ],
   },
   'Missing sitemap.ts in Next.js App Router': {
     effort: '15 minutes',
     fix: 'Add app/sitemap.ts to generate sitemap.xml from your route list.',
-    example: 'export default async function sitemap() { return [{ url: "https://example.com/", lastModified: new Date() }]; }',
-    resources: [{ text: 'Next sitemap', url: 'https://nextjs.org/docs/app/api-reference/file-conventions/metadata/sitemap' }],
+    example:
+      'export default async function sitemap() { return [{ url: "https://example.com/", lastModified: new Date() }]; }',
+    resources: [
+      { text: 'Next sitemap', url: 'https://nextjs.org/docs/app/api-reference/file-conventions/metadata/sitemap' },
+    ],
   },
   'Missing @astrojs/sitemap integration': {
     effort: '5 minutes',
@@ -2033,7 +2247,9 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'Pages sit behind a long redirect chain': {
     effort: '30 minutes',
     fix: 'The page redirects more than twice before reaching its destination. Collapse the chain so the original URL 301s straight to the final URL, and update internal links to point at the final URL.',
-    resources: [{ text: '301 Redirects', url: 'https://developers.google.com/search/docs/crawling-indexing/301-redirects' }],
+    resources: [
+      { text: '301 Redirects', url: 'https://developers.google.com/search/docs/crawling-indexing/301-redirects' },
+    ],
   },
   'URL too long for analysis': {
     effort: '20 minutes',
@@ -2082,7 +2298,9 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'Requested URLs redirect before serving the page': {
     effort: '30 minutes',
     fix: 'A single redirect is not a problem in itself — but the requested URL (sitemap entry or internal link) is not the final URL. Point sitemap entries and internal href values directly at the final URL to save a round-trip and preserve link equity.',
-    resources: [{ text: '301 Redirects', url: 'https://developers.google.com/search/docs/crawling-indexing/301-redirects' }],
+    resources: [
+      { text: '301 Redirects', url: 'https://developers.google.com/search/docs/crawling-indexing/301-redirects' },
+    ],
   },
   'Some pages have links without any text': {
     effort: '30 minutes',
@@ -2122,32 +2340,44 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'Low semantic HTML usage': {
     effort: '1-2 hours',
     fix: 'Replace generic <div> with semantic elements (<header>, <nav>, <main>, <article>, <section>, <footer>). Helps accessibility, SEO, and AI extraction.',
-    example: '<main>\n  <article>\n    <header><h1>...</h1></header>\n    <section>...</section>\n  </article>\n</main>',
-    resources: [{ text: 'HTML Semantics', url: 'https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements#content_sectioning' }],
+    example:
+      '<main>\n  <article>\n    <header><h1>...</h1></header>\n    <section>...</section>\n  </article>\n</main>',
+    resources: [
+      {
+        text: 'HTML Semantics',
+        url: 'https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements#content_sectioning',
+      },
+    ],
   },
   // ─── SEO: titles / descriptions / anchors / authorship ────────────────────
   'Some pages have titles that are too long': {
     effort: '30 minutes',
     fix: 'Trim titles to ~60 characters (≈600px) so Google does not truncate them in the SERP. Front-load the primary keyword, drop redundant boilerplate, and keep the brand suffix short ("| Brand").',
     example: '<title>Primary Keyword — Concise Page Topic | Brand</title>',
-    resources: [{ text: 'Title link best practices', url: 'https://developers.google.com/search/docs/appearance/title-link' }],
+    resources: [
+      { text: 'Title link best practices', url: 'https://developers.google.com/search/docs/appearance/title-link' },
+    ],
   },
   'Some pages have titles that are too short': {
     effort: '30 minutes',
     fix: 'Expand bare titles to ≥30 characters so they describe the page and use the available result width. Add the primary keyword and a short brand suffix; keep one distinct title per page.',
     example: '<title>SMS Terms of Service — Policies & Opt-Out | Brand</title>',
-    resources: [{ text: 'Title link best practices', url: 'https://developers.google.com/search/docs/appearance/title-link' }],
+    resources: [
+      { text: 'Title link best practices', url: 'https://developers.google.com/search/docs/appearance/title-link' },
+    ],
   },
   'Some pages have descriptions that are too long': {
     effort: '30 minutes',
-    fix: 'Shorten meta descriptions to ~150-160 characters so they are not cut off in search results. Lead with the page\'s unique value and a call to action; write one distinct description per page.',
-    example: '<meta name="description" content="One clear, ~150-character summary of this page that leads with its unique value and ends with a call to action.">',
+    fix: "Shorten meta descriptions to ~150-160 characters so they are not cut off in search results. Lead with the page's unique value and a call to action; write one distinct description per page.",
+    example:
+      '<meta name="description" content="One clear, ~150-character summary of this page that leads with its unique value and ends with a call to action.">',
     resources: [{ text: 'Meta descriptions', url: 'https://developers.google.com/search/docs/appearance/snippet' }],
   },
   'Some pages have descriptions that are too short': {
     effort: '30 minutes',
-    fix: 'Expand thin meta descriptions to 120-160 characters so they fully describe the page and use the available SERP space. Lead with the page\'s unique value; write one distinct description per page.',
-    example: '<meta name="description" content="A full 120–160 character summary that describes this page\'s unique value and what the visitor will get.">',
+    fix: "Expand thin meta descriptions to 120-160 characters so they fully describe the page and use the available SERP space. Lead with the page's unique value; write one distinct description per page.",
+    example:
+      '<meta name="description" content="A full 120–160 character summary that describes this page\'s unique value and what the visitor will get.">',
     resources: [{ text: 'Meta descriptions', url: 'https://developers.google.com/search/docs/appearance/snippet' }],
   },
   'Multiple pages target the same keyword in their titles': {
@@ -2157,19 +2387,32 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   },
   'Duplicate anchor text': {
     effort: '30 minutes',
-    fix: 'The same anchor text repeats across many links, diluting its relevance signal. Use descriptive, varied anchor text that reflects each link\'s destination instead of generic repeated phrases.',
-    resources: [{ text: 'Anchor text best practices', url: 'https://developers.google.com/search/docs/crawling-indexing/links-crawlable' }],
+    fix: "The same anchor text repeats across many links, diluting its relevance signal. Use descriptive, varied anchor text that reflects each link's destination instead of generic repeated phrases.",
+    resources: [
+      {
+        text: 'Anchor text best practices',
+        url: 'https://developers.google.com/search/docs/crawling-indexing/links-crawlable',
+      },
+    ],
   },
   'Same anchor text links to different pages': {
     effort: '30 minutes',
-    fix: 'Identical anchor text points to different destinations, confusing users and crawlers about each target\'s topic. Make anchor text uniquely describe its specific destination.',
-    resources: [{ text: 'Anchor text best practices', url: 'https://developers.google.com/search/docs/crawling-indexing/links-crawlable' }],
+    fix: "Identical anchor text points to different destinations, confusing users and crawlers about each target's topic. Make anchor text uniquely describe its specific destination.",
+    resources: [
+      {
+        text: 'Anchor text best practices',
+        url: 'https://developers.google.com/search/docs/crawling-indexing/links-crawlable',
+      },
+    ],
   },
   'No author information found': {
     effort: '1 hour',
     fix: 'Add a visible author byline and machine-readable authorship (Person schema + rel="author") so search engines can attribute expertise — an E-E-A-T signal, especially for YMYL and editorial content.',
-    example: '<script type="application/ld+json">{"@type":"Article","author":{"@type":"Person","name":"Jane Doe"}}</script>',
-    resources: [{ text: 'E-E-A-T', url: 'https://developers.google.com/search/docs/fundamentals/creating-helpful-content' }],
+    example:
+      '<script type="application/ld+json">{"@type":"Article","author":{"@type":"Person","name":"Jane Doe"}}</script>',
+    resources: [
+      { text: 'E-E-A-T', url: 'https://developers.google.com/search/docs/fundamentals/creating-helpful-content' },
+    ],
   },
   'Low text-to-HTML ratio': {
     effort: '1-2 hours',
@@ -2180,19 +2423,28 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
     effort: '15 minutes',
     fix: 'robots.txt disallows CSS/JS resources, so Googlebot cannot fully render the page and may misjudge layout, mobile-friendliness, and content. Remove the Disallow rules that block .css/.js (and other render-critical assets) so crawlers can fetch them.',
     example: 'User-agent: *\nAllow: /*.css$\nAllow: /*.js$',
-    resources: [{ text: 'Blocked resources', url: 'https://developers.google.com/search/docs/crawling-indexing/robots/intro' }],
+    resources: [
+      { text: 'Blocked resources', url: 'https://developers.google.com/search/docs/crawling-indexing/robots/intro' },
+    ],
   },
   'Too many on-page links': {
     effort: '1-2 hours',
-    fix: 'A very high link count per page dilutes the link equity each link passes and makes the page harder to crawl and read. Trim navigation/footer link dumps, paginate long link lists, and keep links focused on the page\'s primary intent.',
-    resources: [{ text: 'Crawl budget', url: 'https://developers.google.com/search/docs/crawling-indexing/large-site-managing-crawl-budget' }],
+    fix: "A very high link count per page dilutes the link equity each link passes and makes the page harder to crawl and read. Trim navigation/footer link dumps, paginate long link lists, and keep links focused on the page's primary intent.",
+    resources: [
+      {
+        text: 'Crawl budget',
+        url: 'https://developers.google.com/search/docs/crawling-indexing/large-site-managing-crawl-budget',
+      },
+    ],
   },
 
   // ─── Visual ───────────────────────────────────────────────────────────────
   'Broken images detected': {
     effort: '30 minutes',
     fix: 'Some <img> elements loaded but decoded to nothing. Check each listed src for a wrong path, a deleted asset or a non-image response, then fix the URL or remove the element.',
-    resources: [{ text: 'Image best practices', url: 'https://developers.google.com/search/docs/appearance/google-images' }],
+    resources: [
+      { text: 'Image best practices', url: 'https://developers.google.com/search/docs/appearance/google-images' },
+    ],
   },
   'Failed image or media requests': {
     effort: '30 minutes',
@@ -2295,7 +2547,7 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   },
   'Requests blocked by the browser (CORS)': {
     effort: '1 hour',
-    fix: 'A script on the page asks another origin for data and the browser discards the answer. Send Access-Control-Allow-Origin for this site from that server, or route the request through the site\'s own back end.',
+    fix: "A script on the page asks another origin for data and the browser discards the answer. Send Access-Control-Allow-Origin for this site from that server, or route the request through the site's own back end.",
   },
   "Resources blocked by the site's own Content Security Policy": {
     effort: '2 hours',

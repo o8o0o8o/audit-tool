@@ -105,6 +105,7 @@ type SaveErrorFn = (
   detailedError: string | null | undefined,
   severity?: SeverityLevel | string,
   kind?: FindingKind,
+  pages?: number,
 ) => void;
 
 interface ValidationResult {
@@ -789,7 +790,7 @@ class AuditOrchestrator {
   /** Emits the single site-level llms.txt finding (agentic family), if any. */
   static reportLlmsTxtFinding(info: LlmsTxtInfo | undefined, origin: string, saveError: SaveErrorFn) {
     const finding = llmsTxtFinding(info, origin);
-    if (finding) saveError(finding.message ?? '', finding.detail, finding.severity, finding.kind);
+    if (finding) saveError(finding.message ?? '', finding.detail, finding.severity, finding.kind, finding.pages);
   }
 
   /**
@@ -1248,12 +1249,12 @@ class AuditOrchestrator {
    */
   static #processValidationResult(result: ValidationResult, saveError: SaveErrorFn) {
     for (const issue of result.issues ?? []) {
-      saveError(issue.message ?? '', issue.detail, issue.severity);
+      saveError(issue.message ?? '', issue.detail, issue.severity, issue.kind, issue.pages);
     }
 
     // Process warnings
     for (const warning of result.warnings ?? []) {
-      saveError(warning.message ?? '', warning.detail, warning.severity);
+      saveError(warning.message ?? '', warning.detail, warning.severity, warning.kind, warning.pages);
     }
   }
 

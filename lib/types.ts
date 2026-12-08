@@ -27,6 +27,12 @@ export interface Issue {
   detail?: string;
   severity: SeverityLevel;
   kind?: FindingKind;
+  /**
+   * Pages this finding reaches, for a finding reported once for many pages
+   * ("80 page(s) are …"). The aggregator adds it to the finding's count instead
+   * of 1, so the report, the score and the platform count those pages.
+   */
+  pages?: number;
 }
 
 // ─── Analyzer Results ────────────────────────────────────────────────────────
@@ -2006,7 +2012,13 @@ export interface CrawlerEngineOptions {
 }
 
 export interface CrawlerCallbacks {
-  saveError: (generalError: string, detailedError: string, severity?: string, kind?: FindingKind) => void;
+  saveError: (
+    generalError: string,
+    detailedError: string,
+    severity?: string,
+    kind?: FindingKind,
+    pages?: number,
+  ) => void;
   saveData: () => void | Promise<void>;
   checkAttempts: (url: string) => void;
   saveAttempt: (url: string) => void;

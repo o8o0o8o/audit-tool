@@ -20,9 +20,7 @@ import { compareExamplesWorstFirst } from '../utils';
  */
 export function isDefectivePageOwnerFinding(key: string): boolean {
   return (
-    key.startsWith('Broken pagination') ||
-    key.startsWith('Additional pagination series') ||
-    /\bsoft 404\b/i.test(key)
+    key.startsWith('Broken pagination') || key.startsWith('Additional pagination series') || /\bsoft 404\b/i.test(key)
   );
 }
 
@@ -162,12 +160,15 @@ class ErrorAggregator {
    * @param {string|null} detailedError - Specific error details
    * @param {string} severity - Error severity (critical, high, medium, low)
    * @param kind - Stable finding kind; the first one seen for a message is kept
+   * @param pages - Pages this one entry stands for (a site-wide finding about
+   *   "N page(s)"); counted instead of 1. Ignored unless a positive integer.
    */
   addError(
     generalError: string,
     detailedError: string | null,
     severity: SeverityLevel | string = SEVERITY.MEDIUM,
     kind?: FindingKind,
+    pages?: number,
   ) {
     // Skip empty general errors
     if (!generalError?.trim()) {
@@ -222,8 +223,9 @@ class ErrorAggregator {
       // Always increment count to track total occurrences accurately
       // Note: count may exceed examples.length when truncated is true
       // Safety limit on count to prevent unbounded growth (but much higher than examples)
+      const add = pages !== undefined && Number.isInteger(pages) && pages > 0 ? pages : 1;
       if (details.count < MAX_COUNT) {
-        details.count++;
+        details.count = Math.min(MAX_COUNT, details.count + add);
       } else {
         details.countTruncated ??= true; // Mark that count also hit limit
       }

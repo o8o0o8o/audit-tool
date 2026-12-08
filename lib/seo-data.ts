@@ -302,8 +302,14 @@ class SEOData {
     return this.#crawlerEngine;
   }
 
-  saveError(generalError: string, detailedError: string, severity: string = SEVERITY.MEDIUM, kind?: FindingKind) {
-    this.#errorAggregator.addError(generalError, detailedError, severity, kind);
+  saveError(
+    generalError: string,
+    detailedError: string,
+    severity: string = SEVERITY.MEDIUM,
+    kind?: FindingKind,
+    pages?: number,
+  ) {
+    this.#errorAggregator.addError(generalError, detailedError, severity, kind, pages);
   }
 
   #checkAttempts(url: string) {

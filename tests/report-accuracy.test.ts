@@ -8,6 +8,10 @@ import assert from 'node:assert/strict';
 import { ScoreCalculator, scoredPageCount } from '../lib/scoring/score-calculator';
 import { getScoringRules } from '../lib/scoring/scoring-rules';
 import type { AnalysisDetail, PageInfo } from '../lib/types';
+import { consolidateFindings, consolidateFindingsTraced } from '../lib/phase2/consolidate';
+import { AGENTIC_SHOWN_APART, getIssueTableCounts } from '../lib/reports/sections/issues-detail';
+import { buildAuditModel } from '../lib/model/build/build-audit-model';
+import { writeFixtureRun } from './platform/helpers';
 
 const page = (url: string, extra: Partial<PageInfo> = {}): [string, PageInfo] => [
   url,
@@ -45,5 +49,137 @@ void describe('SEO and Technical shares are taken over real pages', () => {
   void it('the methodology says what a crawled page is', () => {
     const seo = getScoringRules().categories.find((c) => c.key === 'seo');
     assert.match(seo?.method ?? '', /redirects and non-HTML files .* are not counted/);
+  });
+});
+
+// ─── One problem, one finding ────────────────────────────────────────────────
+
+const d = (severity: string, count: number, examples: string[] = []) => ({ severity, count, examples });
+const u = (p: string) => `<a href="https://e.com${p}">https://e.com${p}</a>`;
+
+void describe('the same problem reported by several checks is listed once', () => {
+  void it('form labels: the agentic finding is kept and names every page the others found', () => {
+    const out = consolidateFindings({
+      'Form inputs without a label': d('high', 1, [`${u('/a')} 2 inputs`]),
+      'Form inputs missing labels': d('high', 2, [`${u('/a')} has 2 inputs`, `${u('/b')} has 1 input`]),
+      'Accessibility (axe): Form elements must have labels': d('medium', 1, [`${u('/c')}: 1 element`]),
+      'Form inputs across the site are missing labels': d('high', 1, ['3 form input(s) across 2 pages lack labels']),
+      'Page has form accessibility issues': d('medium', 2, [`${u('/a')} — inputs`, `${u('/b')} — inputs`]),
+    });
+    assert.deepEqual(Object.keys(out), ['Form inputs without a label']);
+    const kept = out['Form inputs without a label'];
+    assert.equal(kept.count, 3);
+    assert.equal(kept.examples.length, 3, 'one example per page, no site-wide prose');
+  });
+
+  void it('form labels without the agentic check: the per-page finding is kept', () => {
+    const out = consolidateFindings({
+      'Form inputs missing labels': d('high', 2),
+      'Accessibility (axe): Form elements must have labels': d('medium', 1),
+    });
+    assert.deepEqual(Object.keys(out), ['Form inputs missing labels']);
+  });
+
+  void it('accessible names: agentic, empty anchors and axe rules fold into one', () => {
+    const out = consolidateFindings({
+      'Interactive elements without an accessible name': d('high', 1, [u('/a')]),
+      'Accessibility (axe): Buttons must have discernible text': d('high', 1, [u('/b')]),
+      'Accessibility (axe): Links must have discernible text': d('medium', 1, [u('/a')]),
+      'Empty anchor text': d('medium', 1, [u('/c')]),
+      'Links with empty anchor text': d('medium', 1, [u('/c')]),
+      'Some pages have links without any text': d('medium', 4, [u('/c')]),
+      'Canonical URL missing': d('high', 1, [u('/z')]),
+    });
+    assert.deepEqual(Object.keys(out).sort(), [
+      'Canonical URL missing',
+      'Interactive elements without an accessible name',
+    ]);
+    assert.equal(out['Interactive elements without an accessible name'].count, 4);
+  });
+
+  void it('orphans, duplicate titles and duplicate descriptions fold into one each', () => {
+    const out = consolidateFindings({
+      'Some pages have no incoming links from other pages': d('medium', 3),
+      'Orphan page (no internal links point to it)': d('high', 3),
+      'Some pages have identical titles': d('high', 4),
+      'Duplicate page titles found': d('high', 4),
+      'Some pages have identical descriptions': d('medium', 2),
+      'Duplicate meta descriptions found': d('medium', 2),
+    });
+    assert.deepEqual(Object.keys(out).sort(), [
+      'Duplicate meta descriptions found',
+      'Duplicate page titles found',
+      'Orphan page (no internal links point to it)',
+    ]);
+  });
+
+  void it('unused code and Shadow DOM fold into one each, counting the pages of both', () => {
+    const out = consolidateFindings({
+      'High percentage of unused JavaScript': d('medium', 2, [`${u('/a')} 70%`, `${u('/b')} 65%`]),
+      'High percentage of unused CSS': d('medium', 1, [`${u('/c')} 80%`]),
+      'Large amount of unused code': d('medium', 1, [`${u('/a')} 400 KB`]),
+      'Most content in Shadow DOM': d('high', 1, [u('/x')]),
+      'Important content rendered in Shadow DOM': d('high', 1, [u('/x')]),
+    });
+    assert.deepEqual(Object.keys(out).sort(), [
+      'Important content rendered in Shadow DOM',
+      'Large amount of unused code',
+    ]);
+    assert.equal(out['Large amount of unused code'].count, 3);
+    assert.equal(out['Important content rendered in Shadow DOM'].count, 1);
+  });
+
+  void it('a group still folds when one of its members is not emitted', () => {
+    const out = consolidateFindings({
+      'High percentage of unused CSS': d('medium', 1, [u('/c')]),
+      'High percentage of unused JavaScript': d('medium', 1, [u('/d')]),
+    });
+    assert.deepEqual(Object.keys(out), ['High percentage of unused JavaScript']);
+    assert.equal(Object.values(out)[0].count, 2);
+  });
+
+  void it('the site-wide consent finding raises the cookie finding to HIGH at most', () => {
+    const out = consolidateFindings({
+      'Multiple tracking cookies set before consent': d('medium', 3),
+      'Inconsistent cookie consent implementation': d('critical', 1),
+    });
+    assert.equal(out['Multiple tracking cookies set before consent'].severity, 'high');
+  });
+
+  void it('reports which raw findings each kept entry stands for', () => {
+    const { sources } = consolidateFindingsTraced({
+      'Empty anchor text': d('medium', 1),
+      'Links with empty anchor text': d('medium', 1),
+      'Missing canonical URL': d('high', 1),
+    });
+    assert.deepEqual(sources['Empty anchor text'], ['Empty anchor text', 'Links with empty anchor text']);
+    assert.deepEqual(sources['Missing canonical URL'], ['Missing canonical URL']);
+  });
+});
+
+void describe('the HTML report and the model consolidate like Phase 2', () => {
+  const findings = {
+    'Form inputs missing labels': d('high', 2, [`${u('/a')} has 2 inputs`, `${u('/b')} has 1 input`]),
+    'Form inputs without a label': d('high', 2, [`${u('/a')} 2 inputs`, `${u('/b')} 1 input`]),
+    'Orphan page (no internal links point to it)': d('high', 1, [u('/x')]),
+    'Some pages have no incoming links from other pages': d('medium', 1, [u('/x')]),
+  };
+
+  void it('the Issues table lists each problem once and leaves agentic findings to their block', () => {
+    const jsonData = { analysis: { details: findings } } as Record<string, unknown>;
+    assert.equal(getIssueTableCounts(jsonData).total, 2, 'agentic finding kept in the table when no block renders');
+    jsonData[AGENTIC_SHOWN_APART] = true;
+    assert.equal(getIssueTableCounts(jsonData).total, 1);
+  });
+
+  void it('the model lists each problem once', () => {
+    const run = writeFixtureRun({ findings });
+    try {
+      const doc = buildAuditModel({ runDir: run.runDir, auditId: '00000000-0000-4000-8000-000000000001' });
+      const titles = doc.findings.map((f) => f.title).sort();
+      assert.deepEqual(titles, ['Form inputs without a label', 'Orphan page (no internal links point to it)']);
+    } finally {
+      run.cleanup();
+    }
   });
 });

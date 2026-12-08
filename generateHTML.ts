@@ -18,7 +18,7 @@ import { renderPanel, severityChip, getPanelScript } from './lib/reports/section
 import { renderReportHeader, renderStatTiles, pageCountStats } from './lib/reports/sections/report-header';
 import { collectUiFindings } from './lib/reports/sections/ui-issues';
 import { countDetectedTechnologies } from './lib/reports/sections/technology-stack';
-import { getIssueTableCounts } from './lib/reports/sections/issues-detail';
+import { AGENTIC_SHOWN_APART, getIssueTableCounts, reportDetails } from './lib/reports/sections/issues-detail';
 import { getAgenticBrowsingSection, resolveAgenticState } from './lib/reports/sections/agentic-browsing';
 import { getAnalyticsTagsSection, getDomainExposureSection } from './lib/reports/sections/domain-exposure';
 import type { SiteChecksData } from './lib/analyzers/site-checks/site-checks-types';
@@ -400,9 +400,11 @@ function generateHTML(
     ? ''
     : getAgenticBrowsingSection(
         resolveAgenticState(readAgenticFlag(file), rawPageData.pages as Record<string, PageInfo> | undefined),
-        agenticAnalysis?.details ?? {},
+        reportDetails(jsonData as Record<string, unknown>),
         selection.noScore ? undefined : agenticAnalysis?.summary?.categoryScores?.agentic,
       );
+  // The Agentic Browsing block lists the agentic findings, so the Issues table leaves them out.
+  if (agenticHtml) (jsonData as Record<string, unknown>)[AGENTIC_SHOWN_APART] = true;
 
   const domainExposureHtml = isComparison || loadError
     ? ''

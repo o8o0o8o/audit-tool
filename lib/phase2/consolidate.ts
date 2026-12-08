@@ -10,12 +10,15 @@
  *   1. Drops low-value findings that are confirmed false-positive-prone.
  *   2. Folds semantically-equivalent findings into a single canonical entry.
  *
+ * The Phase 2 report, the HTML report's Issues table and the audit model all
+ * run it, so the three list the same findings. It runs after scoring: the
+ * scores keep counting every raw finding.
+ *
  * It is deliberately conservative — only the explicitly-listed groups are
  * touched; everything else passes through unchanged.
  */
 
 import { normalizeMessageForLookup } from '../utils/finding-id';
-import type { IssueDetail } from './types';
 
 /** Severity rank for escalation (lower = more severe). */
 const SEV_RANK: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 };
@@ -42,18 +45,26 @@ const SUPPRESS: RegExp[] = [
 interface DedupGroup {
   /** The kept ("primary") finding — its message + examples win. */
   primary: RegExp;
-  /** Equivalent findings folded into the primary and then removed. */
+  /** Equivalent findings folded into the primary and then removed. When the
+   *  primary is absent, the first member present (in this order) is kept. */
   members: RegExp[];
   /** When the members flag DISTINCT page sets (not just the same finding
-   *  worded differently), union the example URLs and count the union instead of
-   *  taking Math.max — otherwise the folded total is under-reported. */
+   *  worded differently), union the examples by the page they name and count
+   *  that union instead of taking Math.max — otherwise the folded total is
+   *  under-reported. Examples naming no page are only kept when the kept entry
+   *  has none of its own (a site-wide restatement is prose, not a page). */
   distinctSets?: boolean;
+  /** Highest severity a folded member may raise the kept entry to. */
+  escalateTo?: 'high' | 'medium';
 }
 
 /**
  * Groups of equivalent findings. Within a group the primary's message and
  * per-page examples are kept; members only escalate severity / contribute
  * examples when the primary has none.
+ *
+ * Each member is matched on its own, so a group keeps working when an
+ * analyzer stops emitting one of its titles.
  */
 const DEDUP_GROUPS: DedupGroup[] = [
   // Three analyzers all report "no visible privacy policy link".
@@ -62,13 +73,15 @@ const DEDUP_GROUPS: DedupGroup[] = [
     members: [/privacy policy link missing on many pages/i, /many pages lack privacy policy link/i],
   },
   // "Inconsistent consent" with 0% coverage is the same as "tracking without
-  // a consent banner" — keep the per-page finding, escalate severity. The
-  // primary matches the analyzer's actual wording ("Multiple tracking cookies
-  // set before consent"); the without-consent variant is a member so whichever
-  // is present becomes the kept entry.
+  // a consent banner" — keep the per-page finding. The primary matches the
+  // analyzer's actual wording ("Multiple tracking cookies set before consent");
+  // the without-consent variant is a member so whichever is present becomes the
+  // kept entry. The site-wide restatement is CRITICAL; folded in, it raises the
+  // per-page warning at most to HIGH.
   {
     primary: /tracking cookies set before consent/i,
     members: [/inconsistent cookie consent implementation/i, /^tracking cookies without consent/i],
+    escalateTo: 'high',
   },
   // Orphan pages (no inbound internal links) and pages unreachable from the
   // homepage via internal links are the same internal-linking discoverability
@@ -114,14 +127,21 @@ const DEDUP_GROUPS: DedupGroup[] = [
     primary: /^infinite scroll without pagination fallback/i,
     members: [/pages use infinite scroll without pagination fallback/i],
   },
-  // Missing form labels — per-page finding vs the site-wide aggregate
-  // ("Form inputs across the site are missing labels").
+  // Form inputs without a label, reported by several checks: the agentic check
+  // (kept when it ran, so the problem is listed once, under Agentic Browsing),
+  // the per-page form check, axe's `label` rule, the site-wide restatement
+  // ("Form inputs across the site are missing labels") and the per-page
+  // "Page has form accessibility issues" list. Each check names its own pages.
   {
-    primary: /^form inputs missing labels/i,
-    // Match the analyzer's real wording ("Form inputs across the site are
-    // missing labels") and any "N form inputs across site missing labels"
-    // aggregate restatement.
-    members: [/form inputs across (the )?site.*missing labels/i],
+    primary: /^form inputs without a label/i,
+    members: [
+      /^form inputs missing labels/i,
+      /^accessibility \(axe\): form elements must have labels/i,
+      // Also any "N form inputs across site missing labels" restatement.
+      /form inputs across (the )?site.*missing labels/i,
+      /^page has form accessibility issues/i,
+    ],
+    distinctSets: true,
   },
   // Thin content — per-page finding vs site-wide aggregate ("N% of pages have
   // very thin content").
@@ -129,21 +149,23 @@ const DEDUP_GROUPS: DedupGroup[] = [
     primary: /^page has very thin content/i,
     members: [/% of pages have very thin content/i],
   },
-  // Empty / text-less anchors reported two ways: the per-page SEO finding
-  // ("Empty anchor text", which carries the visual overlay evidence) and a
-  // per-link enumeration ("Some pages have links without any text", one row per
-  // anchor). Same defect — keep the cleaner per-page finding, fold the rest.
+  // Links and buttons with no accessible name: the agentic check (kept when it
+  // ran), the SEO empty-anchor finding (which carries the visual overlay
+  // evidence), axe's `link-name` / `button-name` rules, the anchor-text
+  // analyzer's per-page and site-wide restatements and the per-link
+  // enumeration ("Some pages have links without any text").
   {
-    primary: /^empty anchor text/i,
+    primary: /^interactive elements without an accessible name/i,
     members: [
+      /^empty anchor text/i,
+      /^links with empty anchor text/i,
+      /^accessibility \(axe\): links must have discernible text/i,
+      /^accessibility \(axe\): buttons must have discernible text/i,
       /^some pages have links without any text/i,
       /^link without text content/i,
-      // The anchor-text analyzer's per-page ("Links with empty anchor text") and
-      // site-wide ("Many links with empty anchor text") restatements of the same
-      // empty-anchor defect the SEO finding already carries.
-      /^links with empty anchor text/i,
       /^many links with empty anchor text/i,
     ],
+    distinctSets: true,
   },
   // Soft 404 — the per-page detection ("Potential soft 404 detected") and the
   // site-wide restatement ("Potential soft 404 page needs review") are the same
@@ -166,6 +188,20 @@ const DEDUP_GROUPS: DedupGroup[] = [
   {
     primary: /^most content pages lack author attribution/i,
     members: [/^most pages lack author attribution/i],
+  },
+  // Unused code: the combined JS+CSS finding and the per-type percentages are
+  // one fix (split bundles, drop unused rules) on largely the same pages.
+  {
+    primary: /^large amount of unused code/i,
+    members: [/^high percentage of unused javascript/i, /^high percentage of unused css/i],
+    distinctSets: true,
+  },
+  // Text in Shadow DOM: links/headings inside it and most of the page text
+  // inside it are one problem (crawlers may not read it) on the same pages.
+  {
+    primary: /^important content rendered in shadow dom/i,
+    members: [/^most content in shadow dom/i],
+    distinctSets: true,
   },
 ];
 
@@ -191,27 +227,61 @@ export function findingGroupKey(message: string): string {
   return normalizeMessageForLookup(message).toLowerCase();
 }
 
+/** Minimal shape consolidation needs; extra fields are kept. */
+interface ConsolidatableDetail {
+  severity: string;
+  count?: number;
+  examples?: string[];
+}
+
+/** The page an example names (its first URL), or null for prose. */
+function exampleUrl(example: string): string | null {
+  const m = /https?:\/\/[^\s<>"'`]+/.exec(example);
+  return m ? m[0].replace(/[.,;:)]+$/, '') : null;
+}
+
+/** `sev`, lowered to `cap` when it is more severe. */
+function capSeverity(sev: string, cap: string | undefined): string {
+  if (!cap) return sev;
+  return (SEV_RANK[sev?.toLowerCase()] ?? 9) < (SEV_RANK[cap] ?? 9) ? cap : sev;
+}
+
 /**
  * Consolidate a details map: drop suppressed findings and collapse equivalent
  * groups into one canonical entry each. Pure — returns a new object.
  */
-export function consolidateFindings(details: Record<string, IssueDetail>): Record<string, IssueDetail> {
+export function consolidateFindings<T extends ConsolidatableDetail>(details: Record<string, T>): Record<string, T> {
+  return consolidateFindingsTraced(details).details;
+}
+
+/**
+ * {@link consolidateFindings}, also returning which input keys each kept entry
+ * stands for (itself first). A report uses it to re-run the scoring formula
+ * without everything a kept finding folded in.
+ */
+export function consolidateFindingsTraced<T extends ConsolidatableDetail>(
+  details: Record<string, T>,
+): { details: Record<string, T>; sources: Record<string, string[]> } {
   // 1. Drop suppressed findings.
-  const out: Record<string, IssueDetail> = {};
+  const out: Record<string, T> = {};
+  const sources: Record<string, string[]> = {};
   for (const [message, detail] of Object.entries(details)) {
     if (SUPPRESS.some((rx) => rx.test(message))) continue;
     out[message] = { ...detail, examples: [...(detail.examples ?? [])] };
+    sources[message] = [message];
   }
 
-  // 2. Fold dedup groups.
+  // 2. Fold dedup groups. Keys are sorted so the kept entry never depends on
+  // the order the crawl collected findings in.
   for (const group of DEDUP_GROUPS) {
-    const keys = Object.keys(out);
-    const matches = (rx: RegExp) => keys.find((k) => rx.test(k));
-
+    const keys = Object.keys(out).sort();
+    let primaryKey = keys.find((k) => group.primary.test(k));
+    const memberKeys: string[] = [];
+    for (const rx of group.members) {
+      for (const k of keys) if (k !== primaryKey && rx.test(k) && !memberKeys.includes(k)) memberKeys.push(k);
+    }
     // The kept entry: the explicit primary if present, else promote the first
     // matching member so we never lose the finding entirely.
-    let primaryKey = matches(group.primary);
-    const memberKeys = group.members.map(matches).filter((k): k is string => !!k && k !== primaryKey);
     if (!primaryKey) {
       if (memberKeys.length === 0) continue; // nothing in this group present
       primaryKey = memberKeys.shift()!; // promote first member
@@ -219,34 +289,40 @@ export function consolidateFindings(details: Record<string, IssueDetail>): Recor
     if (memberKeys.length === 0) continue;
 
     const primary = out[primaryKey];
+    const urls = new Set<string>();
+    for (const ex of group.distinctSets ? (primary.examples ?? []) : []) {
+      const u = exampleUrl(ex);
+      if (u) urls.add(u);
+    }
     for (const mk of memberKeys) {
       const m = out[mk];
-      primary.severity = moreSevere(primary.severity, m.severity);
+      primary.severity = moreSevere(primary.severity, capSeverity(m.severity, group.escalateTo));
       if (group.distinctSets) {
-        // Members flag DISTINCT page sets — union the example URLs (dedup) and
-        // keep count at least the size of that union, so Math.max of one set's
-        // size doesn't under-report the combined total.
-        const have = new Set(primary.examples ?? []);
+        // Members flag DISTINCT page sets — union the examples by the page they
+        // name, and keep count at least the size of that union, so Math.max of
+        // one set's size doesn't under-report the combined total.
         const merged = [...(primary.examples ?? [])];
         for (const ex of m.examples ?? []) {
-          if (!have.has(ex)) {
-            have.add(ex);
-            merged.push(ex);
-          }
+          const u = exampleUrl(ex);
+          if (u ? urls.has(u) : merged.length > 0) continue;
+          if (u) urls.add(u);
+          merged.push(ex);
         }
         primary.examples = merged;
-        primary.count = Math.max(primary.count ?? 0, m.count ?? 0, merged.length);
+        primary.count = Math.max(primary.count ?? 0, m.count ?? 0, urls.size);
       } else {
         primary.count = Math.max(primary.count ?? 0, m.count ?? 0);
         // Only borrow examples when the primary has none of its own (keeps the
         // primary's per-page URLs rather than appending summary prose).
         if ((primary.examples?.length ?? 0) === 0 && (m.examples?.length ?? 0) > 0) {
-          primary.examples = [...m.examples];
+          primary.examples = [...(m.examples ?? [])];
         }
       }
+      sources[primaryKey].push(...sources[mk]);
       delete out[mk];
+      delete sources[mk];
     }
   }
 
-  return out;
+  return { details: out, sources };
 }

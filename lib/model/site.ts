@@ -51,7 +51,10 @@ export const Finding = z.object({
   severity: Severity,
   category: z.string().describe('Report section: performance, seo, privacy, accessibility, ux, technical, agentic'),
   scope: z.enum(['page', 'site']).describe('page: raised per page; site: one site-wide fact'),
-  occurrences: z.number().int().describe('How many times it was raised'),
+  occurrences: z
+    .number()
+    .int()
+    .describe('How many times it was raised; for a finding reported once for many pages, the pages it reaches'),
   pagesTotal: nullableInt.describe('Pages it was checked on, when known'),
   examples: z.array(z.string()).describe('Up to 3 examples as plain text (full occurrences arrive with page rows)'),
 });

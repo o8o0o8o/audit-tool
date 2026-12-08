@@ -12,6 +12,8 @@ import { nextjsOverrideFor, isNextjsAudit } from '../../scoring/nextjs-recommend
 import { ScoreCalculator } from '../../scoring/score-calculator';
 import { extractComparisonLabels } from '../comparison-helpers';
 import { isVisualFinding } from '../../phase2/categorize';
+import { consolidateFindings } from '../../phase2/consolidate';
+import { isAgenticFinding } from '../../analyzers/agentic/agentic-checks';
 import type { ReportSectionData, AnalysisDetail, FixRecommendation, ComparisonData } from '../../types';
 
 export const NO_UI_ISSUES_TEXT = 'No UI issues found';
@@ -27,7 +29,10 @@ export function noUiIssuesHtml(jsonData: Record<string, unknown>, opts: { flag: 
 }
 
 /** Empty-state note shown when the `--visual` check ran and raised nothing, so a clean result reads as checked. */
-export function getVisualNote(jsonData: Record<string, unknown>, details: Iterable<[string, { kind?: unknown }]>): string {
+export function getVisualNote(
+  jsonData: Record<string, unknown>,
+  details: Iterable<[string, { kind?: unknown }]>,
+): string {
   if (jsonData.visual !== true) return '';
   for (const [m, d] of details) if (isVisualFinding(m, d.kind)) return '';
   return `<div class="visual-check-note" style="border:1px solid var(--color-success);border-radius:var(--radius-lg);padding:10px 14px;margin-bottom:16px;font-size:var(--font-size-sm);">${noUiIssuesHtml(jsonData, { flag: true })}</div>`;
@@ -132,14 +137,33 @@ interface IssueEntry {
 }
 
 /**
- * The rows of the Issues table: numeric variants merged, crawler errors and
- * zero-count findings dropped. Shared with the panel header so its counts match the table.
+ * The findings the report lists: numeric variants merged (e.g. "Element with
+ * too many children (87)" / "(65)" become one row with the summed count and
+ * merged examples), then the same problem reported by several checks folded
+ * into one entry, as in the Phase 2 report (`consolidateFindings`). Scores are
+ * not recomputed from it: they count every raw finding.
  */
-function collectIssues(jsonData: Record<string, unknown>): { issues: IssueEntry[]; details: Record<string, AnalysisDetail> } {
-  // Group numeric-variant findings (e.g. "Element with too many children (87)"
-  // / "(65)") into one row with the summed count and merged examples, instead
-  // of one row per variant.
-  const details = mergeNumericVariants(extractDetails(jsonData));
+export function reportDetails(jsonData: Record<string, unknown>): Record<string, AnalysisDetail> {
+  return consolidateFindings(mergeNumericVariants(extractDetails(jsonData)));
+}
+
+/**
+ * Set on `jsonData` by the HTML report when it renders the Agentic Browsing
+ * block: agentic findings are then listed there and left out of the Issues table.
+ */
+export const AGENTIC_SHOWN_APART = 'agenticShownApart';
+
+/**
+ * The rows of the Issues table: {@link reportDetails} without crawler errors,
+ * zero-count findings and (when the Agentic Browsing block lists them) agentic
+ * findings. Shared with the panel header so its counts match the table.
+ */
+function collectIssues(jsonData: Record<string, unknown>): {
+  issues: IssueEntry[];
+  details: Record<string, AnalysisDetail>;
+} {
+  const details = reportDetails(jsonData);
+  const agenticApart = jsonData[AGENTIC_SHOWN_APART] === true;
   const fixes = ScoreCalculator.getFixRecommendations();
   const isNextjs = isNextjsAudit(
     (jsonData.repoAnalysis as { framework?: string } | undefined)?.framework,
@@ -150,6 +174,7 @@ function collectIssues(jsonData: Record<string, unknown>): { issues: IssueEntry[
   const issues: IssueEntry[] = [];
   for (const [key, detail] of Object.entries(details)) {
     if (isCrawlerError(key)) continue;
+    if (agenticApart && isAgenticFinding(key.replace(/<[^>]*>/g, ''), detail.kind)) continue;
     const count = detail.count ?? detail.examples?.length ?? 0;
     if (count === 0) continue;
 
@@ -339,8 +364,8 @@ interface ComparisonIssueEntry extends IssueEntry {
 }
 
 function getComparisonIssuesDetail(jsonData: Record<string, unknown>, comparison: ComparisonData) {
-  const originDetails = mergeNumericVariants(extractDetails(jsonData));
-  const compareDetails = mergeNumericVariants(extractDetails(comparison.compareJsonData));
+  const originDetails = reportDetails(jsonData);
+  const compareDetails = reportDetails(comparison.compareJsonData);
 
   const fixes = ScoreCalculator.getFixRecommendations();
   const isNextjs = isNextjsAudit(

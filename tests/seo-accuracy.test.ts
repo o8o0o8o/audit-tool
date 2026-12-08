@@ -16,6 +16,7 @@ import {
 import { DuplicateChecker } from '../lib/analyzers/site-wide/duplicate-checker';
 import { checkHreflangTargets } from '../lib/analyzers/site-wide/crawl-graph-checks';
 import { InternationalSEOValidator } from '../lib/analyzers/site-wide/international-seo-validator';
+import { KeywordCannibalisationAnalyzer } from '../lib/analyzers/site-wide/keyword-cannibalisation-analyzer';
 
 type Reported = { message: string; detail: string; severity: string };
 const collector = () => {
@@ -265,5 +266,67 @@ void describe('hreflang language groups', () => {
       [`${O}/de/blog`]: { url: `${O}/de/blog`, alternates: [{ hreflang: 'de', href: `${O}/de/blog` }] } as PageInfo,
     });
     assert.deepEqual(messages, ['Incomplete bidirectional hreflang links']);
+  });
+});
+
+// ─── 9. Keyword cannibalisation ignores brand, tagline and language versions ──
+
+void describe('keyword cannibalisation', () => {
+  const titled = (title: string, over: Partial<PageInfo> = {}) => ({ status: 200, title, ...over }) as PageInfo;
+  const P = 'https://www.plentific.com';
+  const keywordFindings = (pages: Record<string, PageInfo>) =>
+    KeywordCannibalisationAnalyzer.analyze(pages).issues.filter(
+      (i) => i.message === 'Multiple pages target the same keyword in their titles',
+    );
+
+  void it('a tagline after the brand in every title is not a shared keyword', () => {
+    const tagline = ' | Plentific - Property Maintenance Software';
+    const issues = keywordFindings({
+      [`${P}/repairs`]: titled(`Repairs management${tagline}`),
+      [`${P}/compliance`]: titled(`Compliance tracking${tagline}`),
+      [`${P}/planned-works`]: titled(`Planned works${tagline}`),
+      [`${P}/contractors`]: titled(`Contractor portal${tagline}`),
+    });
+    assert.deepEqual(
+      issues.map((i) => i.detail),
+      [],
+    );
+    assert.equal(
+      KeywordCannibalisationAnalyzer.stripTitleBoilerplate(
+        `Repairs management${tagline}`,
+        KeywordCannibalisationAnalyzer.detectTitleBoilerplate([
+          `Repairs management${tagline}`,
+          `Compliance tracking${tagline}`,
+          `Planned works${tagline}`,
+        ]),
+      ),
+      'Repairs management',
+    );
+  });
+
+  void it('a two-word brand spelling the domain is the brand', () => {
+    const kws = KeywordCannibalisationAnalyzer.extractKeywords('Crane hire | Acme Labs', new Set(['acmelabs']));
+    assert.ok(!kws.includes('acme labs'), kws.join(', '));
+    assert.ok(!kws.includes('acme'), kws.join(', '));
+    assert.ok(kws.includes('crane hire'));
+  });
+
+  void it('language versions of one page count once; two different pages still conflict', () => {
+    const A = 'https://www.acme.com';
+    const langs = [
+      { hreflang: 'en', href: `${A}/crane-hire-london` },
+      { hreflang: 'de', href: `${A}/de/crane-hire-london` },
+    ];
+    const one = keywordFindings({
+      [`${A}/crane-hire-london`]: titled('Heavy crane hire london', { alternates: langs }),
+      [`${A}/de/crane-hire-london`]: titled('Heavy crane hire london', { alternates: langs }),
+    });
+    assert.deepEqual(one, []);
+    const two = keywordFindings({
+      [`${A}/crane-hire-london`]: titled('Heavy crane hire london'),
+      [`${A}/crane-hire-london-2`]: titled('Heavy crane hire london today'),
+    });
+    assert.ok(two.length > 0);
+    assert.equal(two[0].pages, 2);
   });
 });

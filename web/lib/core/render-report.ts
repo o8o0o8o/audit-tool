@@ -15,7 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
-import { and, asc, eq, inArray, lt, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, lt, ne, sql } from 'drizzle-orm';
 import type { Db } from '../../db/client';
 import { auditDocuments, auditRunData, audits, pages, scores } from '../../db/schema';
 import type { FileStore } from '../platform/types';
@@ -71,6 +71,7 @@ export async function auditHistoryIds(db: Db, audit: AuditRow): Promise<string[]
         lt(audits.finishedAt, audit.finishedAt),
       ),
     )
+    .orderBy(desc(audits.finishedAt), desc(audits.id))
     .limit(30);
   return rows.map((r) => r.id);
 }
@@ -94,8 +95,9 @@ export async function auditHistory(db: Db, audit: AuditRow): Promise<HistoryEntr
         lt(audits.finishedAt, audit.finishedAt),
       ),
     )
-    .orderBy(asc(audits.finishedAt))
+    .orderBy(desc(audits.finishedAt), desc(audits.id))
     .limit(30);
+  earlier.reverse();
   if (!earlier.length) return [];
   const rows = await db
     .select()

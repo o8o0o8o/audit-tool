@@ -9,6 +9,7 @@ import type { HttpProbeFetcher } from '../lib/analyzers/site-checks/http-probe';
 import { SEVERITY } from '../lib/constants';
 import { CookieConsentAnalyzer } from '../lib/analyzers/security/cookie-consent-analyzer';
 import { SecurityAnalyzer, isSensitiveCookieName } from '../lib/analyzers/security/security-analyzer';
+import { SRIAnalyzer, needsSri } from '../lib/analyzers/security/sri-analyzer';
 import { parse } from 'node-html-parser';
 import type { ChromePage, PageInfo, ParsedPage } from '../lib/types';
 
@@ -248,5 +249,36 @@ void describe('cookie findings count only cookies that matter for the page', () 
     assert.strictEqual(isSensitiveCookieName('XSRF-TOKEN'), false);
     assert.strictEqual(isSensitiveCookieName('csrftoken'), false);
     assert.strictEqual(isSensitiveCookieName('sessionid'), true);
+  });
+});
+
+void describe('SRI is asked only where an integrity hash can work', () => {
+  const served = `<html><head>
+    <script src="https://www.googletagmanager.com/gtm.js?id=GTM-ABC1234"></script>
+    <script src="https://www.googletagmanager.com/gtag/js?id=G-ABCDEF1234"></script>
+    <script src="https://js.stripe.com/v3/"></script>
+    <script src="https://cdn.example.com/app.3f9a.js"></script>
+    <script src="/local.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/lodash@4.17.21/lodash.min.js"></script>
+  </head><body></body></html>`;
+  // GTM injected a third-party script at run time: it is in the rendered DOM only.
+  const rendered = parse(
+    served.replace('</body>', '<script src="https://cdn.vendor-widget.io/w.js"></script></body>'),
+  ) as unknown as ParsedPage;
+
+  void it('counts only versioned third-party files from the served HTML', () => {
+    const r = SRIAnalyzer.analyze(rendered, 'https://www.example.com/', served);
+    assert.strictEqual(r.info.externalScripts, 1);
+    assert.deepStrictEqual(
+      r.info.missingIntegrity.map((m) => m.src),
+      ['cdn.jsdelivr.net/lodash.min.js'],
+    );
+  });
+
+  void it('treats the same registrable domain as first party and skips vendor loaders', () => {
+    assert.strictEqual(needsSri('https://cdn.example.com/app.js', 'https://www.example.com/'), false);
+    assert.strictEqual(needsSri('https://js.stripe.com/v3/', 'https://www.example.com/'), false);
+    assert.strictEqual(needsSri('https://www.googletagmanager.com/gtag/js?id=G-1', 'https://www.example.com/'), false);
+    assert.strictEqual(needsSri('https://cdnjs.cloudflare.com/ajax/libs/x/1.0/x.js', 'https://www.example.com/'), true);
   });
 });

@@ -197,3 +197,61 @@ void describe('accessibility analyzer naming rules', () => {
     assert.strictEqual(a.interactive.linksWithoutText, 1);
   });
 });
+
+void describe('render-blocking resources', () => {
+  const JS: [string, string] = ['application/javascript', '/* js */'];
+  const CSS: [string, string] = ['text/css', 'body{}'];
+
+  void it('counts only parser-blocking <head> scripts and stylesheets', async () => {
+    const { ResourceOptimizationAnalyzer } =
+      await import('../lib/analyzers/performance/resource-optimization-analyzer');
+    const html = `<!doctype html><html><head>
+      <link rel="stylesheet" href="/main.css">
+      <script src="/head.js"></script>
+      <link rel="stylesheet" href="/print.css" media="print" onload="this.media='all'">
+      <link rel="preload" as="style" href="/late.css" onload="this.rel='stylesheet'">
+      <link rel="stylesheet" href="/wide.css" media="(min-width: 2000px)">
+      <script src="/legacy.js" nomodule></script>
+      <script src="/mod.js" type="module"></script>
+      <script src="/a.js" async></script><script src="/d.js" defer></script>
+      </head><body><p>x</p>
+      <script src="/b1.js"></script><script src="/b2.js"></script><script src="/b3.js"></script>
+      <script src="/b4.js"></script><script src="/b5.js"></script>
+      <script>for (const n of ['i1','i2','i3','i4','i5']) { const s = document.createElement('script'); s.src = '/' + n + '.js'; document.head.appendChild(s); }</script>
+      </body></html>`;
+    const scripts = ['head', 'legacy', 'mod', 'a', 'd', 'b1', 'b2', 'b3', 'b4', 'b5', 'i1', 'i2', 'i3', 'i4', 'i5'];
+    const assets = Object.fromEntries([
+      ...scripts.map((n) => [`/${n}.js`, JS] as const),
+      ...['main', 'print', 'late', 'wide'].map((n) => [`/${n}.css`, CSS] as const),
+    ]);
+    const r = await inBrowser(
+      html,
+      (page) => ResourceOptimizationAnalyzer.analyzeResourceOptimization(page, [], 'https://site.test/page'),
+      assets,
+    );
+    assert.strictEqual(r.renderBlocking.blockingScripts, 1);
+    assert.strictEqual(r.renderBlocking.blockingStyles, 1);
+    assert.deepStrictEqual(r.issues, []);
+  });
+
+  void it('still reports a <head> full of parser-blocking files', async () => {
+    const { ResourceOptimizationAnalyzer } =
+      await import('../lib/analyzers/performance/resource-optimization-analyzer');
+    const names = ['s1', 's2', 's3', 's4'];
+    const html = `<!doctype html><html><head>${names.map((n) => `<script src="/${n}.js"></script>`).join('')}
+      <link rel="stylesheet" href="/c1.css"><link rel="stylesheet" href="/c2.css"></head><body>x</body></html>`;
+    const assets = Object.fromEntries([
+      ...names.map((n) => [`/${n}.js`, JS] as const),
+      ['/c1.css', CSS] as const,
+      ['/c2.css', CSS] as const,
+    ]);
+    const r = await inBrowser(
+      html,
+      (page) => ResourceOptimizationAnalyzer.analyzeResourceOptimization(page, [], 'https://site.test/page'),
+      assets,
+    );
+    assert.strictEqual(r.renderBlocking.totalBlocking, 6);
+    assert.strictEqual(r.issues[0]?.message, 'Some pages have too many render-blocking resources');
+    assert.match(r.issues[0]!.detail!, /4 scripts, 2 styles/);
+  });
+});

@@ -319,3 +319,51 @@ void describe('Shadow DOM share', () => {
     assert.deepStrictEqual(WebComponentAnalyzer.analyzeSiteWide({ [PAGE]: page }).issues, []);
   });
 });
+
+void describe('LCP image preload', () => {
+  const HERO = 'https://site.test/img/hero-1200.jpg';
+  const findings = async (html: string, servedHtml?: string) => {
+    const { ResourceHintsAnalyzer, collectResourceHints } =
+      await import('../lib/analyzers/performance/resource-hints-analyzer');
+    const pageData = {
+      lcpUrl: HERO,
+      resourceHints: collectResourceHints(parse(html), PAGE, servedHtml),
+    } as unknown as PageInfo;
+    return {
+      page: ResourceHintsAnalyzer.analyze(pageData, PAGE).issues,
+      site: ResourceHintsAnalyzer.analyzeSiteWide({ [PAGE]: pageData }).issues,
+    };
+  };
+
+  void it('a preload with only imagesrcset counts', async () => {
+    const r = await findings(
+      '<head><link rel="preload" as="image" imagesrcset="/img/hero-600.jpg 600w, /img/hero-1200.jpg 1200w" imagesizes="100vw"></head>',
+    );
+    assert.deepStrictEqual(r.page, []);
+    assert.deepStrictEqual(r.site, []);
+  });
+
+  void it('an LCP <img fetchpriority="high"> or loading="eager" in the HTML needs no preload', async () => {
+    assert.deepStrictEqual((await findings('<img src="/img/hero-1200.jpg" fetchpriority="high">')).page, []);
+    assert.deepStrictEqual(
+      (await findings('<img src="/img/hero-600.jpg" srcset="/img/hero-1200.jpg 2x" loading="eager">')).page,
+      [],
+    );
+    // The served HTML decides when given.
+    assert.deepStrictEqual(
+      (await findings('<img src="/img/hero-1200.jpg">', '<img src="/img/hero-1200.jpg" fetchpriority="high">')).page,
+      [],
+    );
+  });
+
+  void it('an LCP image with no hint is reported at MEDIUM, and the site-wide finding carries the page count', async () => {
+    const r = await findings('<img src="/img/hero-1200.jpg">');
+    assert.deepStrictEqual(
+      r.page.map((i) => [i.message, i.severity]),
+      [['LCP image not preloaded', 'medium']],
+    );
+    assert.strictEqual(r.site[0]?.message, 'LCP images not preloaded across site');
+    assert.strictEqual(r.site[0]?.severity, 'medium');
+    assert.strictEqual(r.site[0]?.pages, 1);
+  });
+});

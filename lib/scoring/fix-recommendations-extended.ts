@@ -845,7 +845,7 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   },
   'LCP images not preloaded across site': {
     effort: '20 minutes',
-    fix: 'Add <link rel="preload"> for the LCP image in your shared head template so every page benefits.',
+    fix: 'Let the browser fetch the LCP image early: add fetchpriority="high" to the hero <img> in your shared template, or a <link rel="preload" as="image"> (with imagesrcset for responsive images) when the image is set from CSS or JavaScript.',
     example: '<link rel="preload" as="image" href="/hero.webp" fetchpriority="high">',
     resources: [
       { text: 'Preload LCP', url: 'https://web.dev/articles/optimize-lcp#optimize_when_the_resource_is_discovered' },

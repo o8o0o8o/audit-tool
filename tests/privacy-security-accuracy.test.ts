@@ -10,6 +10,15 @@ import { SEVERITY } from '../lib/constants';
 import { CookieConsentAnalyzer } from '../lib/analyzers/security/cookie-consent-analyzer';
 import { SecurityAnalyzer, isSensitiveCookieName } from '../lib/analyzers/security/security-analyzer';
 import { SRIAnalyzer, needsSri } from '../lib/analyzers/security/sri-analyzer';
+import {
+  duplicatePageViews,
+  findEmail,
+  findPii,
+  isPiiParam,
+  tagRuntimeIssues,
+  type Ga4Event,
+  type TagPageInput,
+} from '../lib/analyzers/analytics/tag-runtime-analyzer';
 import { parse } from 'node-html-parser';
 import type { ChromePage, PageInfo, ParsedPage } from '../lib/types';
 
@@ -280,5 +289,82 @@ void describe('SRI is asked only where an integrity hash can work', () => {
     assert.strictEqual(needsSri('https://js.stripe.com/v3/', 'https://www.example.com/'), false);
     assert.strictEqual(needsSri('https://www.googletagmanager.com/gtag/js?id=G-1', 'https://www.example.com/'), false);
     assert.strictEqual(needsSri('https://cdnjs.cloudflare.com/ajax/libs/x/1.0/x.js', 'https://www.example.com/'), true);
+  });
+});
+
+const ga4 = (params: Record<string, string>): Ga4Event => ({
+  tid: 'G-AAAA111111',
+  en: 'page_view',
+  host: 'region1.google-analytics.com',
+  params: { tid: 'G-AAAA111111', en: 'page_view', ...params },
+  dl: params.dl,
+});
+const ga4Hit = (q: string) => `https://region1.google-analytics.com/g/collect?v=2&tid=G-AAAA111111&${q}`;
+const tagInput = (requests: TagPageInput['requests']): TagPageInput => ({
+  url: 'https://www.ex.com/',
+  requests,
+  htmlGa4Ids: ['G-AAAA111111'],
+  htmlGtmIds: [],
+  anchors: [],
+  hasProductSchema: false,
+  consentToolDetected: false,
+});
+
+void describe('personal data in GA4 hits', () => {
+  void it('does not read image names like hero@2x.png as email addresses', () => {
+    assert.strictEqual(findPii(ga4({ dl: 'https://ex.com/', ep_img: 'https://ex.com/img/hero@2x.png' })), null);
+    assert.strictEqual(findEmail('logo@3x.webp and bundle@1.2.3.js'), null);
+    assert.strictEqual(findEmail('write to jane.doe@mail.com'), 'jane.doe@mail.com');
+  });
+
+  void it('counts session / auth / tel parameters only with values that look like a token or phone number', () => {
+    for (const dl of [
+      'https://ex.com/offers?session=spring',
+      'https://ex.com/login?auth=google',
+      'https://ex.com/contact?tel=yes',
+      'https://ex.com/reset?password=reset',
+    ])
+      assert.strictEqual(findPii(ga4({ dl })), null, dl);
+    assert.strictEqual(findPii(ga4({ dl: 'https://ex.com/?session=a8f3k29xLq0Zp4Rt7c' }))?.sample, 'session=…');
+    assert.strictEqual(findPii(ga4({ dl: 'https://ex.com/?tel=%2B49%20170%201234567' }))?.sample, 'tel=…');
+    assert.strictEqual(isPiiParam('email', 'jane@mail.com'), true);
+  });
+
+  void it('reports an email address in the page title as MEDIUM, with plain wording', () => {
+    const { issues } = tagRuntimeIssues(
+      tagInput({ [ga4Hit('en=page_view&dl=https%3A%2F%2Fwww.ex.com%2Fcontact&dt=Contact%20info%40ex.com')]: {} }),
+    );
+    const pii = issues.find((i) => i.message === 'Personal data sent to Google Analytics');
+    assert.strictEqual(pii?.severity, SEVERITY.MEDIUM);
+    assert.match(pii.detail ?? '', /email address in the page title/);
+  });
+
+  void it('keeps HIGH for an email address in the page URL', () => {
+    const { issues } = tagRuntimeIssues(
+      tagInput({ [ga4Hit('en=page_view&dl=https%3A%2F%2Fwww.ex.com%2Fthanks%3Femail%3Djane%40mail.com')]: {} }),
+    );
+    assert.strictEqual(
+      issues.find((i) => i.message === 'Personal data sent to Google Analytics')?.severity,
+      SEVERITY.HIGH,
+    );
+  });
+});
+
+void describe('duplicate GA4 page_view is counted per page location', () => {
+  void it('does not count a client-side redirect from / to /en/ as a duplicate', () => {
+    const events = [ga4({ dl: 'https://www.ex.com/' }), ga4({ dl: 'https://www.ex.com/en/' })];
+    assert.deepStrictEqual(duplicatePageViews(events), []);
+    const { issues } = tagRuntimeIssues(
+      tagInput({
+        [ga4Hit('en=page_view&dl=https%3A%2F%2Fwww.ex.com%2F')]: {},
+        [ga4Hit('en=page_view&dl=https%3A%2F%2Fwww.ex.com%2Fen%2F')]: {},
+      }),
+    );
+    assert.ok(!issues.some((i) => i.message === 'Duplicate GA4 page_view on page load'));
+  });
+
+  void it('still counts two page_views for the same location', () => {
+    const d = duplicatePageViews([ga4({ dl: 'https://www.ex.com/en/' }), ga4({ dl: 'https://www.ex.com/en/#top' })]);
+    assert.deepStrictEqual(d, [{ tid: 'G-AAAA111111', dl: 'https://www.ex.com/en/', count: 2 }]);
   });
 });

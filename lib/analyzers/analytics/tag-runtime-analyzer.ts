@@ -87,28 +87,94 @@ export function decodeGa4Events(requests: Record<string, TagRequest>): Ga4Event[
   return events;
 }
 
-const EMAIL = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
-const SECRET_KEYS =
-  /(?:^|[?&#;])(?:e-?mail|password|passwd|pwd|token|access_token|auth|session|ssn|phone|tel)=([^&#]+)/i;
+const EMAIL_G = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
+/** A file extension after "@": hero@2x.png, logo@3x.webp, bundle@1.2.3.js are file names, not addresses. */
+const FILE_TLD =
+  /\.(?:png|jpe?g|gif|webp|avif|svg|ico|bmp|tiff?|heic|js|mjs|css|map|json|xml|html?|php|aspx?|pdf|txt|mp4|webm|mov|mp3|wav|woff2?|ttf|otf|eot|zip|gz)$/i;
 
-function maskEmail(s: string): string {
-  return s.replace(new RegExp(EMAIL.source, 'gi'), (m) => `${m.slice(0, 2)}***@${m.split('@')[1]}`);
-}
-
-/** Returns the first personal-data hit in an event, or null. */
-export function findPii(e: Ga4Event): { field: string; sample: string } | null {
-  for (const [k, v] of Object.entries(e.params)) {
-    if (!v || k === 'tid' || k === 'cid' || k === 'sid') continue;
-    if (EMAIL.test(v)) return { field: k, sample: maskEmail(v).slice(0, 120) };
-    if ((k === 'dl' || k === 'dr' || k === 'dp' || k.startsWith('ep.page')) && SECRET_KEYS.test(v)) {
-      const key =
-        SECRET_KEYS.exec(v)?.[0]
-          .replace(/^[?&#;]/, '')
-          .split('=')[0] ?? '';
-      return { field: k, sample: `${key}=…` };
-    }
+/** The first email address in `s`, or null. Retina image names (`@2x`) and other file names are not addresses. */
+export function findEmail(s: string): string | null {
+  for (const m of s.matchAll(EMAIL_G)) {
+    const domain = m[0].split('@')[1];
+    if (/^\d+(?:\.\d+)?x\b/i.test(domain) || FILE_TLD.test(domain)) continue;
+    return m[0];
   }
   return null;
+}
+
+function maskEmail(s: string): string {
+  return s.replace(EMAIL_G, (m) => (findEmail(m) ? `${m.slice(0, 2)}***@${m.split('@')[1]}` : m));
+}
+
+const PII_PARAM = /^(?:e-?mail|password|passwd|pwd|token|access_token|auth|session|ssn|phone|tel)$/i;
+const NOT_A_PASSWORD = /^(?:reset|forgot(?:ten)?|change|new|true|false|0|1|yes|no)$/i;
+
+/**
+ * True when a URL parameter's value is personal data or a credential: an email address, a phone
+ * number, a token-like string, a password, a social security number. `?session=spring` or
+ * `?tel=yes` is an ordinary value.
+ */
+export function isPiiParam(key: string, value: string): boolean {
+  const k = key.toLowerCase();
+  const v = value.trim();
+  if (!v) return false;
+  if (/^e-?mail$/.test(k)) return !!findEmail(v);
+  if (k === 'phone' || k === 'tel') return /^\+?[\d\s().-]+$/.test(v) && v.replace(/\D/g, '').length >= 7;
+  if (k === 'ssn') return /^\d{3}-?\d{2}-?\d{4}$/.test(v);
+  if (/^(?:password|passwd|pwd)$/.test(k)) return !NOT_A_PASSWORD.test(v);
+  // token / access_token / auth / session: a long opaque string (or a JWT), not a word.
+  return /^eyJ[\w-]+\.[\w-]+/.test(v) || (/^[\w.~+/=-]{16,}$/.test(v) && /\d/.test(v) && /[a-z]/i.test(v));
+}
+
+/** The first personal-data parameter in a URL-like value, e.g. `token`, or null. */
+function piiParamIn(value: string): string | null {
+  let query = value;
+  const at = value.search(/[?#]/);
+  if (at >= 0) query = value.slice(at + 1);
+  for (const part of query.split(/[&#;?]/)) {
+    const i = part.indexOf('=');
+    if (i <= 0) continue;
+    const key = part.slice(0, i);
+    if (!PII_PARAM.test(key)) continue;
+    let v = part.slice(i + 1);
+    try {
+      v = decodeURIComponent(v.replace(/\+/g, ' '));
+    } catch {
+      /* keep raw */
+    }
+    if (isPiiParam(key, v)) return key;
+  }
+  return null;
+}
+
+/** GA4 parameters that carry the page title. */
+const TITLE_PARAMS = new Set(['dt', 'ep.page_title']);
+
+export interface PiiHit {
+  field: string;
+  sample: string;
+  /** Only an email address in the page title (often the business's own contact address). */
+  titleOnly: boolean;
+}
+
+/** Returns the most serious personal-data hit in an event, or null. */
+export function findPii(e: Ga4Event): PiiHit | null {
+  let titleHit: PiiHit | null = null;
+  for (const [k, v] of Object.entries(e.params)) {
+    if (!v || k === 'tid' || k === 'cid' || k === 'sid') continue;
+    const email = findEmail(v);
+    if (email) {
+      const hit = { field: k, sample: maskEmail(v).slice(0, 120), titleOnly: TITLE_PARAMS.has(k) };
+      if (!hit.titleOnly) return hit;
+      titleHit ??= hit;
+      continue;
+    }
+    if (k === 'dl' || k === 'dr' || k === 'dp' || k.startsWith('ep.page')) {
+      const key = piiParamIn(v);
+      if (key) return { field: k, sample: `${key}=…`, titleOnly: false };
+    }
+  }
+  return titleHit;
 }
 
 export interface TagPageInput {
@@ -165,6 +231,46 @@ export function readDataLayerFacts(): DataLayerFacts {
 }
 
 const link = (u: string) => `<a href="${escapeHtml(u)}">${escapeHtml(u)}</a>`;
+
+export interface DuplicatePageView {
+  tid: string;
+  /** The page location both hits report (empty when the hits carry none). */
+  dl: string;
+  count: number;
+}
+
+/** Page location without its fragment, for comparing page_view hits. */
+function pageLocationKey(dl: string | undefined): string {
+  if (!dl) return '';
+  try {
+    const u = new URL(dl);
+    u.hash = '';
+    return u.href;
+  } catch {
+    return dl.split('#')[0];
+  }
+}
+
+/**
+ * page_view hits sent more than once to one property for one page location. Two page_views for
+ * different locations (a client-side redirect from / to /en/) are two page views, not a duplicate.
+ */
+export function duplicatePageViews(events: Ga4Event[]): DuplicatePageView[] {
+  const counts = new Map<string, DuplicatePageView>();
+  for (const e of events) {
+    if (e.en !== 'page_view') continue;
+    const tid = e.tid.toUpperCase();
+    const dl = pageLocationKey(e.dl);
+    const key = `${tid} ${dl}`;
+    const entry = counts.get(key) ?? { tid, dl, count: 0 };
+    entry.count++;
+    counts.set(key, entry);
+  }
+  return [...counts.values()].filter((d) => d.count > 1);
+}
+
+export const describeDuplicate = (d: DuplicatePageView) =>
+  `${escapeHtml(d.tid)} received ${d.count} page_view hits${d.dl ? ` for ${escapeHtml(d.dl)}` : ''}`;
 
 /** `dataLayer = [...]` (not `|| []`) written after the GTM snippet in the served HTML. */
 export function dataLayerOverwrittenAfterGtm(html: string): boolean {
@@ -267,11 +373,11 @@ export function tagRuntimeIssues(input: TagPageInput): { issues: Issue[]; info: 
       severity: SEVERITY.LOW,
     });
   }
-  const dupes = Object.entries(pvByTid).filter(([, n]) => n > 1);
+  const dupes = duplicatePageViews(events);
   if (dupes.length) {
     issues.push({
       message: 'Duplicate GA4 page_view on page load',
-      detail: `${dupes.map(([t, n]) => `${escapeHtml(t)} received ${n} page_view hits`).join('; ')} for one page load, usually a hard-coded gtag.js plus a GA4 tag in GTM. Sessions and page views are inflated and engagement metrics skewed.`,
+      detail: `${dupes.map(describeDuplicate).join('; ')} for one page load, usually a hard-coded gtag.js plus a GA4 tag in GTM. Sessions and page views are inflated and engagement metrics skewed.`,
       severity: SEVERITY.HIGH,
     });
   }
@@ -287,16 +393,29 @@ export function tagRuntimeIssues(input: TagPageInput): { issues: Issue[]; info: 
       severity: SEVERITY.MEDIUM,
     });
   }
+  // The most serious hit on the page: personal data in a URL or event beats an email address
+  // in the page title (usually the business's own contact address, shown on a contact page).
+  let piiHit: { e: Ga4Event; pii: PiiHit } | null = null;
   for (const e of events) {
     const pii = findPii(e);
-    if (pii) {
-      issues.push({
-        message: 'Personal data sent to Google Analytics',
-        detail: `A ${escapeHtml(e.en)} hit to ${escapeHtml(e.tid)} contains personal data in <code>${escapeHtml(pii.field)}</code> (${escapeHtml(pii.sample)}). Google Analytics terms forbid sending PII; strip it from URLs, titles and event parameters.`,
-        severity: SEVERITY.HIGH,
-      });
-      break;
-    }
+    if (pii && (!piiHit || (piiHit.pii.titleOnly && !pii.titleOnly))) piiHit = { e, pii };
+    if (piiHit && !piiHit.pii.titleOnly) break;
+  }
+  if (piiHit) {
+    const { e, pii } = piiHit;
+    issues.push(
+      pii.titleOnly
+        ? {
+            message: 'Personal data sent to Google Analytics',
+            detail: `A ${escapeHtml(e.en)} hit to ${escapeHtml(e.tid)} has an email address in the page title (<code>${escapeHtml(pii.field)}</code>: ${escapeHtml(pii.sample)}). If it is a person's address, Google Analytics terms forbid sending it; a shared business address is less sensitive, but keep email addresses out of page titles.`,
+            severity: SEVERITY.MEDIUM,
+          }
+        : {
+            message: 'Personal data sent to Google Analytics',
+            detail: `A ${escapeHtml(e.en)} hit to ${escapeHtml(e.tid)} contains personal data in <code>${escapeHtml(pii.field)}</code> (${escapeHtml(pii.sample)}). Google Analytics terms forbid sending PII; strip it from URLs, titles and event parameters.`,
+            severity: SEVERITY.HIGH,
+          },
+    );
   }
 
   // Meta Pixel

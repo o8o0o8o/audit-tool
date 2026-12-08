@@ -15,7 +15,12 @@
 import { SEVERITY } from '../../constants';
 import type { Issue } from '../../types';
 import { escapeHtml } from '../../reports/html-utils';
-import { decodeGa4Events, type TagRequest } from '../analytics/tag-runtime-analyzer';
+import {
+  decodeGa4Events,
+  describeDuplicate,
+  duplicatePageViews,
+  type TagRequest,
+} from '../analytics/tag-runtime-analyzer';
 import { orgDomain, type SiteCheckResult, type SiteProbeResult } from './site-checks-types';
 
 interface ProbeRequest {
@@ -110,13 +115,12 @@ export class TagBehaviorProbe {
         return { issues, checks };
       }
 
-      const views: Record<string, number> = {};
-      initial.filter((e) => e.en === 'page_view').forEach((e) => (views[e.tid] = (views[e.tid] ?? 0) + 1));
-      const dupes = Object.entries(views).filter(([, n]) => n > 1);
+      // Per property and page location: / redirecting to /en/ in the browser sends two page views.
+      const dupes = duplicatePageViews(initial);
       if (dupes.length) {
         issues.push({
           message: 'Duplicate GA4 page_view on page load',
-          detail: `On ${escapeHtml(homeUrl)}, ${dupes.map(([t, n]) => `${escapeHtml(t)} received ${n} page_view hits`).join('; ')} within 6 s of one load (often a second gtag config call, or gtag.js plus a GA4 tag in GTM). Page views and sessions are inflated.`,
+          detail: `On ${escapeHtml(homeUrl)}, ${dupes.map(describeDuplicate).join('; ')} within 6 s of one load (often a second gtag config call, or gtag.js plus a GA4 tag in GTM). Page views and sessions are inflated.`,
           severity: SEVERITY.HIGH,
         });
       }

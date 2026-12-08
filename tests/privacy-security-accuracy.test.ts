@@ -7,7 +7,10 @@ import { ConsentModeAnalyzer, type ConsentState } from '../lib/analyzers/analyti
 import { CorsProbe } from '../lib/analyzers/site-checks/cors-probe';
 import type { HttpProbeFetcher } from '../lib/analyzers/site-checks/http-probe';
 import { SEVERITY } from '../lib/constants';
-import type { PageInfo } from '../lib/types';
+import { CookieConsentAnalyzer } from '../lib/analyzers/security/cookie-consent-analyzer';
+import { SecurityAnalyzer, isSensitiveCookieName } from '../lib/analyzers/security/security-analyzer';
+import { parse } from 'node-html-parser';
+import type { ChromePage, PageInfo, ParsedPage } from '../lib/types';
 
 const csp = (policy: string) =>
   CSPQualityAnalyzer.analyze({ responseHeaders: { 'content-security-policy': policy } } as unknown as PageInfo, '');
@@ -154,5 +157,96 @@ void describe('credentialed CORS reflection depends on cookies', () => {
     assert.strictEqual(finding(crawled)?.severity, SEVERITY.HIGH);
     const elsewhere = await CorsProbe.probe('https://ex.com', [], reflecting(), ['.doubleclick.net']);
     assert.strictEqual(finding(elsewhere)?.severity, SEVERITY.MEDIUM);
+  });
+});
+
+interface FakeCookie {
+  name: string;
+  domain: string;
+  secure?: boolean;
+  httpOnly?: boolean;
+  sameSite?: string;
+  expires?: number;
+}
+
+/** A Playwright page stand-in whose cookie jar honours the URL filter like the real one. */
+function cookiePage(pageUrl: string, jar: FakeCookie[], asked: string[][] = [], frameUrls: string[] = []): ChromePage {
+  const reaches = (c: FakeCookie, u: string) => {
+    const host = new URL(u).hostname;
+    const d = c.domain.replace(/^\./, '');
+    return host === d || host.endsWith(`.${d}`);
+  };
+  return {
+    url: () => pageUrl,
+    frames: () => [pageUrl, ...frameUrls].map((u) => ({ url: () => u })),
+    evaluate: async () => false,
+    context: () => ({
+      cookies: async (urls?: string[]) => {
+        asked.push(urls ?? []);
+        const full = jar.map((c) => ({ secure: true, httpOnly: false, sameSite: 'Lax', expires: -1, ...c }));
+        return urls?.length ? full.filter((c) => urls.some((u) => reaches(c, u))) : full;
+      },
+    }),
+  } as unknown as ChromePage;
+}
+
+const emptyPage = parse(
+  '<html><head></head><body><footer><a href="/privacy">Privacy policy</a></footer></body></html>',
+);
+
+void describe('cookie findings count only cookies that matter for the page', () => {
+  void it('does not count CDN and load-balancer cookies as third-party cookies needing consent', async () => {
+    const page = cookiePage(
+      'https://www.ex.com/',
+      [
+        { name: '__cf_bm', domain: '.vimeo.com' },
+        { name: 'cf_clearance', domain: '.cdn-provider.net' },
+        { name: 'AWSALBCORS', domain: 'api.partner.io' },
+        { name: 'visitor', domain: '.ex.com' }, // same site: first party
+      ],
+      [],
+      ['https://player.vimeo.com/v', 'https://x.cdn-provider.net/', 'https://api.partner.io/w'],
+    );
+    const r = await CookieConsentAnalyzer.analyze(page, emptyPage as unknown as ParsedPage, [], 'https://www.ex.com/');
+    assert.strictEqual(r.consentData.thirdPartyCookies, 0);
+    assert.ok(!r.warnings.some((w) => w.message === 'Third-party cookies without consent'));
+  });
+
+  void it('still reports a third-party tracking cookie, by name', async () => {
+    const page = cookiePage(
+      'https://www.ex.com/',
+      [
+        { name: '__cf_bm', domain: '.vimeo.com' },
+        { name: 'IDE', domain: '.doubleclick.net' },
+      ],
+      [],
+      ['https://player.vimeo.com/video/1', 'https://googleads.g.doubleclick.net/pagead/x'],
+    );
+    const r = await CookieConsentAnalyzer.analyze(page, emptyPage as unknown as ParsedPage, [], 'https://www.ex.com/');
+    const w = r.warnings.find((x) => x.message === 'Third-party cookies without consent');
+    assert.ok(w?.detail?.includes('IDE (.doubleclick.net)'));
+    assert.ok(!w?.detail?.includes('__cf_bm'));
+  });
+
+  void it("security check reads only the page's own cookies and lets CSRF tokens be readable by scripts", async () => {
+    const asked: string[][] = [];
+    const page = cookiePage(
+      'https://www.ex.com/a',
+      [
+        { name: 'XSRF-TOKEN', domain: 'www.ex.com', httpOnly: false },
+        { name: 'session_id', domain: '.other-site.com', secure: false }, // another host in the shared jar
+        { name: 'auth_token', domain: '.ex.com', httpOnly: false },
+      ],
+      asked,
+    );
+    const r = await SecurityAnalyzer.analyzeSecurity(page, emptyPage as unknown as ParsedPage, 'https://www.ex.com/a');
+    assert.deepStrictEqual(asked, [['https://www.ex.com/a']]);
+    assert.deepStrictEqual(
+      (r.insecureCookieDetails as { name: string }[]).map((d) => d.name),
+      ['auth_token'],
+    );
+    assert.strictEqual(isSensitiveCookieName('XSRF-TOKEN'), false);
+    assert.strictEqual(isSensitiveCookieName('csrftoken'), false);
+    assert.strictEqual(isSensitiveCookieName('sessionid'), true);
   });
 });

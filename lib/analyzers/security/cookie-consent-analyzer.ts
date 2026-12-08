@@ -7,6 +7,7 @@ import { SEVERITY, THRESHOLDS } from '../../constants';
 import { detectImportantPageLinks } from '../../utils';
 import type { Issue, ChromePage, ParsedPage, PageInfo, ConsentData, NetworkRequest } from '../../types';
 import { withPages } from '../../utils/page-links';
+import { orgDomain } from '../site-checks/site-checks-types';
 
 interface CookieInfo {
   name: string;
@@ -36,6 +37,19 @@ const CONSENT_ACTION_RE =
  * was tightened to remove. A genuine consent banner is a div/aside/section/dialog.
  */
 const BANNER_CONTAINER_TAGS = new Set(['div', 'aside', 'section', 'dialog', 'form']);
+
+/**
+ * Cookies that need no consent: CDN / bot-protection and load-balancer cookies (Cloudflare,
+ * AWS, Akamai, Imperva, Azure, DataDome) and the consent tools' own records of the visitor's
+ * choice. ePrivacy exempts what is strictly necessary to deliver the page or to remember a choice.
+ */
+const STRICTLY_NECESSARY_COOKIE =
+  /^(?:__cf_bm|cf_clearance|__cfruid|_cfuvid|__cflb|cf_chl_.*|cf_ob_info|cf_use_ob|awsalb|awsalbcors|awsalbtg|awsalbtgcors|awselb|awselbcors|ak_bmsc|bm_sz|bm_sv|bm_mi|_abck|incap_ses_.*|visid_incap_.*|nlbi_.*|arraffinity|arraffinitysamesite|datadome|__ddg\d*_?|optanonconsent|optanonalertboxclosed|cookieconsent|cookieconsent_status|cookieyes-consent|cookiescriptconsent|cmplz_.*|didomi_token|euconsent(?:-v2)?|uc_settings|usercentrics.*|_sp_v1_.*|consentuuid|borlabs-cookie|moove_gdpr_popup|cookielawinfo-.*|viewed_cookie_policy|cky-consent)$/i;
+
+/** True for a cookie that is strictly necessary and needs no consent (see STRICTLY_NECESSARY_COOKIE). */
+export function isStrictlyNecessaryCookie(name: string): boolean {
+  return STRICTLY_NECESSARY_COOKIE.test(name);
+}
 
 /** Lower-cased script/link URLs plus element ids and classes, newline-joined, for CMP fingerprinting. */
 export function consentMarkupIdentifiers(parsedPage: ParsedPage): string {
@@ -233,9 +247,14 @@ class CookieConsentAnalyzer {
 
     // Third-party cookies without consent
     if (consentData.thirdPartyCookies > 0 && !consentData.hasConsentBanner) {
+      const names = cookieAnalysis.cookies
+        .filter((c) => c.isThirdParty && !isStrictlyNecessaryCookie(c.name))
+        .slice(0, 5)
+        .map((c) => `${c.name} (${c.domain})`)
+        .join(', ');
       warnings.push({
         message: 'Third-party cookies without consent',
-        detail: `<a href="${url}">${url}</a> has ${consentData.thirdPartyCookies} third-party cookie(s) without a consent mechanism.`,
+        detail: `<a href="${url}">${url}</a> has ${consentData.thirdPartyCookies} third-party cookie(s) without a consent mechanism: ${names}. Strictly necessary cookies (CDN bot checks, load balancers) are not counted.`,
         severity: SEVERITY.MEDIUM,
       });
     }
@@ -312,7 +331,8 @@ class CookieConsentAnalyzer {
 
         // A banner offers a consent choice. Without that, a sticky table of contents in an
         // article about cookie consent matched on its words alone.
-        const ACTION = /^(accept|accept all|allow|allow all|agree|i agree|ok|got it|reject|reject all|decline|deny|manage|customi[sz]e|preferences|settings)\b/i;
+        const ACTION =
+          /^(accept|accept all|allow|allow all|agree|i agree|ok|got it|reject|reject all|decline|deny|manage|customi[sz]e|preferences|settings)\b/i;
         for (const el of elements) {
           const style = getComputedStyle(el);
           // Check if visible and fixed/sticky (common for banners)
@@ -321,9 +341,9 @@ class CookieConsentAnalyzer {
             if (rect.width === 0 || rect.height === 0 || style.visibility === 'hidden') continue;
             const text = el.textContent.toLowerCase();
             if (!keywords.some((k) => text.includes(k)) || text.length >= 2000) continue;
-            const hasAction = Array.from(el.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"]')).some(
-              (b) => ACTION.test(((b as HTMLElement).innerText || (b as HTMLInputElement).value || '').trim()),
-            );
+            const hasAction = Array.from(
+              el.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"]'),
+            ).some((b) => ACTION.test(((b as HTMLElement).innerText || (b as HTMLInputElement).value || '').trim()));
             if (hasAction) return true;
           }
         }
@@ -360,10 +380,13 @@ class CookieConsentAnalyzer {
 
       let thirdParty = 0;
       const pageHost = new URL(chromePage.url()).hostname;
+      const pageSite = orgDomain(pageHost);
 
       const cookieList = cookies.map((cookie) => {
-        const isThirdParty = !cookie.domain.includes(pageHost) && !pageHost.includes(cookie.domain.replace(/^\./, ''));
-        if (isThirdParty) thirdParty++;
+        // Third party = another registrable domain (cdn.example.com is the site's own on www.example.com).
+        const isThirdParty = orgDomain(cookie.domain.replace(/^\./, '')) !== pageSite;
+        // Strictly necessary cookies (a CDN's bot check, a load balancer) need no consent.
+        if (isThirdParty && !isStrictlyNecessaryCookie(cookie.name)) thirdParty++;
 
         return {
           name: cookie.name,

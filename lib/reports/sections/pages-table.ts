@@ -26,6 +26,7 @@ import type {
   ContentQualityAnalysis,
   ComparisonData,
 } from '../../types';
+import { pageStatus } from '../../utils/page-status';
 
 interface CrUXMetric {
   percentiles?: { p75?: number };
@@ -1133,7 +1134,7 @@ function extractPageValues(p: PageInfo | undefined, incomingLinks: Record<string
       ? ((pWcs as { main?: number }).main ?? null)
       : null;
 
-  const status = (p.status ?? p.statusCode ?? 0) as number;
+  const status = (pageStatus(p) ?? 0) as number;
   const incomingCount = (incomingLinks[p.url]?.length || p.incomingLinksCount) ?? 0;
 
   // Canonical symbol

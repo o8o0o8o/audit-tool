@@ -1,4 +1,5 @@
 import { FAILURE_CATEGORIES } from '../crawler/resilience';
+import { pageStatus } from './page-status';
 
 export interface PageCounts {
   /** Pages stored by the crawl (have a page record). */
@@ -29,7 +30,7 @@ export function computePageCounts(
   let successful = 0;
   for (const url of urls) {
     const page = pageMap[url];
-    const code = Number(page?.status ?? page?.statusCode);
+    const code = Number(pageStatus(page));
     if (code === 200) successful++;
   }
 

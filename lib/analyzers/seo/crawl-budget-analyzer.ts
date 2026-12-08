@@ -7,6 +7,7 @@ import { SEVERITY } from '../../constants';
 import { getLetterGrade, hasRobotsDirective } from '../../utils';
 import type { Issue, PageInfo } from '../../types';
 import { withPages } from '../../utils/page-links';
+import { pageStatus } from '../../utils/page-status';
 
 class CrawlBudgetAnalyzer {
   /**
@@ -69,7 +70,7 @@ class CrawlBudgetAnalyzer {
       const isIndexable = this.isPageIndexable(pageData);
       if (isIndexable) {
         stats.indexablePages++;
-      } else if (Number(pageData.statusCode ?? pageData.status ?? 200) < 300) {
+      } else if (Number(pageStatus(pageData) ?? 200) < 300) {
         // Error and redirect URLs have their own findings below; counting them
         // here inflates "non-indexable" with broken links.
         stats.nonIndexablePages++;
@@ -83,7 +84,7 @@ class CrawlBudgetAnalyzer {
       }
 
       // Check errors
-      const statusCode = pageData.statusCode ?? pageData.status;
+      const statusCode = pageStatus(pageData);
       if (statusCode !== undefined && statusCode >= 400 && statusCode < 500) {
         stats.errors['4xx']++;
         stats.errors.total++;
@@ -273,7 +274,7 @@ class CrawlBudgetAnalyzer {
     }
 
     // Check status code
-    const status = pageData.statusCode ?? pageData.status;
+    const status = pageStatus(pageData);
     if (status && (status < 200 || status >= 300)) {
       return false;
     }

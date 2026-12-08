@@ -1,5 +1,6 @@
 import { THRESHOLDS, GENERIC_ANCHORS } from '../../constants';
 import { getHostname, calcPercent } from '../../utils';
+import { pageStatus } from '../../utils/page-status';
 import type { ChromePage, ParsedPage, PageInfo } from '../../types';
 
 class LinkQualityAnalyzer {
@@ -130,11 +131,11 @@ class LinkQualityAnalyzer {
     // Check broken links by looking at already crawled pages
     for (const link of linkElements) {
       if (link.isInternal && allPages[link.href]) {
-        const targetPage = allPages[link.href];
-        if (targetPage.statusCode && targetPage.statusCode >= 400) {
+        const status = pageStatus(allPages[link.href]);
+        if (status && status >= 400) {
           linkAnalysis.brokenLinks.push({
             href: link.href,
-            statusCode: targetPage.statusCode,
+            statusCode: status,
             anchorText: link.anchorText,
           });
         }

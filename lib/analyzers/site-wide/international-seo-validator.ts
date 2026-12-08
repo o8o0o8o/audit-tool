@@ -1,6 +1,7 @@
 import { SEVERITY } from '../../constants';
 import { formatUrlList, calcPercent, incrementCounter, escapeHtml } from '../../utils';
 import type { Issue, PageInfo } from '../../types';
+import { pageStatus } from '../../utils/page-status';
 
 /**
  * Site-wide International SEO Validator
@@ -13,7 +14,7 @@ import type { Issue, PageInfo } from '../../types';
 export function declaredLanguages(allPages: Record<string, PageInfo>): string[] {
   const counts = new Map<string, number>();
   for (const page of Object.values(allPages)) {
-    if ((page.status ?? page.statusCode) !== 200) continue;
+    if (pageStatus(page) !== 200) continue;
     const lang = String(page.internationalSEO?.langAttribute ?? '').trim().toLowerCase().split(/[-_]/)[0];
     if (/^[a-z]{2,3}$/.test(lang)) counts.set(lang, (counts.get(lang) ?? 0) + 1);
   }

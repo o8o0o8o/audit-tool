@@ -14,6 +14,7 @@ import { SEVERITY } from '../../constants';
 import type { Issue, PageInfo } from '../../types';
 import { escapeHtml } from '../../reports/html-utils';
 import { xRobotsDirectives } from '../../utils';
+import { pageStatus as storedStatus } from '../../utils/page-status';
 
 export const CRAWL_GRAPH_MESSAGES = {
   canonicalLoop: 'Canonical loop between pages',
@@ -85,7 +86,7 @@ function sameUrl(a: string, b: string): boolean {
 }
 
 export function pageStatus(page: PageInfo): number | undefined {
-  const s = page.statusCode ?? page.status ?? page.indexability?.statusCode;
+  const s = storedStatus(page) ?? page.indexability?.statusCode;
   return typeof s === 'number' && s > 0 ? s : undefined;
 }
 

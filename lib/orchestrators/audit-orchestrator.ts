@@ -163,6 +163,7 @@ import { DNSIPv6Analyzer } from '../analyzers/performance/dns-ipv6-analyzer';
 import { normalizeUrlForComparison } from '../utils';
 import { discoveryPassUrls, recordUrlsLeft } from '../crawler/page-cap';
 import { isMaskedUrl } from '../crawler/crawler-engine';
+import { pageStatus } from '../utils/page-status';
 
 /**
  * Total pages this run actually attempted — success + error, across both the
@@ -643,7 +644,7 @@ class AuditOrchestrator {
 
     for (const url of sitemapUrls) {
       const page = pages[url];
-      const status = page?.statusCode ?? page?.status;
+      const status = pageStatus(page);
       if (!status || typeof status !== 'number') {
         buckets.notCrawled.push(url);
         continue;

@@ -367,3 +367,60 @@ void describe('LCP image preload', () => {
     assert.strictEqual(r.site[0]?.pages, 1);
   });
 });
+
+void describe('unused code: first-party bytes decide', () => {
+  /** A page whose coverage client reports these scripts (length / unused in characters, wire = ×0.3). */
+  const coverage = async (scripts: { url: string; length: number; unused: number }[]) => {
+    const { CodeCoverageAnalyzer } = await import('../lib/analyzers/performance/code-coverage-analyzer');
+    const client = {
+      send: async (method: string) => {
+        if (method === 'Profiler.takePreciseCoverage') {
+          return {
+            result: scripts.map((s) => ({
+              url: s.url,
+              functions: [
+                {
+                  ranges: [
+                    { startOffset: 0, endOffset: s.length, count: 1 },
+                    { startOffset: 0, endOffset: s.unused, count: 0 },
+                  ],
+                },
+              ],
+            })),
+          };
+        }
+        if (method === 'CSS.stopRuleUsageTracking') return { ruleUsage: [] };
+        return {};
+      },
+      detach: async () => {},
+      on: () => {},
+    };
+    const page = { __coverageClient: client, __cssStyleSheets: new Map(), evaluate: async () => ({}) };
+    const r = await CodeCoverageAnalyzer.analyze(page as never, [], 'https://www.site.test/page');
+    return [...r.issues, ...r.warnings];
+  };
+
+  void it('third-party tags cannot push a page over the "Large amount of unused code" threshold', async () => {
+    const fs = await coverage([
+      { url: 'https://www.site.test/app.js', length: 1_000_000, unused: 900_000 },
+      { url: 'https://www.googletagmanager.com/gtm.js', length: 3_000_000, unused: 2_700_000 },
+    ]);
+    assert.ok(!fs.some((f) => f.message === 'Large amount of unused code'));
+    assert.ok(fs.some((f) => f.message === 'High percentage of unused JavaScript'));
+  });
+
+  void it('own code over the threshold is reported once, naming third-party bytes apart', async () => {
+    const fs = await coverage([
+      { url: 'https://static.site.test/app.js', length: 2_000_000, unused: 1_900_000 },
+      { url: 'https://www.googletagmanager.com/gtm.js', length: 1_000_000, unused: 900_000 },
+    ]);
+    assert.deepStrictEqual(
+      fs.map((f) => [f.message, f.severity]),
+      [['Large amount of unused code', 'high']],
+    );
+    assert.match(fs[0]!.detail!, /site's own JavaScript and CSS/);
+    assert.match(fs[0]!.detail!, /Third-party .*\(www\.googletagmanager\.com\), not counted here/);
+    assert.match(fs[0]!.detail!, /app\.js/);
+    assert.doesNotMatch(fs[0]!.detail!, /gtm\.js/);
+  });
+});

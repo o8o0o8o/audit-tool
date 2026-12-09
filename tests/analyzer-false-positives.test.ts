@@ -7,7 +7,9 @@ import { EXTENDED_FIX_RECOMMENDATIONS } from '../lib/scoring/fix-recommendations
 import { nextjsOverrideFor } from '../lib/scoring/nextjs-recommendations';
 import { RobotsParser, blockingRule, cssJsBlockedIssue, robotsBlockedAssets } from '../lib/parsers/robots-parser';
 import { SEVERITY } from '../lib/constants';
-import type { Issue, PageInfo } from '../lib/types';
+import { AgenticBrowsingAnalyzer } from '../lib/analyzers/agentic/agentic-browsing-analyzer';
+import { runAgenticChecks } from '../lib/analyzers/agentic/agentic-checks';
+import type { ChromePage, Issue, PageInfo } from '../lib/types';
 
 const tagPage = (o: { ga4?: string[]; gtm?: string[]; hits?: string[] }): PageInfo =>
   ({
@@ -92,5 +94,43 @@ void describe('CSS/JS files may be blocked', () => {
   void it('a $ rule anchors the end of the path', () => {
     assert.strictEqual(blockingRule('/app.js?v=1', { allow: [], disallow: ['/*.js$'] }), null);
     assert.strictEqual(blockingRule('/app.js', { allow: [], disallow: ['/*.js$'] }), '/*.js$');
+  });
+});
+
+async function withPage<T>(html: string, fn: (page: ChromePage) => Promise<T>): Promise<T> {
+  const { chromium } = await import('playwright');
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 414, height: 896 } });
+    await context.addInitScript({ content: 'window.__name = window.__name || function (f) { return f; };' });
+    const page = await context.newPage();
+    await page.setContent(html, { waitUntil: 'load' });
+    return await fn(page as unknown as ChromePage);
+  } finally {
+    await browser.close();
+  }
+}
+
+void describe('Form inputs without a label: computed visibility', () => {
+  const html = `<!doctype html><html><head><style>
+      .swatch-input { display: none; }
+      .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+      .ghost { opacity: 0; }
+      .chip { display: inline-block; width: 24px; height: 24px; background: #c00; }
+    </style></head><body>
+      <input type="radio" class="swatch-input" id="swatch-1" name="color">
+      <input type="radio" class="sr" id="swatch-2" name="color2"><label for="swatch-2" class="chip"></label>
+      <input type="radio" class="ghost" id="lonely" name="x">
+      <input type="text" id="visible-unlabelled">
+    </body></html>`;
+
+  void it('leaves out fields hidden by a stylesheet or hidden behind the label the visitor clicks', async () => {
+    const data = await withPage(html, (page) => AgenticBrowsingAnalyzer.analyze(page, 'https://ex.com/', html));
+    assert.deepStrictEqual(data.checks.formLabels.offenders, ['<input#lonely>', '<input#visible-unlabelled>']);
+  });
+
+  void it('without computed hints the markup-only rule still applies', () => {
+    const offenders = runAgenticChecks(html).checks.formLabels.offenders;
+    assert.ok(offenders.includes('<input#swatch-1>'));
   });
 });

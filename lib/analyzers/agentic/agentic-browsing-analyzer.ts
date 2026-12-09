@@ -51,7 +51,37 @@ async function collectHints(chromePage: ChromePage): Promise<ComputedHints> {
         // selector the DOM API cannot query
       }
     }
-    return { pointerSelectors: [...pointer].slice(0, 50), hoverOnlySelectors: [...hoverOnly].slice(0, 50) };
+    // Form fields no visitor meets, from the computed style: not rendered (display:none on it or an
+    // ancestor, visibility:hidden), or visually hidden (opacity 0, 1px or clipped) while a rendered
+    // <label for> is the control the visitor clicks (colour swatches, styled radios). Keyed like
+    // fieldKey in agentic-checks.ts; a key without an id counts only when every field with it is unseen.
+    const rendered = (el: Element) => el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible';
+    const visuallyHidden = (el: Element) => {
+      const r = el.getBoundingClientRect();
+      if (r.width <= 1 && r.height <= 1) return true;
+      for (let n: Element | null = el; n; n = n.parentElement) {
+        const cs = getComputedStyle(n);
+        if (cs.opacity === '0') return true;
+        if (n === el && (/rect\(\s*0/.test(cs.clip) || /inset\(\s*50%/.test(cs.clipPath))) return true;
+      }
+      return false;
+    };
+    const unseenByKey = new Map<string, boolean>();
+    for (const el of Array.from(document.querySelectorAll('input, select, textarea')).slice(0, 2000)) {
+      const id = el.getAttribute('id');
+      const key = id ? `#${id}` : `${describe(el)}|${el.getAttribute('name') ?? ''}`;
+      let unseen = !rendered(el);
+      if (!unseen && id && visuallyHidden(el)) {
+        unseen = Array.from(document.querySelectorAll(`label[for="${CSS.escape(id)}"]`)).some(rendered);
+      }
+      unseenByKey.set(key, (unseenByKey.get(key) ?? true) && unseen);
+    }
+    const unseenFields = [...unseenByKey].filter(([, unseen]) => unseen).map(([key]) => key);
+    return {
+      pointerSelectors: [...pointer].slice(0, 50),
+      hoverOnlySelectors: [...hoverOnly].slice(0, 50),
+      unseenFields: unseenFields.slice(0, 1000),
+    };
   });
 }
 

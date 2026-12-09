@@ -22,15 +22,17 @@ import {
   slimAuditRow,
 } from '../../web/lib/mcp/thrift';
 import type { LeadSummaryRow } from '../../lib/model/lead-summary';
+import type * as McpClient from '../../web/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js';
+import type * as McpInMemory from '../../web/node_modules/@modelcontextprotocol/sdk/dist/esm/inMemory.js';
 
 // The SDK is a dependency of web/, not of the repo root.
 const req = createRequire(path.join(__dirname, '../../web/package.json'));
 const { Client } = req(
   '@modelcontextprotocol/sdk/client/index.js',
-) as typeof import('../../web/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js');
+) as typeof McpClient;
 const { InMemoryTransport } = req(
   '@modelcontextprotocol/sdk/inMemory.js',
-) as typeof import('../../web/node_modules/@modelcontextprotocol/sdk/dist/esm/inMemory.js');
+) as typeof McpInMemory;
 
 let t: TestDb;
 const files = tempStore();
@@ -204,6 +206,8 @@ void test(
       assert.equal(res.content.length, 1);
       const text = res.content[0]!.text;
       assert.ok(!/\n/.test(text), `${name}: no indentation`);
+      // The answers of a dozen tools, each read field by field below.
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       return { text, data: JSON.parse(text) as Record<string, any>, isError: res.isError };
     };
 

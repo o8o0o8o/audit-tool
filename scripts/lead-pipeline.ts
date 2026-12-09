@@ -100,8 +100,11 @@ import { defaultDohResolvers } from '../lib/leads/doh';
 import {
   buildLeadFile,
   gateRunStamp,
+  keepGateRun,
   leadDir,
+  readGateRun,
   readLeadFile,
+  recheckVerdict,
   rewriteLeadFile,
   writeLeadFile,
   type LeadFile,
@@ -115,7 +118,7 @@ import {
   suspendType,
 } from '../lib/leads/review-log';
 import { buildReviewPage, type ReviewCard } from '../lib/leads/review-page';
-import { TEASER_CSS, TeaserError, buildTeaser, loadTeaserConfig } from '../lib/leads/teaser';
+import { TEASER_CSS, TeaserError, buildTeaser, loadTeaserConfig, teaserHighlights } from '../lib/leads/teaser';
 import { renderMarkdownToPdf } from '../lib/reports/pdf-renderer';
 import { pdfRequested } from '../lib/reports/pdf-policy';
 import { LEAD_RESULTS_DIR, stackJsonPath } from '../lib/leads/paths';
@@ -126,7 +129,15 @@ import { isTeaserReady } from '../lib/leads/fact-weight';
 import type { FingerprintResult } from '../lib/leads/types';
 import { readLatestRun, runAuditProcess } from '../lib/leads/run-audit';
 import { DEFAULT_WEIGHTS_PATH, formatReasons, loadWeights, rank, type Ranked } from '../lib/leads/score';
-import { MAX_SCAN_RETRIES, SELECTABLE_STAGES, canMove, isStage, stageOf, stageValues } from '../lib/leads/stages';
+import {
+  MAX_SCAN_RETRIES,
+  SELECTABLE_STAGES,
+  canMove,
+  isStage,
+  stageOf,
+  stageValues,
+  teaserLocked,
+} from '../lib/leads/stages';
 
 // The same .env that start.ts loads for each scan, so checks here see what the scans will see.
 loadDotEnv(path.join(__dirname, '..'));
@@ -699,7 +710,10 @@ async function gateOne(record: CompanyRecord, runDir: string, useBrowser: boolea
     );
   }
   console.log(`      ${file}`);
-  if (lead.teaserReady && !lead.disclosure.length) await writeTeaser(lead);
+  if (teaserLocked(stage)) {
+    // The teaser a reviewer approved is the one that is sent: a later run never rewrites it.
+    if (lead.teaserReady) console.log(`      teaser left as approved (row is ${stage})`);
+  } else if (lead.teaserReady && !lead.disclosure.length) await writeTeaser(lead);
   await publishAfterGate(website, runDir, lead);
   return lead;
 }
@@ -754,6 +768,24 @@ function findRowWithSiblings(domain: string | undefined): { record: CompanyRecor
     process.exit(1);
   }
   return found;
+}
+
+/**
+ * The lead whose teaser the reviewer approved: the gate run recorded at approval (`approved_run`),
+ * kept under lead/gate-runs/. Rows approved before that column existed fall back to lead.json.
+ */
+function approvedLeadOf(record: CompanyRecord): LeadFile {
+  const stamp = record.approved_run?.trim();
+  const runDir = record.run_dir?.trim();
+  if (stamp && runDir) {
+    const kept = readGateRun(runDir, stamp);
+    if (kept) return kept;
+    console.error(
+      `${domainOf(record[KEY_COLUMN])}: the approved gate run ${stamp} is missing from ${runDir}/lead/gate-runs.`,
+    );
+    process.exit(1);
+  }
+  return leadOf(record);
 }
 
 function leadOf(record: CompanyRecord): LeadFile {
@@ -815,7 +847,7 @@ function approve() {
   const lead = leadOf(record);
   const now = new Date();
   appendReviewRows(
-    lead.highlights.slice(0, 3).map((h, i) => ({
+    teaserHighlights(lead).map((h, i) => ({
       reviewedAt: now.toISOString(),
       domain,
       highlight: i + 1,
@@ -827,7 +859,11 @@ function approve() {
       fact: h.fact,
     })),
   );
-  updateCompanies(csvPath, [{ website: record[KEY_COLUMN], values: stageValues('approved', now) }]);
+  // The approved run is kept by its stamp: a re-check compares against it, and its teaser is the one sent.
+  const approvedRun = keepGateRun(lead);
+  updateCompanies(csvPath, [
+    { website: record[KEY_COLUMN], values: { ...stageValues('approved', now), approved_run: approvedRun } },
+  ]);
   console.log(
     `${domain}: approved. On the day of sending run \`recheck ${domain}\`, then send email.md with teaser.pdf (\`teaser --only=${domain} --pdf\` prints it).`,
   );
@@ -880,32 +916,35 @@ async function recheck() {
     console.error(`${domain} is ${stageOf(record)}; only an approved teaser is rechecked.`);
     process.exit(1);
   }
-  const before = leadOf(record);
-  const shown = before.highlights.slice(0, 3).map((h) => h.rootCause);
+  const approved = approvedLeadOf(record);
+  const shown = teaserHighlights(approved);
   console.log(`${domain}: checking the ${shown.length} approved point(s) again…`);
-  const after = await gateOne(record, before.runDir, gateBrowserEnabled());
-  const stillTrue = after ? shown.filter((cause) => after.causes.slice(0, 3).includes(cause)) : [];
+  const after = await gateOne(record, approved.runDir, gateBrowserEnabled());
+  const verdict = recheckVerdict(shown, after);
   const now = new Date();
-  if (after && stillTrue.length === shown.length && !after.disclosure.length) {
+  // The approved wording, dated with today's check: every fact it shows was confirmed again.
+  if (after && verdict.pass && (await writeTeaser({ ...approved, checkedAt: after.checkedAt }))) {
     updateCompanies(csvPath, [{ website: record[KEY_COLUMN], values: { rechecked_at: now.toISOString() } }]);
     console.log(
       `\n${domain}: all ${shown.length} point(s) still hold. The teaser carries today's date; send it today, then run \`mark ${domain} sent\`.`,
     );
-  } else {
-    const gone = shown.filter((c) => !stillTrue.includes(c));
-    updateCompanies(csvPath, [
-      { website: record[KEY_COLUMN], values: { ...stageValues('scanned', now), rechecked_at: '' } },
-    ]);
-    // The fresh gate result decides where the row goes next.
-    const row = readCompanies(csvPath).find((r) => r[KEY_COLUMN] === record[KEY_COLUMN]);
-    if (row && after)
-      updateCompanies(csvPath, [
-        { website: record[KEY_COLUMN], values: stageValues(after.teaserReady ? 'teaser_ready' : 'no_teaser', now) },
-      ]);
-    console.log(
-      `\n${domain}: no longer true: ${gone.join(', ') || 'the result changed'}. Do not send. The row needs a new review.`,
-    );
+    return;
   }
+  // The fresh gate result decides where the row goes next, and its teaser (if any) goes to review.
+  updateCompanies(csvPath, [
+    {
+      website: record[KEY_COLUMN],
+      values: {
+        ...stageValues(after ? (after.teaserReady ? 'teaser_ready' : 'no_teaser') : 'scanned', now),
+        rechecked_at: '',
+        approved_run: '',
+      },
+    },
+  ]);
+  if (after?.teaserReady && !after.disclosure.length) await writeTeaser(after);
+  console.log(
+    `\n${domain}: ${verdict.reasons.join('; ') || 'the teaser could not be rebuilt'}. Do not send. The row needs a new review.`,
+  );
 }
 
 function mark() {
@@ -1014,6 +1053,10 @@ async function rerank() {
   const moved: string[] = [];
   for (const record of rows) {
     const domain = domainOf(record[KEY_COLUMN]);
+    if (teaserLocked(stageOf(record))) {
+      console.log(`${domain}: ${stageOf(record)}; its approved facts and teaser are left as they are.`);
+      continue;
+    }
     const lead = record.run_dir?.trim() ? readLeadFile(record.run_dir.trim()) : null;
     if (!lead) continue;
     const before = lead.highlights.map((h) => `${h.rootCause}:${h.weight ?? ''}`).join('|');

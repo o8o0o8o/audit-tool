@@ -242,6 +242,12 @@ export interface Teaser {
 
 export class TeaserError extends Error {}
 
+/** The highlights a teaser shows: one per root cause, in the gate's order, at most three. */
+export function teaserHighlights(lead: Pick<LeadFile, 'highlights'>): Highlight[] {
+  const seen = new Set<string>();
+  return lead.highlights.filter((h) => !seen.has(h.rootCause) && seen.add(h.rootCause)).slice(0, TEASER_HIGHLIGHTS);
+}
+
 export function buildTeaser(lead: LeadFile, config: TeaserConfig = DEFAULT_TEASER_CONFIG): Teaser {
   if (lead.disclosure.length) {
     // The caller decides whether the disclosure has been sent; this is the last line of defence.
@@ -249,10 +255,7 @@ export function buildTeaser(lead: LeadFile, config: TeaserConfig = DEFAULT_TEASE
       'a security exposure was found on this site: disclose it first (lead-pipeline.ts disclosed <domain>)',
     );
   }
-  const seen = new Set<string>();
-  const highlights = lead.highlights
-    .filter((h) => !seen.has(h.rootCause) && seen.add(h.rootCause))
-    .slice(0, TEASER_HIGHLIGHTS);
+  const highlights = teaserHighlights(lead);
   if (highlights.length < TEASER_HIGHLIGHTS && !lead.teaserReady) {
     throw new TeaserError(
       `only ${highlights.length} confirmed problem(s) with different causes; a teaser is never padded`,

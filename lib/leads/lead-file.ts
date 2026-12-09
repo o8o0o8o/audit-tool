@@ -107,6 +107,45 @@ export function compareGateRuns(
   return changes;
 }
 
+/**
+ * The same fact in a later gate run: the same root cause with the same wording (what
+ * `compareGateRuns` calls `confirmed`), or the same type about the same target (the same dead
+ * link, image or script, where only a count in the wording moved). A fact without a target must
+ * read the same.
+ */
+export function sameFact(before: Highlight, after: Highlight): boolean {
+  if (before.rootCause === after.rootCause && comparable(before.fact) === comparable(after.fact)) return true;
+  const target = before.evidence.target?.trim();
+  return !!target && before.type === after.type && before.url === after.url && target === after.evidence.target?.trim();
+}
+
+export interface RecheckVerdict {
+  /** Every fact the approved teaser shows holds again, and the new run could carry a teaser on its own. */
+  pass: boolean;
+  /** Facts of the approved teaser the new run did not confirm. */
+  unconfirmed: Highlight[];
+  /** Why it failed, in words for the console. */
+  reasons: string[];
+}
+
+/**
+ * The same-day re-check before sending. The teaser the reviewer approved is what gets sent, so it is
+ * the approved run's shown facts that must hold: each one confirmed by the new run (`sameFact`),
+ * the new run teaser-ready, and no security exposure to disclose. A generic root-cause name alone
+ * (`dead-navigation-links`) proves nothing about the link the teaser names.
+ */
+export function recheckVerdict(
+  shown: Highlight[],
+  after: Pick<LeadFile, 'highlights' | 'teaserReady' | 'disclosure'> | null,
+): RecheckVerdict {
+  if (!after) return { pass: false, unconfirmed: shown, reasons: ['the gate could not run'] };
+  const unconfirmed = shown.filter((h) => !after.highlights.some((a) => sameFact(h, a)));
+  const reasons = unconfirmed.map((h) => `not confirmed: ${h.fact}`);
+  if (!after.teaserReady) reasons.push('the new run is not teaser-ready');
+  if (after.disclosure.length) reasons.push('a security exposure must be disclosed first');
+  return { pass: reasons.length === 0, unconfirmed, reasons };
+}
+
 const extensionFor = (o: Observation) =>
   o.method !== 'http-get' || /^\s*[[{]/.test(o.body ?? '')
     ? 'json'
@@ -280,6 +319,27 @@ export function rewriteLeadFile(lead: LeadFile): string {
   if (fs.existsSync(own)) fs.writeFileSync(own, text);
   fs.writeFileSync(file, text);
   return file;
+}
+
+/** The file a gate run is kept in under `gate-runs/`, written now when an older lead has none. */
+export function keepGateRun(lead: LeadFile): string {
+  const stamp = lead.runStamp ?? gateRunStamp(lead.checkedAt);
+  const file = path.join(gateRunsDir(lead.runDir), `${stamp}.json`);
+  if (!fs.existsSync(file)) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(lead, null, 2));
+  }
+  return stamp;
+}
+
+/** A kept gate run by its stamp (the run a reviewer approved), or null. */
+export function readGateRun(runDir: string, stamp: string): LeadFile | null {
+  if (!/^[\w-]+$/.test(stamp)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(path.join(gateRunsDir(runDir), `${stamp}.json`), 'utf8')) as LeadFile;
+  } catch {
+    return null;
+  }
 }
 
 export function readLeadFile(runDir: string): LeadFile | null {

@@ -77,3 +77,11 @@ export const MAX_SCAN_RETRIES = 2;
 export function stageValues(to: Stage, now: Date = new Date()): Record<string, string> {
   return { stage: to, stage_at: now.toISOString() };
 }
+
+/**
+ * Stages whose teaser a reviewer has approved (or that went out): its teaser.md and email.md are
+ * never rebuilt from a later gate run, and a rerank leaves its facts in their approved order.
+ */
+export const TEASER_LOCKED_STAGES: Stage[] = ['approved', 'sent', 'replied', 'no_reply', 'call_booked', 'full_audit'];
+
+export const teaserLocked = (stage: Stage): boolean => TEASER_LOCKED_STAGES.includes(stage);

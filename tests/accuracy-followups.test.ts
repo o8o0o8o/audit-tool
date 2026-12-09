@@ -245,8 +245,11 @@ void describe('review round 4 fixes', () => {
     const entries = [...r.issues, ...(r.warnings ?? [])].filter(
       (i) => i.message === 'Multiple pages target the same keyword in their titles',
     );
-    const reach = entries.reduce((n, i) => n + (i.pages ?? 1), 0);
-    assert.ok(reach <= 4, `reach ${reach} over ${entries.length} keyword entries`);
+    const { ErrorAggregator } = await import('../lib/utils/error-aggregator');
+    const agg = new ErrorAggregator();
+    for (const e of entries) agg.addError(e.message!, e.detail!, e.severity, undefined, e.pages, e.pagesOverlap);
+    assert.ok(entries.length > 1, 'several keyword entries');
+    assert.strictEqual(agg.getRawData().details[entries[0]!.message!].count, 4);
   });
 
   void it('marks a finding truncated once its examples are capped', async () => {
@@ -255,5 +258,68 @@ void describe('review round 4 fixes', () => {
     const agg = new ErrorAggregator();
     for (let i = 0; i <= CRAWL_SETTINGS.MAX_EXAMPLES_PER_ISSUE; i++) agg.addError('E', `https://s.com/${i}`, 'low');
     assert.strictEqual(agg.getRawData().details.E.truncated, true);
+  });
+});
+
+void describe('review round 5 fixes', () => {
+  void it('an aria-hidden icon does not name its button; a labelled icon or visible text does', async () => {
+    const { parse } = await import('node-html-parser');
+    const { hasAccessibleName } = await import('../lib/analyzers/agentic/agentic-checks');
+    const named = (html: string) => {
+      const root = parse(html);
+      return hasAccessibleName(root, root.querySelector('button')!);
+    };
+    assert.strictEqual(named('<button><svg aria-hidden="true"><title>Close</title></svg></button>'), false);
+    assert.strictEqual(named('<button><span aria-hidden="true"><img alt="Close"></span></button>'), false);
+    assert.strictEqual(named('<button><svg role="img" aria-label="Close"></svg></button>'), true);
+    assert.strictEqual(named('<button><span aria-hidden="true">×</span> Close</button>'), true);
+  });
+
+  void it('a slug containing "-page-" is not a list page', async () => {
+    const { duplicateExclusionReason } = await import('../lib/analyzers/site-wide/duplicate-checker');
+    const page = { status: 200 } as unknown as PageInfo;
+    assert.strictEqual(duplicateExclusionReason('https://x.com/blog/landing-page-2025-checklist', page), null);
+    assert.strictEqual(duplicateExclusionReason('https://x.com/news-page-3', page), 'paginated');
+  });
+});
+
+void describe('site builder CDNs serve the site’s own code', () => {
+  void it('counts a Shopify theme file and a Webflow bundle as first-party, not a vendor tag', async () => {
+    const { isFirstPartyCode } = await import('../lib/analyzers/performance/code-coverage-analyzer');
+    const page = 'https://shop.example.com/';
+    assert.strictEqual(isFirstPartyCode('https://cdn.shopify.com/s/files/1/0/t/5/assets/theme.js', page), true);
+    assert.strictEqual(isFirstPartyCode('https://cdn.prod.website-files.com/64ab/js/webflow.js', page), true);
+    assert.strictEqual(isFirstPartyCode('https://cdn.shopify.com/shopifycloud/checkout.js', page), false);
+    assert.strictEqual(isFirstPartyCode('https://www.googletagmanager.com/gtm.js', page), false);
+  });
+});
+
+void describe('hreflang claims across a language group', () => {
+  const O = 'https://s.com';
+  const run = async (pages: Record<string, unknown>) => {
+    const { InternationalSEOValidator } = await import('../lib/analyzers/site-wide/international-seo-validator');
+    return InternationalSEOValidator.validateHreflangConsistency(pages as Record<string, PageInfo>, true).issues.map(
+      (i) => i.message,
+    );
+  };
+  const alts = (de: string) => [
+    { hreflang: 'en', href: `${O}/a` },
+    { hreflang: 'de', href: `${O}${de}` },
+  ];
+
+  void it('reports two language versions naming different URLs for one language', async () => {
+    const messages = await run({
+      [`${O}/a`]: { url: `${O}/a`, alternates: alts('/de/a') },
+      [`${O}/de/a`]: { url: `${O}/de/a`, alternates: alts('/de/b') },
+    });
+    assert.ok(messages.includes('Duplicate hreflang assignment within language group'), messages.join('\n'));
+  });
+
+  void it('does not report a group whose pages agree', async () => {
+    const messages = await run({
+      [`${O}/a`]: { url: `${O}/a`, alternates: alts('/de/a') },
+      [`${O}/de/a/`]: { url: `${O}/de/a/`, alternates: alts('/de/a') },
+    });
+    assert.ok(!messages.includes('Duplicate hreflang assignment within language group'), messages.join('\n'));
   });
 });

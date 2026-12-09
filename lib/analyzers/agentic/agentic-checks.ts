@@ -77,8 +77,36 @@ function isNamedGraphic(root: HTMLElement, el: HTMLElement): boolean {
 export function hasAccessibleName(root: HTMLElement, el: HTMLElement): boolean {
   if (hasNonEmptyAttr(el, 'aria-label') || hasNonEmptyAttr(el, 'title')) return true;
   if (labelledByText(root, el)) return true;
-  if (el.textContent.trim()) return true;
-  return el.querySelectorAll('img, svg, [role="img"]').some((g) => isNamedGraphic(root, g));
+  if (nameText(el).trim()) return true;
+  return el.querySelectorAll('img, svg, [role="img"]').some((g) => !insideAriaHidden(g, el) && isNamedGraphic(root, g));
+}
+
+/**
+ * The text that names a control: its text, leaving out `aria-hidden="true"` subtrees, which
+ * screen readers skip, and SVG content (an icon's `<title>` names it only as a graphic).
+ */
+function nameText(el: HTMLElement): string {
+  let out = '';
+  for (const c of el.childNodes) {
+    if (c.nodeType === 3) {
+      out += c.text;
+      continue;
+    }
+    const child = c as HTMLElement;
+    if (!child.tagName) continue;
+    if (child.getAttribute('aria-hidden')?.trim().toLowerCase() === 'true') continue;
+    if (child.tagName.toLowerCase() === 'svg') continue;
+    out += nameText(child);
+  }
+  return out;
+}
+
+/** The graphic or an ancestor up to (not including) the control is `aria-hidden="true"`. */
+function insideAriaHidden(graphic: HTMLElement, control: HTMLElement): boolean {
+  for (let n: HTMLElement | null = graphic; n && n !== control; n = n.parentNode as HTMLElement | null) {
+    if (n.getAttribute?.('aria-hidden')?.trim().toLowerCase() === 'true') return true;
+  }
+  return false;
 }
 
 const HIDDEN_STYLE = /(^|;)\s*(display\s*:\s*none|visibility\s*:\s*hidden)\s*(!important)?\s*(;|$)/i;

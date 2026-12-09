@@ -42,3 +42,20 @@ void describe('overlapping reach (`pagesOverlap`)', () => {
     assert.strictEqual(alone.getRawData().details.D.count, 7);
   });
 });
+
+void describe('a resumed run re-runs the site-wide checks', () => {
+  void it('does not count a site-wide entry with pages twice', () => {
+    const first = new ErrorAggregator();
+    for (let i = 0; i < 3; i++) first.addError('Pages with HTTP 404 errors', `https://x.com/${i}`, SEVERITY.HIGH);
+    first.addError('Pages with HTTP 404 errors', '40 page(s) return HTTP 404', SEVERITY.HIGH, undefined, 40);
+    assert.strictEqual(first.getRawData().details['Pages with HTTP 404 errors'].count, 43);
+
+    // Saved, restored on --proceed, then the site-wide pass runs again.
+    const resumed = new ErrorAggregator(JSON.parse(JSON.stringify(first.getData())));
+    resumed.clearSiteWideReach();
+    resumed.addError('Pages with HTTP 404 errors', '40 page(s) return HTTP 404', SEVERITY.HIGH, undefined, 40);
+    const d = resumed.getRawData().details['Pages with HTTP 404 errors'];
+    assert.strictEqual(d.count, 43);
+    assert.strictEqual(d.examples.filter((e) => e.startsWith('40 page')).length, 1);
+  });
+});

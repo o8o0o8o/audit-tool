@@ -433,12 +433,28 @@ class InternationalSEOValidator {
     let duplicateLangCount = 0;
 
     for (const { group } of languageGroups) {
-      // Within this group, check if any hreflang is assigned to multiple different URLs
+      // Within this group, check if any hreflang is assigned to multiple different URLs: what
+      // each crawled member page claims for each language of the group. (The group map holds
+      // one URL per language, so the claims are read from the members' own alternates.) A
+      // URL is compared as the page it is (its canonical when crawled), so a page named by
+      // its own URL on one page and by its canonical on another is one URL.
+      const asPage = (key: string): string => {
+        const page = pageByKey.get(key);
+        return page ? identityOf(page.url || key, page) : key;
+      };
       const langToUrls = new Map<string, Map<string, string>>();
-      for (const [lang, member] of group) {
-        if (lang === 'x-default') continue;
-        if (!langToUrls.has(lang)) langToUrls.set(lang, new Map());
-        langToUrls.get(lang)!.set(member.key, member.href);
+      for (const [, member] of group) {
+        const page = pageByKey.get(member.key);
+        if (!page?.alternates) continue;
+        const base = page.url || member.href;
+        for (const alt of page.alternates) {
+          const lang = langOf(alt.hreflang);
+          if (!lang || lang === 'x-default' || !group.has(lang)) continue;
+          if (!langToUrls.has(lang)) langToUrls.set(lang, new Map());
+          const urls = langToUrls.get(lang)!;
+          const key = asPage(keyOf(alt.href, base));
+          if (!urls.has(key)) urls.set(key, alt.href);
+        }
       }
 
       for (const [lang, members] of langToUrls) {

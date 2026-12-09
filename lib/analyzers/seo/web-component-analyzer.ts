@@ -250,7 +250,10 @@ class WebComponentAnalyzer {
 
               const shadowRoot = el.shadowRoot;
               // A hidden host, or a widget, holds no page content (nor do its nested roots).
-              const counted = shown(el) && !isWidgetHost(el);
+              // A host styled `display: contents` has no box of its own (checkVisibility is
+              // false) but renders its shadow content; its text nodes are checked one by one.
+              const hostShown = getComputedStyle(el).display === 'contents' || shown(el);
+              const counted = hostShown && !isWidgetHost(el);
               const shadowText = counted ? visibleText(shadowRoot) : 0;
               result.shadowTextLength += shadowText;
 

@@ -28,6 +28,8 @@ export interface ClippedSample {
 export interface TextSample {
   value: string;
   rect?: DocRect;
+  /** In a code-like block: skipped by the template-token and raw-markup checks only. */
+  code?: boolean;
 }
 
 export interface TextIntegrityData {
@@ -192,9 +194,9 @@ export function buildTextHighlights(
   const out: VisualHighlight[] = [];
   for (const t of texts) {
     if (!t.rect) continue;
-    const tokens = findTemplateTokens(t.value);
+    const tokens = t.code ? [] : findTemplateTokens(t.value);
     if (tokens.length > 0) out.push({ kind: TEMPLATE_TOKENS_MESSAGE, rect: t.rect, label: short(tokens.join(' ')) });
-    const markup = findRawMarkup(t.value);
+    const markup = t.code ? [] : findRawMarkup(t.value);
     if (markup.length > 0) out.push({ kind: RAW_CODE_MESSAGE, rect: t.rect, label: short(markup[0]!) });
     if (hasPlaceholderText(t.value)) out.push({ kind: PLACEHOLDER_TEXT_MESSAGE, rect: t.rect, label: 'lorem ipsum' });
     const bad = mojibake.find((m) => t.value.includes(m));
@@ -222,13 +224,29 @@ class TextIntegrityAnalyzer {
           ? { x: r.left + window.scrollX, y: r.top + window.scrollY, width: r.width, height: r.height }
           : undefined;
       const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'CODE', 'PRE', 'KBD', 'SAMP', 'TEXTAREA']);
-      // Syntax-highlighted and other code-like blocks that do not use <code>/<pre>.
-      const CODE_LIKE =
-        '.highlight, .token, .hljs, [class*="code"], [class*="language-"], [class*="lang-"], [class*="syntax"], [class*="prism"], [class*="snippet"]';
+      // Syntax-highlighted and other code-like blocks that do not use <code>/<pre>: a whole
+      // class token on one of the three nearest ancestors (not <body class="lang-en"> or a
+      // "promo-code" box). Code-like text is still read for lorem ipsum, mojibake and
+      // clipping; only the template-token and raw-markup checks leave it out.
+      const CODE_CLASS =
+        /^(?:highlight|highlighter-rouge|token|hljs|prism|code|code-block|codeblock|language-[\w-]+|lang-[\w-]+|syntax|syntax-highlight|snippet|code-snippet)$/i;
+      const codeLike = (el: Element): boolean => {
+        let n: Element | null = el;
+        for (let depth = 0; n && depth < 3; depth++, n = n.parentElement) {
+          if (n.tagName === 'BODY' || n.tagName === 'HTML') return false;
+          if (Array.from(n.classList).some((c) => CODE_CLASS.test(c))) return true;
+        }
+        return false;
+      };
       // Only text that could be a finding pays for a style lookup.
       const SUSPECT = /\{\{|undefined|NaN|\[object Object\]|<[A-Za-z]/;
       const MONOSPACE = /mono|courier|consolas|menlo|monaco|fira code|source code|jetbrains/i;
-      const texts: Array<{ value: string; rect?: { x: number; y: number; width: number; height: number } }> = [];
+      const texts: Array<{
+        value: string;
+        rect?: { x: number; y: number; width: number; height: number };
+        /** In a code-like block: skipped by the template-token and raw-markup checks only. */
+        code?: boolean;
+      }> = [];
       const clipCandidates = new Set<Element>();
       const walker = document.createTreeWalker(document.body ?? document.documentElement, NodeFilter.SHOW_TEXT);
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -244,12 +262,11 @@ class TextIntegrityAnalyzer {
         if (skip) continue;
         const parent = node.parentElement;
         if (!parent) continue;
-        if (parent.closest(CODE_LIKE)) continue;
         // Inline code set in a monospace font (<span class="mono">x === undefined</span>).
-        if (SUSPECT.test(value) && MONOSPACE.test(getComputedStyle(parent).fontFamily)) continue;
+        const code = codeLike(parent) || (SUSPECT.test(value) && MONOSPACE.test(getComputedStyle(parent).fontFamily));
         const rect = parent.getBoundingClientRect();
         if (rect.width === 0 || rect.height === 0) continue;
-        texts.push({ value, rect: docRect(rect) });
+        texts.push({ value, rect: docRect(rect), code });
         if (clipCandidates.size < 500) clipCandidates.add(parent);
       }
       const clipped = Array.from(clipCandidates).map((el) => {
@@ -276,8 +293,9 @@ class TextIntegrityAnalyzer {
     });
 
     const values = snapshot.texts.map((t) => t.value);
-    const templateTokens = [...new Set(values.flatMap(findTemplateTokens))];
-    const rawMarkup = [...new Set(values.flatMap(findRawMarkup))];
+    const proseValues = snapshot.texts.filter((t) => !t.code).map((t) => t.value);
+    const templateTokens = [...new Set(proseValues.flatMap(findTemplateTokens))];
+    const rawMarkup = [...new Set(proseValues.flatMap(findRawMarkup))];
     const placeholderText = values.some(hasPlaceholderText);
     const mojibake = findMojibake(values.join('\n'));
     const clippedSamples = snapshot.clipped.filter((c: ClippedSample) => isClippedText(c.metrics));

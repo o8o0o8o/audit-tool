@@ -112,6 +112,9 @@ class ErrorAggregator {
           // Restore truncated flag, or set it if examples are at limit
           truncated: detail.truncated ?? (Array.isArray(detail.examples) && detail.examples.length >= MAX_EXAMPLES),
           ...(isFindingKind(detail.kind) ? { kind: detail.kind } : {}),
+          ...(detail.siteReach && typeof detail.siteReach.count === 'number'
+            ? { siteReach: { count: detail.siteReach.count, examples: [...(detail.siteReach.examples ?? [])] } }
+            : {}),
         };
       }
 
@@ -151,6 +154,25 @@ class ErrorAggregator {
           lowCount: 0,
         },
       };
+    }
+  }
+
+  /**
+   * Take out what earlier site-wide entries with a page count added (reach and example
+   * texts), before the site-wide checks run again on a resumed run, so their reach is not
+   * counted twice. A finding left with nothing is removed.
+   */
+  clearSiteWideReach(): void {
+    for (const [key, d] of Object.entries(this.#analysis.details)) {
+      const r = d.siteReach;
+      if (!r) continue;
+      d.count = Math.max(0, d.count - r.count);
+      for (const example of r.examples) {
+        const i = d.examples.indexOf(example);
+        if (i >= 0) d.examples.splice(i, 1);
+      }
+      delete d.siteReach;
+      if (d.count === 0 && d.examples.length === 0) this.#dropFinding(key, d.severity);
     }
   }
 
@@ -230,10 +252,17 @@ class ErrorAggregator {
       // pages other entries of the same title may already count (a site-wide summary of
       // per-page findings, or two validators about the same pages): the count becomes the
       // larger of the two, whichever order the entries arrive in.
-      const reach = pages !== undefined && Number.isInteger(pages) && pages > 0 ? pages : 1;
+      const withPages = pages !== undefined && Number.isInteger(pages) && pages > 0;
+      const reach = withPages ? pages : 1;
       const add = pagesOverlap ? Math.max(0, reach - details.count) : reach;
       if (details.count < MAX_COUNT) {
+        const before = details.count;
         details.count = Math.min(MAX_COUNT, details.count + add);
+        if (withPages) {
+          details.siteReach ??= { count: 0, examples: [] };
+          details.siteReach.count += details.count - before;
+          details.siteReach.examples.push(detailedError);
+        }
       } else {
         details.countTruncated ??= true; // Mark that count also hit limit
       }

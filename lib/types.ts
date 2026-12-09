@@ -410,6 +410,12 @@ export interface AnalysisDetail {
    * number of affected pages.
    */
   siteWide?: { pages: number; totalPages: number };
+  /**
+   * What the run's site-wide entries with a page count (`Issue.pages`) added: their reach
+   * and their example texts. A resumed run re-runs the site-wide checks, so this part is
+   * taken out first (`ErrorAggregator.clearSiteWideReach`) instead of being added twice.
+   */
+  siteReach?: { count: number; examples: string[] };
 }
 
 export interface AnalysisData {

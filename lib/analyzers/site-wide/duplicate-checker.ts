@@ -21,7 +21,14 @@ export function duplicateExclusionReason(url: string, page: PageInfo): string | 
   return null;
 }
 
-const LIST_PAGE = [/[?&]page=(\d+)/i, /[?&]paged=(\d+)/i, /\/page\/(\d+)/i, /-page-(\d+)/i, /_page_(\d+)/i];
+// The number must end its path segment or parameter: "/landing-page-2025-checklist" is a slug.
+const LIST_PAGE = [
+  /[?&]page=(\d+)(?:&|#|$)/i,
+  /[?&]paged=(\d+)(?:&|#|$)/i,
+  /\/page\/(\d+)\/?(?:[?#]|$)/i,
+  /-page-(\d+)\/?(?:[?#]|$)/i,
+  /_page_(\d+)\/?(?:[?#]|$)/i,
+];
 
 /** The page number of a list page (2 for `/blog/page/2`), or 0 when the URL is not one. */
 function listPageNumber(url: string): number {

@@ -855,6 +855,10 @@ class SEOData {
     console.log('\nReloading pages for site-wide analysis...');
     this.#pm.reloadEvictedPages(this.#results.pageData.pages);
 
+    // A resumed run restores the site-wide findings of the earlier pass; take out the reach
+    // their page-count entries added so the pass below does not count it twice.
+    this.#errorAggregator.clearSiteWideReach();
+
     // Run all site-wide validations
     // Bridge internal pageData to the orchestrator's expected shape
     const { defectivePageUrls } = await AuditOrchestrator.runSiteWideValidation(

@@ -255,17 +255,11 @@ class KeywordCannibalisationAnalyzer {
     // Find cannibalisation in titles
     let titleConflicts = this.findConflicts(titleKeywords, 2);
     titleConflicts = this.deduplicateSubsumedPhrases(titleConflicts);
-    // One finding holds every keyword: each entry adds only the pages no earlier keyword
-    // named, so the finding reaches the distinct pages involved, not their sum.
-    const newPages = (seen: Set<string>, pages: ConflictPage[]): number => {
-      let added = 0;
-      for (const p of pages) {
-        if (!seen.has(p.url)) {
-          seen.add(p.url);
-          added++;
-        }
-      }
-      return added;
+    // One finding holds every keyword: each entry carries the distinct pages named so far
+    // with `pagesOverlap`, so the aggregator keeps the largest (the union), not the sum.
+    const pagesSoFar = (seen: Set<string>, pages: ConflictPage[]): number => {
+      for (const p of pages) seen.add(p.url);
+      return seen.size;
     };
     const titlePagesSeen = new Set<string>();
     for (const [keyword, pages] of titleConflicts) {
@@ -280,7 +274,8 @@ class KeywordCannibalisationAnalyzer {
             .map((p: ConflictPage) => `<a href="${p.url}">${shortenUrl(p.url)}</a>`)
             .join(', ')}${pages.length > 8 ? ` (+${pages.length - 8} more)` : ''}`,
           severity: SEVERITY.MEDIUM,
-          pages: newPages(titlePagesSeen, pages),
+          pages: pagesSoFar(titlePagesSeen, pages),
+          pagesOverlap: true,
         });
       }
     }
@@ -302,7 +297,8 @@ class KeywordCannibalisationAnalyzer {
             .map((p: ConflictPage) => `<a href="${p.url}">${shortenUrl(p.url)}</a>`)
             .join(', ')}`,
           severity: SEVERITY.MEDIUM,
-          pages: newPages(h1PagesSeen, pages),
+          pages: pagesSoFar(h1PagesSeen, pages),
+          pagesOverlap: true,
         });
       }
     }

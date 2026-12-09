@@ -30,15 +30,33 @@ interface StyleSheetInfo {
 const DEFAULT_TEXT_COMPRESSION = 0.3;
 
 /**
+ * Site builders that serve a site's own theme and build from their CDN, at a path that is the
+ * site's (Shopify `/s/files/…`, Webflow's per-site folder…). Code there is the site's to trim.
+ */
+const SITE_BUILDER_ASSETS: ReadonlyArray<{ host: RegExp; path?: RegExp }> = [
+  { host: /^cdn\.shopify\.com$/i, path: /^\/s\/files\// },
+  { host: /(?:^|\.)website-files\.com$/i },
+  { host: /(?:^|\.)webflow\.com$/i, path: /^\/[0-9a-f]{24}\// },
+  { host: /^(?:static1|assets)\.squarespace\.com$/i },
+  { host: /(?:^|\.)squarespace-cdn\.com$/i },
+  { host: /(?:^|\.)framerusercontent\.com$/i },
+  { host: /(?:^|\.)hubspotusercontent[\w-]*\.net$/i },
+  { host: /^static\.wixstatic\.com$/i },
+];
+
+/**
  * True when a script or stylesheet is the site's own: same registrable domain as the page (a
- * `cdn.` or `static.` subdomain counts), or inline (no URL, or the page's own URL).
+ * `cdn.` or `static.` subdomain counts), a site builder's CDN serving the site's own theme or
+ * build, or inline (no URL, or the page's own URL).
  */
 export function isFirstPartyCode(fileUrl: string, pageUrl: string): boolean {
   if (!fileUrl || fileUrl === pageUrl) return true;
   try {
-    const host = new URL(fileUrl).hostname;
+    const u = new URL(fileUrl);
+    const host = u.hostname;
     if (!host) return true;
-    return orgDomain(host) === orgDomain(new URL(pageUrl).hostname);
+    if (orgDomain(host) === orgDomain(new URL(pageUrl).hostname)) return true;
+    return SITE_BUILDER_ASSETS.some((b) => b.host.test(host) && (!b.path || b.path.test(u.pathname)));
   } catch {
     return true; // not a URL: inline or eval'd code on the page
   }

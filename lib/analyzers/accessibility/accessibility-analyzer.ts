@@ -146,11 +146,30 @@ class AccessibilityAnalyzer {
         if (filled(g.getAttribute('aria-label')) || filled(g.getAttribute('title')) || labelledBy(g)) return true;
         return Array.from(g.children).some((c) => c.tagName.toLowerCase() === 'title' && filled(c.textContent));
       };
+      // Text that names a control: aria-hidden subtrees and SVG content left out (screen
+      // readers skip the first; an icon's <title> names it only as a graphic).
+      const nameText = (el: Element): string =>
+        Array.from(el.childNodes)
+          .map((c) => {
+            if (c.nodeType === Node.TEXT_NODE) return c.textContent ?? '';
+            const e = c as Element;
+            if (e.getAttribute?.('aria-hidden') === 'true' || e.tagName?.toLowerCase() === 'svg') return '';
+            return e.nodeType === Node.ELEMENT_NODE ? nameText(e) : '';
+          })
+          .join('');
+      const ariaHiddenWithin = (g: Element, control: Element) => {
+        for (let n: Element | null = g; n && n !== control; n = n.parentElement) {
+          if (n.getAttribute('aria-hidden') === 'true') return true;
+        }
+        return false;
+      };
       const hasName = (el: Element) =>
         filled(el.getAttribute('aria-label')) ||
         labelledBy(el) ||
-        filled(el.textContent) ||
-        Array.from(el.querySelectorAll('img, svg, [role="img"]')).some(namedGraphic) ||
+        filled(nameText(el)) ||
+        Array.from(el.querySelectorAll('img, svg, [role="img"]')).some(
+          (g) => !ariaHiddenWithin(g, el) && namedGraphic(g),
+        ) ||
         filled(el.getAttribute('title'));
       const HONEYPOT_NAME =
         /(^|[\s_-])(hp|honeypot|honey[-_]?pot|bot[-_]?field|_?gotcha|ohnohoney|leave[-_]?blank)([\s_-]|$)/i;

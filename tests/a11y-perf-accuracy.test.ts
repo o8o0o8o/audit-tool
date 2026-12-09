@@ -291,6 +291,14 @@ void describe('Shadow DOM share', () => {
     assert.ok(r.webComponentData.lightDomTextLength > 500);
   });
 
+  void it('reads the shadow text of a host styled display: contents', async () => {
+    const body = '<h2>Main article</h2><p>' + 'Shadow rendered article text. '.repeat(40) + '</p>';
+    const r = await run(
+      `<!doctype html><body><style>article-body{display:contents}</style><article-body></article-body>${shadow('article-body', body)}</body>`,
+    );
+    assert.ok(r.webComponentData.shadowDomTextLength > 500, String(r.webComponentData.shadowDomTextLength));
+  });
+
   void it('counts only visible shadow text: style text and hidden panels are left out', async () => {
     const card =
       '<style>' +
@@ -568,5 +576,16 @@ void describe('unrendered template tokens: prose and code are not page defects',
     </body></html>`;
     const r = await inBrowser(html, (page) => TextIntegrityAnalyzer.analyze(page, PAGE));
     assert.deepStrictEqual(r.templateTokens, ['NaN']);
+  });
+  void it('a page-level lang- class or a promo-code box does not switch the text checks off', async () => {
+    const { TextIntegrityAnalyzer } = await import('../lib/analyzers/visual/text-integrity-analyzer');
+    const html = `<!doctype html><html class="language-de"><body class="lang-en">
+      <p>Lorem ipsum dolor sit amet, consectetur adipiscing elit.</p>
+      <div class="promo-code">Total: $NaN</div>
+      <div class="hljs">{{ not.a.finding }}</div>
+    </body></html>`;
+    const r = await inBrowser(html, (page) => TextIntegrityAnalyzer.analyze(page, PAGE));
+    assert.deepStrictEqual(r.templateTokens, ['NaN']);
+    assert.strictEqual(r.placeholderText, true);
   });
 });

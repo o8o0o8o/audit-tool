@@ -5,6 +5,9 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { LEAD_MODE } from './args-parser';
+import type { ParsedArgs } from './args-parser';
+import type { SEODataOptions } from './types';
 
 /** Typed config object - supports partial user configs and merged results */
 interface ConfigRecord {
@@ -101,7 +104,6 @@ const DEFAULT_CONFIG = {
     timeout: 30000,
     retryAttempts: 3,
     userAgent: null, // null → crawler uses DEFAULT_USER_AGENT (realistic mobile Chrome); set to override
-    batchSize: 100, // Pages per batch file (higher = fewer files, more memory)
     maxDiscoveredUrls: 100000, // Maximum URLs to discover via link crawling
   },
 
@@ -138,12 +140,24 @@ const DEFAULT_CONFIG = {
   },
 };
 
+/** A loaded config: the defaults with the config file merged in. */
+export type AuditConfig = ConfigRecord;
+
 /**
  * Load configuration from file
  * @param {string} configPath - Optional explicit config path
  * @returns {Object} Merged configuration
  */
 function loadConfig(configPath: string | null = null) {
+  return loadConfigSources(configPath).config;
+}
+
+/**
+ * The merged config plus `file`: only what the config file itself set (validated), so a caller
+ * can tell a value the user chose from a default (`crawl.concurrency` must not beat a preset
+ * unless the file sets it).
+ */
+export function loadConfigSources(configPath: string | null = null): { config: AuditConfig; file: AuditConfig } {
   let userConfig: ConfigRecord = {};
 
   // Try explicit path first
@@ -175,6 +189,7 @@ function loadConfig(configPath: string | null = null) {
     if (userConfig.thresholds) customized.push(`${Object.keys(userConfig.thresholds).length} threshold(s)`);
     if (userConfig.crawl) customized.push('crawl settings');
     if (userConfig.excludeUrls?.length) customized.push(`${userConfig.excludeUrls.length} URL exclusion(s)`);
+    if (userConfig.includeUrls?.length) customized.push(`${userConfig.includeUrls.length} URL inclusion(s)`);
     if (userConfig.queryParams) customized.push('query params');
     if (userConfig.analysis) customized.push('analysis settings');
     if (userConfig.report) customized.push('report settings');
@@ -184,7 +199,7 @@ function loadConfig(configPath: string | null = null) {
   }
 
   // Validate merged config to catch any issues from the merge
-  return validateMergedConfig(mergedConfig);
+  return { config: validateMergedConfig(mergedConfig), file: userConfig };
 }
 
 /**
@@ -394,12 +409,17 @@ function validateConfig(config: ConfigRecord) {
         delete validated.crawl.timeout;
       }
     }
-    if (validated.crawl.batchSize !== undefined) {
-      const b = validated.crawl.batchSize;
-      if (typeof b !== 'number' || b < 10 || b > 1000) {
-        warnings.push(`Invalid crawl.batchSize: ${b} (must be 10-1000)`);
-        delete validated.crawl.batchSize;
+    if (validated.crawl.retryAttempts !== undefined) {
+      const r = validated.crawl.retryAttempts;
+      if (typeof r !== 'number' || !Number.isInteger(r) || r < 1 || r > 10) {
+        warnings.push(`Invalid crawl.retryAttempts: ${String(r)} (must be a whole number 1-10)`);
+        delete validated.crawl.retryAttempts;
       }
+    }
+    if (validated.crawl.batchSize !== undefined) {
+      // Pages per batch file stay fixed: a resumed run must find its pages where they were written.
+      warnings.push('crawl.batchSize is not supported and is ignored');
+      delete validated.crawl.batchSize;
     }
     if (validated.crawl.maxDiscoveredUrls !== undefined) {
       const m = validated.crawl.maxDiscoveredUrls;
@@ -410,21 +430,23 @@ function validateConfig(config: ConfigRecord) {
     }
   }
 
-  // Validate excludeUrls patterns (limit complexity to prevent ReDoS)
-  if (validated.excludeUrls && Array.isArray(validated.excludeUrls)) {
-    validated.excludeUrls = validated.excludeUrls.filter((pattern: unknown, index: number) => {
+  // Validate excludeUrls / includeUrls patterns (limit complexity to prevent ReDoS)
+  for (const key of ['excludeUrls', 'includeUrls'] as const) {
+    const patterns: unknown = validated[key];
+    if (!Array.isArray(patterns)) continue;
+    validated[key] = patterns.filter((pattern: unknown, index: number): pattern is string => {
       if (typeof pattern !== 'string') {
-        warnings.push(`Invalid excludeUrls[${index}]: must be a string`);
+        warnings.push(`Invalid ${key}[${index}]: must be a string`);
         return false;
       }
       if (pattern.length > 500) {
-        warnings.push(`excludeUrls[${index}] too long (max 500 chars)`);
+        warnings.push(`${key}[${index}] too long (max 500 chars)`);
         return false;
       }
       // Check for too many wildcards using simple string counting (safe from ReDoS)
       const wildcardCount = (pattern.match(/\*/g) ?? []).length;
       if (wildcardCount > 2) {
-        warnings.push(`excludeUrls[${index}] has too many wildcards (${wildcardCount}, max 2)`);
+        warnings.push(`${key}[${index}] has too many wildcards (${wildcardCount}, max 2)`);
         return false;
       }
       return true;
@@ -636,6 +658,15 @@ function deepMerge(target: ConfigRecord, source: ConfigRecord, options: { replac
  * @param {Object} constants - Constants module to update
  */
 function applyConfigToConstants(config: ConfigRecord, constants: Record<string, unknown>) {
+  // crawl.* first, so a threshold set by name (thresholds.PAGE_TIMEOUT) still wins.
+  const thresholdsObj = constants['THRESHOLDS'] as Record<string, unknown> | undefined;
+  const crawlSettings = constants['CRAWL_SETTINGS'] as Record<string, unknown> | undefined;
+  const crawl = config.crawl ?? {};
+  if (thresholdsObj && typeof crawl.timeout === 'number') thresholdsObj.PAGE_TIMEOUT = crawl.timeout;
+  if (thresholdsObj && typeof crawl.retryAttempts === 'number') thresholdsObj.RETRY_ATTEMPTS = crawl.retryAttempts;
+  if (crawlSettings && typeof crawl.maxDiscoveredUrls === 'number') {
+    crawlSettings.MAX_DISCOVERED_URLS = crawl.maxDiscoveredUrls;
+  }
   if (config.thresholds) {
     const thresholds = constants['THRESHOLDS'];
     if (thresholds && typeof thresholds === 'object') {
@@ -649,23 +680,25 @@ function applyConfigToConstants(config: ConfigRecord, constants: Record<string, 
 }
 
 /**
- * Check if URL should be excluded
- * @param {string} url - URL to check
- * @param {Object} config - Configuration object
- * @returns {boolean} True if URL should be excluded
+ * Whether the config's `excludeUrls` / `includeUrls` keep this URL in a full audit's sitemap
+ * selection. A pattern that starts with `/` is matched against the path (and query), any other
+ * against the whole URL; `*` matches anything. With `includeUrls` set, a URL must match one of them.
  */
-function shouldExcludeUrl(url: string, config: ConfigRecord) {
-  if (!config.excludeUrls || config.excludeUrls.length === 0) {
-    return false;
-  }
+function urlSelectedByConfig(url: string, config: Pick<ConfigRecord, 'excludeUrls' | 'includeUrls'>): boolean {
+  const matches = (pattern: string) => matchesPattern(pattern.startsWith('/') ? urlPathOf(url) : url, pattern);
+  if (config.excludeUrls?.some(matches)) return false;
+  if (config.includeUrls?.length) return config.includeUrls.some(matches);
+  return true;
+}
 
-  for (const pattern of config.excludeUrls) {
-    if (matchesPattern(url, pattern)) {
-      return true;
-    }
+/** Path and query of a URL; the input itself when it does not parse. */
+function urlPathOf(url: string): string {
+  try {
+    const u = new URL(url);
+    return `${u.pathname}${u.search}`;
+  } catch {
+    return url;
   }
-
-  return false;
 }
 
 /**
@@ -760,9 +793,8 @@ function generateSampleConfig() {
         DESCRIPTION_MAX: 160,
       },
       crawl: {
-        concurrency: 5,
-        timeout: 30000,
-        batchSize: 100, // Pages per batch file (10-1000)
+        timeout: 30000, // Page load timeout in ms (1000-300000)
+        retryAttempts: 3, // Loads per page before it counts as failed (1-10)
         maxDiscoveredUrls: 100000, // Max URLs to discover via crawling (1000-1000000)
       },
       queryParams: {
@@ -809,7 +841,7 @@ function getConfigSummary(config: ConfigRecord) {
   // Crawl
   const cr = config.crawl ?? {};
   lines.push(
-    `  Crawl: concurrency=${cr.concurrency} timeout=${cr.timeout}ms retries=${cr.retryAttempts} batch=${cr.batchSize}`,
+    `  Crawl: concurrency=${cr.concurrency} timeout=${cr.timeout}ms retries=${cr.retryAttempts} maxDiscovered=${cr.maxDiscoveredUrls}`,
   );
 
   // Analysis
@@ -925,28 +957,71 @@ export {
   resolveAgentic,
   loadConfig,
   applyConfigToConstants,
-  shouldExcludeUrl,
+  urlSelectedByConfig,
   generateSampleConfig,
   getConfigSummary,
   validateConfigFile,
   DEFAULT_CONFIG,
 };
 
-/** Per-site `SEOData` options for a `--sites` batch run; `visual` and `agentic` follow the CLI flag, then `.seoauditrc`. */
-export function batchSiteOptions(
-  args: {
-    verbose?: boolean;
-    limit?: number | null;
-    visual?: boolean | null;
-    agentic?: boolean | null;
-    config?: string | null;
-  },
-  config: Record<string, unknown> = loadConfig(args.config ?? undefined),
-): { verbose?: boolean; limit: number; visual: boolean; agentic: boolean } {
+/** The parsed arguments `auditRunOptions` reads; all optional so callers and tests can pass a few. */
+export type AuditRunArgs = Partial<
+  Pick<
+    ParsedArgs,
+    | 'verbose'
+    | 'open'
+    | 'exclude'
+    | 'limit'
+    | 'maxPages'
+    | 'dryRun'
+    | 'screenshots'
+    | 'evidence'
+    | 'evidenceCap'
+    | 'visual'
+    | 'agentic'
+    | 'lead'
+    | 'page'
+    | 'passive'
+    | 'profile'
+    | 'config'
+  >
+>;
+
+/**
+ * `SEOData` options for one site, built the same way for the main audit, every site of a
+ * `--sites` batch and both sites of a comparison, so `--passive`, `--profile=public`, `--lead`
+ * (and its results folder) and the loaded config always reach the crawl.
+ */
+export function auditRunOptions(args: AuditRunArgs, config: AuditConfig): SEODataOptions & { agentic: boolean } {
   return {
     verbose: args.verbose,
-    limit: args.limit ?? 20,
+    open: args.open,
+    exclude: args.exclude ?? [],
+    limit: args.limit ?? null,
+    maxPages: args.maxPages ?? null,
+    dryRun: args.dryRun,
+    screenshots: args.screenshots,
+    cruxApiKey: config.apiKeys?.crux ?? null,
+    evidence: args.evidence,
+    evidenceCap: args.evidenceCap,
     visual: resolveVisual(args.visual ?? null, config),
     agentic: resolveAgentic(args.agentic ?? null, config),
+    lead: args.lead === true,
+    page: args.page ?? null,
+    passive: args.passive === true || args.lead === true,
+    publicProfile: args.profile === 'public',
+    resultsBase: args.lead ? LEAD_MODE.resultsBase : undefined,
+    config,
   };
+}
+
+/**
+ * Per-site `SEOData` options for a `--sites` batch run: the same as a single audit, except 20
+ * pages per site unless `--limit` says otherwise, and no report opened per site.
+ */
+export function batchSiteOptions(
+  args: AuditRunArgs,
+  config: AuditConfig = loadConfig(args.config ?? undefined),
+): SEODataOptions & { agentic: boolean } {
+  return { ...auditRunOptions(args, config), limit: args.limit ?? 20, open: false, dryRun: false };
 }

@@ -20,6 +20,7 @@ void describe('toChildArgs golden', () => {
       saveHtml: true,
       screenshots: true,
       concurrency: 3,
+      concurrencyExplicit: true,
       repo: '../repo',
       open: true,
       verbose: true,
@@ -112,7 +113,13 @@ void describe('toChildArgs golden', () => {
 
   void it('handles the edge cases', () => {
     const base = parseArgs([ORIGIN]);
-    assert.deepEqual(toChildArgs(base), [ORIGIN, `--concurrency=${base.concurrency}`]);
+    // No --concurrency unless the user typed one: a preset's or the config's value must still apply in the child.
+    assert.deepEqual(toChildArgs(base), [ORIGIN]);
+    assert.equal(parseArgs(toChildArgs(base)).concurrencyExplicit, false);
+    assert.deepEqual(toChildArgs(parseArgs([ORIGIN, '--concurrency=2'])), [ORIGIN, '--concurrency=2']);
+    // A lead scan's cap of 3 comes back from --lead itself.
+    const lead = parseArgs(toChildArgs(parseArgs([ORIGIN, '--lead'])));
+    assert.equal(lead.concurrency, 3);
     assert.ok(toChildArgs({ ...base, maxPages: 0 }).includes('--max-pages=0'));
     assert.ok(toChildArgs({ ...base, ci: 0 }).includes('--ci=0'));
     assert.ok(!toChildArgs({ ...base, evidenceCap: 10 }).some((a) => a.startsWith('--evidence-cap')));

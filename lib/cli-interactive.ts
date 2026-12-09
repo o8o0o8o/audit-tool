@@ -4,6 +4,29 @@
  */
 
 import * as readline from 'readline';
+import { CLI_FLAGS, flagUsage, type CliFlag } from './args-parser';
+
+const HELP_COLUMN = 28;
+
+/** The options part of `--help`, generated from `CLI_FLAGS` (one block per group, in table order). */
+export function formatFlagHelp(): string {
+  const groups = new Map<string, CliFlag[]>();
+  for (const f of CLI_FLAGS) groups.set(f.group, [...(groups.get(f.group) ?? []), f]);
+  const lines: string[] = [];
+  for (const [group, flags] of groups) {
+    lines.push(`${group}:`);
+    for (const f of flags) {
+      const usage = `  ${flagUsage(f)}${f.alias ? `, ${f.alias}` : ''}`;
+      lines.push(
+        usage.length < HELP_COLUMN
+          ? `${usage.padEnd(HELP_COLUMN)}${f.help}`
+          : `${usage}\n${' '.repeat(HELP_COLUMN)}${f.help}`,
+      );
+    }
+    lines.push('');
+  }
+  return lines.join('\n');
+}
 
 /**
  * Print help text to stdout
@@ -13,83 +36,30 @@ function printHelp() {
 SEO Audit Tool - Comprehensive website SEO analysis
 
 Usage:
-  node start --origin=<url> [OPTIONS]
-  node start --sitemap=<file> [OPTIONS]
-  node start --page=<url> [OPTIONS]
+  npx tsx start.ts --origin=<url> [OPTIONS]
+  npx tsx start.ts --sitemap=<file> [OPTIONS]
+  npx tsx start.ts --page=<url> [OPTIONS]
 
-Required (one of):
-  --origin=<url>            Website URL to audit
-  --sitemap=<file>          Local sitemap XML file (origin derived from URLs)
-  --page=<url>              Audit only this page (robots.txt and the sitemap are
-                            read just to say whether it is blocked or listed;
-                            domain probes and cross-page checks are skipped)
+${formatFlagHelp()}
+AI passes use ANTHROPIC_API_KEY, else the keyless claude CLI, and are skipped when neither works.
 
-Options:
-  --perf                    Enable performance metrics collection (Core Web Vitals)
-  --save-html               Save full HTML snapshots of each page
-  --screenshots             Save PNG screenshots of each page
-  --concurrency=<n>         Pages to crawl in parallel (1-20, default: 5)
-  --proceed                 Resume from saved progress
-  --repo=<path>             Local git repo for source code analysis
-  --config=<path>           Path to config file (.seoauditrc)
-  --init-config             Generate sample .seoauditrc file
-  --open                    Auto-open HTML report in browser when done
-  --verbose, -v             Show detailed per-URL logging
-  --heap-size=<mb>          Node.js heap size in MB (512-32768, default: 8192)
-  --exclude=<pattern>       Exclude URLs matching regex pattern (repeatable)
-  --limit=<n>               Max number of pages to audit
-  --dry-run                 Show URLs that would be audited, then exit
-  --preset=<name>           Audit preset: quick, standard, deep, sales,
-                            marketing, seo, or custom
-  --sections=<csv>          Report sections for --preset=custom
-  --checks=<csv>            Finding groups for --preset=custom
-  --no-score                Omit all scores from the curated PDF report
-                            (category projections + per-finding point chips)
-  --ci[=<threshold>]        CI mode: exit code 1 if score < threshold (default: 70)
-  --json                    Output machine-readable JSON summary to stdout
-  --webhook=<url>           POST audit summary JSON to this URL when done
-  --slack=<url>             Slack webhook URL for notifications
-  --sites=<file>            File with list of URLs for batch audit
-  --watch[=<minutes>]       Watch mode: re-audit at interval (default: 60)
-  --brand-logo=<url>        Custom logo URL for report header
-  --brand-name=<name>       Custom brand name for report header
-  --generate-ci             Generate GitHub Actions workflow file
-  --validate-config         Validate config file and exit
-  --version, -V             Show version number
-  --help, -h                Show this help message
-
-AI passes (use ANTHROPIC_API_KEY, else the keyless claude CLI; degrade silently):
-  --llm                     Full AI mode — enables all optional LLM passes:
-                            section-narrative rewrite, emergent-bug findings,
-                            source-repo reasoning (with --repo), and
-                            finding-revalidation before the final report.
-
-Verification:
-  --verify                  Re-check each finding's first example against the crawl
-                            data, auto-drop refuted ones, and write a separate
-                            audit-report.verified.{md,pdf} (original report untouched).
-                            When ANTHROPIC_API_KEY is set, an LLM fallback verifies
-                            the findings the deterministic pass can't (✓ Verified (AI)).
-
-Comparison mode:
-  --compare=<url>           Compare origin with another site (page-by-page)
-  --compare-sitemap=<file>  Local sitemap XML for comparison site
+Exit codes: 0 done, 1 crashed (start.ts resumes it with --proceed), 2 bad arguments,
+3 finished but the --ci score is below the threshold.
 
 Examples:
-  node start --origin=https://example.com
-  node start --origin=https://example.com --perf --open
-  node start --sitemap=./sitemap.xml --perf
-  node start --origin=https://example.com --repo=../my-website
-  node start --origin=https://example.com --concurrency=10
-  node start --origin=https://staging.example.com --compare=https://www.example.com
-  node start --origin=https://example.com --watch=30
-  node start --sites=urls.txt --perf
+  npx tsx start.ts --origin=https://example.com
+  npx tsx start.ts --origin=https://example.com --perf --open
+  npx tsx start.ts --sitemap=./sitemap.xml --perf
+  npx tsx start.ts --origin=https://example.com --repo=../my-website
+  npx tsx start.ts --origin=https://example.com --preset=quick
+  npx tsx start.ts --origin=https://staging.example.com --compare=https://www.example.com
+  npx tsx start.ts --origin=https://example.com --watch=30
+  npx tsx start.ts --sites=urls.txt --perf
 
 Other commands:
-  node generateCSV.js <json-file>                      Export to CSV
-  node historyManager.js list <domain>                  View audit history
-  node generateComparison.js <domain> <old> <new>       Compare audits
-  node start --init-config                              Create sample config
+  npx tsx generateCSV.ts <json-file>                  Export to CSV
+  npx tsx historyManager.ts list <domain>             View audit history
+  npx tsx generateComparison.ts <domain> <old> <new>  Compare audits
 `;
 
   console.log(help);

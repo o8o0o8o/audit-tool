@@ -10,6 +10,217 @@ export type ParsedArgs = BaseParsedArgs & { agentic: boolean | null };
 import { isPresetName, parseCsvList, unknownPresetMessage } from './presets';
 import { toSiteOrigin } from '../validators';
 import * as os from 'os';
+import { closestTerm } from './utils/closest-term';
+
+/** Pages crawled at a time when neither the command line, the config file nor a preset says otherwise. */
+export const DEFAULT_CONCURRENCY = 5;
+
+export type CliFlagGroup =
+  | 'Target'
+  | 'Crawl'
+  | 'Checks'
+  | 'Reports'
+  | 'AI passes and verification'
+  | 'Content research'
+  | 'Output and notifications'
+  | 'Comparison'
+  | 'Commands';
+
+export interface CliFlag {
+  /** The flag as typed, without its value: `--origin`, `--no-phase2`. */
+  flag: string;
+  /** Value hint shown after `=`, e.g. `<url>`; absent for a switch. */
+  value?: string;
+  /** The value may be left out (`--ci` alone means `--ci=70`). */
+  optionalValue?: boolean;
+  /** Short form, e.g. `-v`. */
+  alias?: string;
+  group: CliFlagGroup;
+  /** One line for `--help`. */
+  help: string;
+}
+
+/**
+ * Every flag the CLI accepts. `--help` is generated from this table, and a flag that is not here
+ * is rejected as unknown. A test checks that each flag `parseArgs` handles is listed here, in
+ * `completions.sh` and in the README flag table.
+ */
+export const CLI_FLAGS: readonly CliFlag[] = [
+  {
+    flag: '--origin',
+    value: '<url>',
+    group: 'Target',
+    help: 'Website to audit (required unless --sitemap, --page or --sites is used)',
+  },
+  {
+    flag: '--page',
+    value: '<url>',
+    group: 'Target',
+    help: 'Audit only this page; checks that need many pages are skipped',
+  },
+  {
+    flag: '--sitemap',
+    value: '<file>',
+    group: 'Target',
+    help: 'Local sitemap XML file (the origin comes from its URLs)',
+  },
+  {
+    flag: '--sites',
+    value: '<file>',
+    group: 'Target',
+    help: 'Batch audit: one site URL per line (20 pages each unless --limit)',
+  },
+  {
+    flag: '--lead',
+    group: 'Target',
+    help: 'Lead scan of a prospect site: 25 page loads, passive, written to lead-results/',
+  },
+  { flag: '--passive', group: 'Target', help: 'Skip the site probes that go beyond reading published pages' },
+  {
+    flag: '--profile',
+    value: '<standard|public>',
+    group: 'Target',
+    help: 'public: the platform public scan (no JS-secrets scan, no takeover check)',
+  },
+  { flag: '--proceed', group: 'Crawl', help: 'Resume the latest run of this site from its checkpoint' },
+  {
+    flag: '--preset',
+    value: '<name>',
+    group: 'Crawl',
+    help: 'quick, standard, deep (crawl speed) or sales, marketing, seo, custom (report)',
+  },
+  { flag: '--sections', value: '<csv>', group: 'Crawl', help: 'Report sections for --preset=custom' },
+  { flag: '--checks', value: '<csv>', group: 'Crawl', help: 'Finding groups for --preset=custom' },
+  {
+    flag: '--concurrency',
+    value: '<n>',
+    group: 'Crawl',
+    help: 'Pages loaded at a time (1-20, default 5; a preset or the config may set it)',
+  },
+  {
+    flag: '--limit',
+    value: '<n>',
+    group: 'Crawl',
+    help: 'Load at most n sitemap pages (plus up to n pages found through links)',
+  },
+  { flag: '--max-pages', value: '<n>', group: 'Crawl', help: 'Page cap of a full audit (default 5000, 0 = no cap)' },
+  {
+    flag: '--exclude',
+    value: '<regex>',
+    group: 'Crawl',
+    help: 'Leave out sitemap URLs matching this regex (repeatable)',
+  },
+  { flag: '--dry-run', group: 'Crawl', help: 'List the URLs that would be audited, then exit' },
+  { flag: '--perf', group: 'Crawl', help: 'Measure Core Web Vitals and Lighthouse scores (throttled lab run)' },
+  { flag: '--save-html', group: 'Crawl', help: 'Save an HTML snapshot of every page' },
+  { flag: '--screenshots', group: 'Crawl', help: 'Save screenshots of every page' },
+  { flag: '--heap-size', value: '<mb>', group: 'Crawl', help: 'Node.js heap size in MB (512-32768, default 8192)' },
+  { flag: '--config', value: '<path>', group: 'Crawl', help: 'Config file to use instead of .seoauditrc' },
+  { flag: '--repo', value: '<path>', group: 'Crawl', help: 'Local git repo of the site, for source code checks' },
+  { flag: '--visual', group: 'Checks', help: 'Run the visual (UI defect) checks' },
+  { flag: '--no-visual', group: 'Checks', help: 'Do not run the visual checks (overrides visual: true in the config)' },
+  { flag: '--agentic', group: 'Checks', help: 'Run the agentic browsing checks (on by default)' },
+  { flag: '--no-agentic', group: 'Checks', help: 'Skip the agentic browsing checks' },
+  { flag: '--evidence', group: 'Checks', help: 'Capture per-page evidence for sample pages (on by default)' },
+  {
+    flag: '--no-evidence',
+    group: 'Checks',
+    help: 'Skip the evidence capture (no screenshots, axe or PSI per sample page)',
+  },
+  { flag: '--evidence-cap', value: '<n>', group: 'Checks', help: 'Sample pages with evidence (1-100, default 10)' },
+  { flag: '--phase2', group: 'Reports', help: 'Write the curated Phase 2 report (on by default)' },
+  { flag: '--no-phase2', group: 'Reports', help: 'Skip the curated Phase 2 report (and with it --verify)' },
+  { flag: '--pdf', group: 'Reports', help: 'Print PDFs of the Phase 2, 3 and 4 reports' },
+  { flag: '--score', group: 'Reports', help: 'Show scores in the reports (default)' },
+  { flag: '--no-score', group: 'Reports', help: 'Leave all scores out of the HTML and curated reports' },
+  { flag: '--brand-logo', value: '<url>', group: 'Reports', help: 'Logo URL for the report header' },
+  { flag: '--brand-name', value: '<name>', group: 'Reports', help: 'Brand name for the report header' },
+  { flag: '--open', group: 'Reports', help: 'Open the HTML report in the browser when done' },
+  {
+    flag: '--llm',
+    group: 'AI passes and verification',
+    help: 'Run all optional LLM passes (narrative, findings, repo, revalidation)',
+  },
+  {
+    flag: '--verify',
+    group: 'AI passes and verification',
+    help: 'Phase 3: re-check every finding and write audit-report.verified.*',
+  },
+  { flag: '--content-research', group: 'Content research', help: 'Phase 4: competitor content gap and content plan' },
+  {
+    flag: '--competitors',
+    value: '<csv|file>',
+    group: 'Content research',
+    help: 'Competitor hosts for --content-research (else found with --llm)',
+  },
+  {
+    flag: '--ci',
+    value: '<threshold>',
+    optionalValue: true,
+    group: 'Output and notifications',
+    help: 'Exit with code 3 when the score is below the threshold (default 70)',
+  },
+  { flag: '--json', group: 'Output and notifications', help: 'Print a machine-readable summary to stdout' },
+  {
+    flag: '--webhook',
+    value: '<url>',
+    group: 'Output and notifications',
+    help: 'POST the summary JSON to this URL when done',
+  },
+  {
+    flag: '--slack',
+    value: '<url>',
+    group: 'Output and notifications',
+    help: 'Slack webhook URL for a notification when done',
+  },
+  {
+    flag: '--watch',
+    value: '<minutes>',
+    optionalValue: true,
+    group: 'Output and notifications',
+    help: 'Re-audit at this interval (default 60)',
+  },
+  { flag: '--verbose', alias: '-v', group: 'Output and notifications', help: 'Log every URL' },
+  { flag: '--compare', value: '<url>', group: 'Comparison', help: 'Compare the origin with this site, page by page' },
+  { flag: '--compare-sitemap', value: '<file>', group: 'Comparison', help: 'Local sitemap XML of the comparison site' },
+  { flag: '--init-config', group: 'Commands', help: 'Write a sample .seoauditrc and exit' },
+  { flag: '--validate-config', group: 'Commands', help: 'Check the config file and exit' },
+  { flag: '--generate-ci', group: 'Commands', help: 'Write a GitHub Actions workflow that audits --origin weekly' },
+  { flag: '--version', alias: '-V', group: 'Commands', help: 'Print the version' },
+  { flag: '--help', alias: '-h', group: 'Commands', help: 'Show this help' },
+];
+
+/** Flags that were removed; they still parse, with a warning that says what replaced them. */
+const REMOVED_FLAGS: Readonly<Record<string, string>> = {
+  '--llm-narrative': 'use --llm to enable all AI passes',
+  '--llm-findings': 'use --llm to enable all AI passes',
+  '--llm-repo': 'use --llm to enable all AI passes',
+  '--llm-verify': 'use --llm to enable all AI passes',
+};
+
+/** `--flag=<value>` / `--flag` as shown in help, completions and the README. */
+export function flagUsage(f: CliFlag): string {
+  if (!f.value) return f.flag;
+  return f.optionalValue ? `${f.flag}[=${f.value}]` : `${f.flag}=${f.value}`;
+}
+
+/**
+ * The error for an argument no branch of `parseArgs` handled: a flag missing its value, an
+ * unknown flag (with the nearest known one), or a stray word.
+ */
+function unknownArgumentError(arg: string): string {
+  const name = arg.split('=')[0];
+  const known = CLI_FLAGS.find((f) => f.flag === name || f.alias === name);
+  if (known?.value && !arg.includes('=')) return `${name} needs a value: ${flagUsage(known)}.`;
+  if (!arg.startsWith('-')) {
+    return `Unexpected argument "${arg}". Options start with --, e.g. --origin=${arg}.`;
+  }
+  const hint = closestTerm(
+    name,
+    CLI_FLAGS.map((f) => f.flag),
+  );
+  return `Unknown option ${name}.${hint ? ` Did you mean ${hint}?` : ''} Run with --help for the list.`;
+}
 
 /**
  * The audit runs on a whole site, so a page URL (or a host without a scheme)
@@ -72,7 +283,7 @@ function parseArgs(args: string[]): ParsedArgs {
     perf: false,
     saveHtml: false, // Default to false (no HTML saving)
     screenshots: false, // Save viewport screenshots per page
-    concurrency: 5, // Default to 5 concurrent pages
+    concurrency: DEFAULT_CONCURRENCY, // Set by --concurrency, else the config file or a preset (resolveConcurrency)
     concurrencyExplicit: false, // Track if user explicitly set concurrency
     heapSize: null, // Heap size in MB (default 8192, can override via NODE_HEAP_SIZE env)
     config: null, // Path to config file
@@ -97,7 +308,7 @@ function parseArgs(args: string[]): ParsedArgs {
     watch: null, // Watch mode interval in minutes
     brandLogo: null, // Custom logo URL for report branding
     brandName: null, // Custom brand name for report
-    ci: null, // CI mode: exit code 1 if score < threshold
+    ci: null, // CI mode: exit code 3 (EXIT_CODES.CI_FAILED) if score < threshold
     json: false, // Output JSON summary to stdout
     phase2: true, // Generate Phase 2 curated PDF report (--no-phase2 to skip)
     // The four LLM passes below are all enabled together by the single `--llm` flag.
@@ -130,8 +341,10 @@ function parseArgs(args: string[]): ParsedArgs {
       parsed.passive = true;
     } else if (arg === '--pdf') {
       parsed.pdf = true;
-    } else if (arg === '--profile=public' || arg === '--profile=standard') {
-      parsed.profile = arg.slice('--profile='.length) as 'standard' | 'public';
+    } else if (arg.startsWith('--profile=')) {
+      const profile = arg.slice('--profile='.length).toLowerCase();
+      if (profile === 'public' || profile === 'standard') parsed.profile = profile;
+      else parsed.errors.push(`Unknown --profile value "${profile}". Use --profile=public or --profile=standard.`);
     } else if (arg === '--version' || arg === '-V') {
       parsed.version = true;
     } else if (arg === '--help' || arg === '-h') {
@@ -164,14 +377,9 @@ function parseArgs(args: string[]): ParsedArgs {
       parsed.phase2 = true;
     } else if (arg === '--verify') {
       parsed.verify = true;
-    } else if (
-      arg === '--llm-narrative' ||
-      arg === '--llm-findings' ||
-      arg === '--llm-repo' ||
-      arg === '--llm-verify'
-    ) {
-      // Removed in favour of the single `--llm` flag — warn rather than silently no-op.
-      parsed.warnings.push(`${arg} was removed — use --llm to enable all AI passes.`);
+    } else if (arg in REMOVED_FLAGS) {
+      // Removed flags warn rather than silently no-op.
+      parsed.warnings.push(`${arg} was removed — ${REMOVED_FLAGS[arg]}.`);
     } else if (arg === '--llm') {
       // Single flag for the whole AI pass set: section-narrative rewrite,
       // emergent-bug findings, source-repo reasoning (with --repo), and
@@ -236,7 +444,7 @@ function parseArgs(args: string[]): ParsedArgs {
       const rawValue = arg.substring('--concurrency='.length);
       const value = parseInt(rawValue, 10);
       if (isNaN(value)) {
-        parsed.warnings.push(`Invalid concurrency value "${rawValue}" - must be a number. Using default (5).`);
+        parsed.warnings.push(`Invalid concurrency value "${rawValue}" - must be a number. Ignoring.`);
       } else if (value < 1) {
         parsed.warnings.push(`Concurrency ${value} is too low - minimum is 1. Using 1.`);
         parsed.concurrency = 1;
@@ -314,7 +522,8 @@ function parseArgs(args: string[]): ParsedArgs {
       }
     } else if (arg.startsWith('--max-pages=')) {
       const rawValue = arg.substring('--max-pages='.length);
-      const value = Number(rawValue);
+      // Digits only: Number('') and Number(' ') are 0, which would silently remove the cap.
+      const value = /^\d+$/.test(rawValue.trim()) ? Number(rawValue.trim()) : NaN;
       if (!Number.isInteger(value) || value < 0) {
         parsed.warnings.push(
           `Invalid --max-pages value "${rawValue}" - must be 0 (no cap) or a positive number. Ignoring.`,
@@ -322,23 +531,26 @@ function parseArgs(args: string[]): ParsedArgs {
       } else {
         parsed.maxPages = value;
       }
-    } else if (
-      arg !== '--origin' &&
-      arg !== '--compare' &&
-      arg !== '--sitemap' &&
-      arg !== '--compare-sitemap' &&
-      arg !== '--concurrency' &&
-      arg !== '--heap-size' &&
-      arg !== '--config' &&
-      arg !== '--repo'
-    ) {
-      // Unknown flag - ignore silently (could be a typo)
+    } else {
+      parsed.errors.push(unknownArgumentError(arg));
     }
   }
 
   if (parsed.lead) applyLeadMode(parsed, { evidenceCapExplicit });
   if (parsed.page) applySinglePageMode(parsed);
+  warnAboutNoOpFlags(parsed);
   return parsed;
+}
+
+/** Flags that would silently do nothing in this combination. */
+function warnAboutNoOpFlags(parsed: ParsedArgs): void {
+  if (parsed.verify && !parsed.phase2) {
+    parsed.warnings.push('--verify checks the Phase 2 report, so it does not run with --no-phase2.');
+  }
+  // --lead and --page already say they drop --content-research.
+  if (parsed.competitors && !parsed.contentResearch && !parsed.lead && !parsed.page) {
+    parsed.warnings.push('--competitors is used only by --content-research; it is ignored without it.');
+  }
 }
 
 /**
@@ -439,6 +651,22 @@ export function applyLeadMode(parsed: ParsedArgs, opts: { evidenceCapExplicit?: 
   }
 }
 
+/**
+ * Pages crawled at a time. `--concurrency` wins, then a preset given on the command line, then
+ * `crawl.concurrency` from the config file (only when the file sets it), then a preset from the
+ * config file, then 5. A lead scan never goes above its own cap.
+ */
+export function resolveConcurrency(
+  args: Pick<ParsedArgs, 'concurrency' | 'concurrencyExplicit' | 'lead'>,
+  sources: { preset?: number; presetFromCli?: boolean; config?: number | null },
+): number {
+  let value: number;
+  if (args.concurrencyExplicit) value = args.concurrency;
+  else if (sources.presetFromCli && sources.preset !== undefined) value = sources.preset;
+  else value = sources.config ?? sources.preset ?? DEFAULT_CONCURRENCY;
+  return args.lead ? Math.min(value, LEAD_MODE.concurrency) : value;
+}
+
 /** Child-process flags that carry `--lead` / `--passive` across a `start.ts` restart. */
 export function leadChildArgs(args: Pick<ParsedArgs, 'lead' | 'passive'>): string[] {
   if (args.lead) return ['--lead'];
@@ -488,7 +716,9 @@ export function toChildArgs(parsed: ParsedArgs): string[] {
     ...switchFlag('--perf', parsed.perf),
     ...switchFlag('--save-html', parsed.saveHtml),
     ...switchFlag('--screenshots', parsed.screenshots),
-    ...valueFlag('concurrency', parsed.concurrency),
+    // Only a typed --concurrency: otherwise the child would take 5 as explicit and the preset or
+    // config value would never apply (a lead scan's cap comes from --lead itself).
+    ...valueFlag('concurrency', parsed.concurrencyExplicit ? parsed.concurrency : null),
     ...valueFlag('repo', parsed.repo),
     ...switchFlag('--open', parsed.open),
     ...switchFlag('--verbose', parsed.verbose),

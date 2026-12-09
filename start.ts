@@ -15,12 +15,15 @@ import { printHelp, interactiveMode } from './lib/cli-interactive';
 import { FileManager } from './lib/storage/file-manager';
 import { readCompressedJson } from './lib/utils';
 import pkg from './package.json';
+import { EXIT_CODES, shouldRestart } from './lib/exit-codes';
 
 const MAX_RESTART_ATTEMPTS = 3;
 /** Escalating delay before each restart attempt (index = restartCount). */
 const RESTART_BACKOFF_MS = [2_000, 5_000, 10_000];
 /** tsx loader resolved from this checkout, so a run folder elsewhere (the platform worker's work folder) still finds it. */
-const TSX_LOADER_URL = pathToFileURL(path.join(path.dirname(require.resolve('tsx', { paths: [__dirname] })), 'loader.mjs')).href;
+const TSX_LOADER_URL = pathToFileURL(
+  path.join(path.dirname(require.resolve('tsx', { paths: [__dirname] })), 'loader.mjs'),
+).href;
 
 // Global error handlers for unhandled rejections and uncaught exceptions
 process.on('unhandledRejection', (reason, promise) => {
@@ -51,10 +54,16 @@ async function resolveArgs(restoredArgs?: ParsedArgs): Promise<ParsedArgs> {
   }
 
   // Interactive mode when no args provided
-  if (!args.origin && !args.sitemap && !restoredArgs && process.stdin.isTTY) {
-    args = (await interactiveMode()) as ParsedArgs;
+  if (!args.origin && !args.sitemap && !isCommandRun(args) && !restoredArgs && process.stdin.isTTY) {
+    // Answers on top of the parser's defaults, so every field (errors, warnings…) is set.
+    args = { ...parseArgs([]), ...(await interactiveMode()) } as ParsedArgs;
   }
   return args;
+}
+
+/** A run that needs no site of its own: a `--sites` batch or a config command. */
+function isCommandRun(args: ParsedArgs): boolean {
+  return Boolean(args.sites) || args.initConfig || args.validateConfig;
 }
 
 function exitOnInvalidURL(url: string, label: string): void {
@@ -62,29 +71,31 @@ function exitOnInvalidURL(url: string, label: string): void {
   if (!validation.valid) {
     console.error(`Error: Invalid ${label}"${url}"`);
     console.error(validation.error);
-    process.exit(1);
+    process.exit(EXIT_CODES.USAGE);
   }
 }
 
 function validateArgs(args: ParsedArgs): void {
   const { origin, sitemap, compare } = args;
 
-  // Fatal argument errors (e.g. a bad --page URL): stop here instead of spawning and restarting.
-  if (args.errors.some((error) => error.startsWith('--page'))) {
+  // Argument errors (an unknown flag, a bad --page URL…): stop here instead of spawning a child
+  // that would fail the same way. Otherwise the child prints the warnings.
+  if (args.errors.length > 0) {
+    args.warnings.forEach((warning) => console.warn(`⚠️  ${warning}`));
     args.errors.forEach((error) => console.error(`❌ ${error}`));
-    process.exit(1);
+    process.exit(EXIT_CODES.USAGE);
   }
 
-  if (!origin && !sitemap) {
+  if (!origin && !sitemap && !isCommandRun(args)) {
     printHelp();
-    process.exit(1);
+    process.exit(EXIT_CODES.USAGE);
   }
 
   if (origin) exitOnInvalidURL(origin, 'URL ');
 
   if (sitemap && !fs.existsSync(sitemap)) {
     console.error(`Error: Sitemap file not found: "${sitemap}"`);
-    process.exit(1);
+    process.exit(EXIT_CODES.USAGE);
   }
 
   if (compare) exitOnInvalidURL(compare, 'compare URL ');
@@ -157,14 +168,17 @@ async function audit(restoredArgs?: ParsedArgs, restartCount: number = 0) {
 
     child.on('error', (error) => {
       console.error('\n❌ Failed to start child process:', error.message);
-      process.exit(1);
+      process.exit(EXIT_CODES.CRASH);
     });
 
     child.on('exit', async (code) => {
-      if (code !== 0) {
+      if (shouldRestart(code)) {
         await restartAfterCrash(args, code, restartCount);
-      } else {
+      } else if (code === EXIT_CODES.OK) {
         console.log('\n✅ Audit completed successfully (exit code: 0)');
+      } else {
+        // Bad arguments or a failed --ci gate: running again would end the same way.
+        process.exitCode = code ?? EXIT_CODES.CRASH;
       }
     });
   } catch (error: unknown) {

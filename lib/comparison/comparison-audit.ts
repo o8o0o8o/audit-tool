@@ -12,7 +12,7 @@ import { SEOData } from '../seo-data';
 import { PageMatcher } from './page-matcher';
 import { generateTimestamp, formatElapsedTime, escapeHtml, getOpenCommand, readCompressedJson, writeCompressedJson, getHostname } from '../utils';
 import { generateHTML } from '../../generateHTML';
-import type { PageInfo, Issue, AuditSummary } from '../types';
+import type { PageInfo, Issue, AuditSummary, SEODataOptions } from '../types';
 
 interface ComparisonOptions {
   proceed: boolean;
@@ -22,6 +22,8 @@ interface ComparisonOptions {
   sitemap: string | null;
   compareSitemap: string | null;
   open: boolean;
+  /** Per-site `SEOData` options (`auditRunOptions`): passive mode, profile, limits, config. */
+  siteOptions: SEODataOptions;
 }
 
 interface AuditSiteResult {
@@ -144,6 +146,7 @@ class ComparisonAudit {
       sitemap: options.sitemap ?? null,
       compareSitemap: options.compareSitemap ?? null,
       open: options.open ?? false,
+      siteOptions: options.siteOptions ?? {},
     };
     this.#originResults = null;
     this.#compareResults = null;
@@ -228,7 +231,8 @@ class ComparisonAudit {
    * Audit a single site and return the result
    */
   async #auditSite(url: string | null, proceed: boolean, sitemap: string | null, label: string): Promise<AuditSiteResult> {
-    const seo = new SEOData(url, proceed, this.#options.perf, this.#options.saveHtml, this.#options.concurrency, sitemap);
+    const { perf, saveHtml, concurrency, siteOptions } = this.#options;
+    const seo = new SEOData(url, proceed, perf, saveHtml, concurrency, sitemap, siteOptions);
     await seo.audit();
     console.log(`\n✅ ${label} audit complete: ${Object.keys(seo.data.pageData.pages ?? {}).length} pages`);
     return {

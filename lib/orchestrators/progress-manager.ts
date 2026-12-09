@@ -6,7 +6,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { ErrorAggregator } from '../utils/error-aggregator';
+import { ErrorAggregator, type SerializedAnalysis } from '../utils/error-aggregator';
 import type { PageInfo, CrawlProfile } from '../types';
 import { formatBytes } from '../utils';
 import type { FileManager } from '../storage/file-manager';
@@ -42,6 +42,8 @@ interface ManifestData {
   files: {
     metadata: string;
     analysis: string;
+    /** The findings as the crawl left them, before the site-wide checks (`CRAWL_ANALYSIS_FILE`). */
+    crawlAnalysis?: string;
     incomingLinks: string;
     pageBatches: Array<{ file: string; count: number; urls?: string[] }>;
   };
@@ -61,6 +63,14 @@ interface MetadataData {
   homeRedirect?: HomeRedirect;
   homeRedirectRefused?: RefusedHomeRedirect;
 }
+
+/**
+ * The findings as they stood when the crawl ended, before the site-wide checks added theirs.
+ * Written with the checkpoint while `results.crawlAnalysis` is set (from the start of the
+ * site-wide pass on) and named in the manifest; a resumed run starts from it, so the site-wide
+ * findings are computed again over all pages instead of added a second time.
+ */
+export const CRAWL_ANALYSIS_FILE = 'analysis-crawl.json.gz';
 
 /** The checkpoint's `visual` setting; a legacy checkpoint without the field never ran the visual analyzers. */
 export function checkpointVisual(metadata: { visual?: unknown } | null | undefined): boolean {
@@ -105,7 +115,16 @@ export function buildCheckpointMetadata(results: ProgressResults) {
     ...(results.homeRedirectRefused ? { homeRedirectRefused: results.homeRedirectRefused } : {}),
     // Only when the page cap stopped the crawl (`PageCapInfo`).
     ...(results.pageCap ? { pageCap: results.pageCap } : {}),
+    // Only when the run stopped with an error; never restored, so a resumed run clears it.
+    ...(results.crash ? { crash: results.crash } : {}),
   };
+}
+
+/** The run stopped with an error: kept in the checkpoint's metadata, not as a finding. */
+export interface CrashRecord {
+  message: string;
+  at: string;
+  stack?: string;
 }
 
 export interface ProgressResults {
@@ -132,6 +151,8 @@ export interface ProgressResults {
   homeRedirectRefused?: RefusedHomeRedirect;
   /** The page cap stopped the crawl (`PageCapInfo`). */
   pageCap?: unknown;
+  /** The run stopped with an error (`CrashRecord`); cleared by a resume. */
+  crash?: CrashRecord;
   pageData: CrawlState & {
     pages: Record<string, PageInfo>;
     processedPages: Set<string> | string[];
@@ -147,6 +168,8 @@ export interface ProgressResults {
     bySeverity: Record<string, string[]>;
     summary: Record<string, number>;
   };
+  /** The crawl's findings before the site-wide checks (`CRAWL_ANALYSIS_FILE`); set during that pass. */
+  crawlAnalysis?: SerializedAnalysis;
 }
 
 interface LinkData {
@@ -222,8 +245,23 @@ class ProgressManager {
       console.log(`    (no incoming links file found)`);
     }
 
+    // A checkpoint written during or after the site-wide checks also keeps the findings as the
+    // crawl left them; the resumed run starts from those, and its own site-wide pass adds the rest.
+    let crawlAnalysis: SerializedAnalysis | null = null;
+    const crawlAnalysisFile = (manifest as ManifestData).files?.crawlAnalysis;
+    if (crawlAnalysisFile) {
+      try {
+        crawlAnalysis = this.fileManager.readJsonFile(
+          path.join(this.fileManager.runDir, crawlAnalysisFile),
+        ) as SerializedAnalysis;
+        console.log(`  - Starting from the findings of the crawl (site-wide checks run again)`);
+      } catch (error: unknown) {
+        console.warn(`    ⚠️  Could not read ${crawlAnalysisFile}: ${(error as Error).message}`);
+      }
+    }
+
     // Create ErrorAggregator with restored data
-    const errorAggregator = new ErrorAggregator(analysis);
+    const errorAggregator = new ErrorAggregator(crawlAnalysis ?? analysis);
 
     // Load pages from batch files
     console.log(`  - Loading page batches...`);
@@ -301,6 +339,8 @@ class ProgressManager {
       results: restoredResults,
       errorAggregator,
       incomingLinksTracking: incomingLinksData.tracking,
+      /** True when the findings came from `CRAWL_ANALYSIS_FILE`, without any site-wide finding. */
+      fromCrawlAnalysis: crawlAnalysis !== null,
     };
   }
 
@@ -612,6 +652,8 @@ class ProgressManager {
       summary: results.analysis.summary,
     };
     this.fileManager.writeAnalysis(analysisData);
+    const crawlAnalysisPath = path.join(this.fileManager.runDir, CRAWL_ANALYSIS_FILE);
+    if (results.crawlAnalysis) this.fileManager.writeJsonFile(crawlAnalysisPath, results.crawlAnalysis);
 
     // Write incoming links
     const incomingLinks = results.pageData.incomingLinks ?? {};
@@ -638,6 +680,7 @@ class ProgressManager {
       files: {
         metadata: 'metadata.json.gz',
         analysis: 'analysis.json.gz',
+        ...(results.crawlAnalysis ? { crawlAnalysis: CRAWL_ANALYSIS_FILE } : {}),
         incomingLinks: 'incoming-links.json.gz',
         pageBatches: this.#writtenBatches.map((b) => ({
           file: b.file,
@@ -653,6 +696,8 @@ class ProgressManager {
     };
 
     this.fileManager.writeManifest(manifest);
+    // Removed only once the manifest no longer names it, so a checkpoint never points at a missing file.
+    if (!results.crawlAnalysis) fs.rmSync(crawlAnalysisPath, { force: true });
     ProgressManager.#touchCheckpointMarker();
 
     const totalBatches = this.#writtenBatches.length;

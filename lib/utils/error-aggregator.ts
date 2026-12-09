@@ -83,7 +83,7 @@ export interface AnalysisState {
   };
 }
 
-interface SerializedAnalysis {
+export interface SerializedAnalysis {
   overall?: string[];
   details?: Record<string, AnalysisDetail>;
   bySeverity?: Record<string, string[]>;
@@ -158,9 +158,20 @@ class ErrorAggregator {
   }
 
   /**
+   * A deep copy of the findings as they are now, in the form the constructor restores. Taken
+   * just before the site-wide checks, it is kept with the checkpoint so a resumed run can start
+   * its site-wide pass from the crawl's findings alone (`ProgressManager.loadProgress`).
+   */
+  snapshot(): SerializedAnalysis {
+    return JSON.parse(JSON.stringify(this.getData())) as SerializedAnalysis;
+  }
+
+  /**
    * Take out what earlier site-wide entries with a page count added (reach and example
    * texts), before the site-wide checks run again on a resumed run, so their reach is not
-   * counted twice. A finding left with nothing is removed.
+   * counted twice. A finding left with nothing is removed. Only for a checkpoint written before
+   * the crawl's findings were kept on their own (`snapshot`): entries without a page count
+   * cannot be taken out this way.
    */
   clearSiteWideReach(): void {
     for (const [key, d] of Object.entries(this.#analysis.details)) {

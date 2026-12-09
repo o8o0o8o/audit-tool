@@ -21,6 +21,7 @@ import { followHomeDomainMove } from './crawler/home-redirect';
 import { RobotsParser } from './parsers/robots-parser';
 import { SitemapParser } from './parsers/sitemap-parser';
 import { probeSitemapMedia } from './orchestrators/sitemap-media-probe';
+import type { CrashRecord } from './orchestrators/progress-manager';
 import { AEOAnalyzer } from './analyzers/seo/aeo-analyzer';
 import { SiteTextFilesAnalyzer } from './analyzers/seo/site-text-files-analyzer';
 import { runSiteProbes } from './analyzers/site-checks/site-probes';
@@ -80,6 +81,18 @@ export function fullSitemapUrlList(previous: unknown, current: string[]): string
   return [...all];
 }
 
+/** Longest stack trace kept in the checkpoint's crash record. */
+const CRASH_STACK_MAX = 4000;
+
+/** What the checkpoint's metadata keeps about a run that stopped with an error (`metadata.crash`). */
+export function crashRecord(err: Error | undefined, message: string): CrashRecord {
+  return {
+    message,
+    at: new Date().toISOString(),
+    ...(err?.stack ? { stack: err.stack.slice(0, CRASH_STACK_MAX) } : {}),
+  };
+}
+
 class SEOData {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Results object is intentionally dynamic; analyzers attach arbitrary keys at runtime
   #results: Record<string, any>;
@@ -120,6 +133,8 @@ class SEOData {
   /** Base folder of the run: `audit-results`, or `lead-results` for a lead scan. */
   #resultsBase: string;
   #requestCounter: RequestCounter | null = null;
+  /** Restored from a checkpoint that kept no separate copy of the crawl's findings (older runs). */
+  #legacySiteWideRestore = false;
 
   origin: string | null;
   domainName: string | null;
@@ -415,6 +430,7 @@ class SEOData {
       }
 
       this.#errorAggregator = restored.errorAggregator;
+      this.#legacySiteWideRestore = !restored.fromCrawlAnalysis;
       this.#incomingLinksTracking = restored.incomingLinksTracking;
 
       const { visual, warning } = resolveResumeVisual(this.#visual, restored.results.visual);
@@ -839,9 +855,10 @@ class SEOData {
     } catch (error: unknown) {
       const err = error as Error;
       // Save error with full details including stack trace
+      // The crash goes into the checkpoint's metadata, not the findings: it is about this run,
+      // not the site, and a resumed run that finishes clears it (`loadProgress` does not restore it).
       const errorMessage = err.message || String(error);
-      const errorDetail = err.stack ?? errorMessage;
-      this.saveError(`Audit failed: ${errorMessage}`, errorDetail, SEVERITY.HIGH);
+      this.#results.crash = crashRecord(err, errorMessage);
 
       // Stop timing before exit
       this.#stopTiming();
@@ -863,9 +880,13 @@ class SEOData {
     console.log('\nReloading pages for site-wide analysis...');
     this.#pm.reloadEvictedPages(this.#results.pageData.pages);
 
-    // A resumed run restores the site-wide findings of the earlier pass; take out the reach
-    // their page-count entries added so the pass below does not count it twice.
-    this.#errorAggregator.clearSiteWideReach();
+    // A checkpoint from before the crawl's findings were kept on their own holds the earlier
+    // pass's site-wide findings; take out at least the reach their page-count entries added.
+    if (this.#legacySiteWideRestore) this.#errorAggregator.clearSiteWideReach();
+    // Keep the findings as the crawl left them with the checkpoint (`CRAWL_ANALYSIS_FILE`): a run
+    // resumed from here on (a restart, a continued capped audit) starts from this copy, so the
+    // site-wide checks below are computed once over all pages instead of added a second time.
+    this.#results.crawlAnalysis = this.#errorAggregator.snapshot();
 
     // Run all site-wide validations
     // Bridge internal pageData to the orchestrator's expected shape

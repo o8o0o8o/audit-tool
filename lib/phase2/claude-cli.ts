@@ -9,11 +9,18 @@
  * unchanged. The CLI path is text-only (no vision) and inherits the user's
  * default model (no `--model` passed unless one is requested).
  *
+ * Prompts carry crawled page text, which a site can fill with instructions, so
+ * the CLI runs as a plain text model ({@link buildClaudeCliArgs}): lowest
+ * effort, no tools, no MCP servers, no saved session, and in the system temp
+ * folder so no project settings or CLAUDE.md are loaded. A CLI too old for
+ * those flags is reported once and then treated as unavailable.
+ *
  * Disabled entirely by `SEO_AUDIT_SKIP_CLAUDE_CLI=1`; binary overridable via
  * `SEO_AUDIT_CLAUDE_CLI_BIN`.
  */
 
 import { spawn, spawnSync } from 'child_process';
+import * as os from 'os';
 import { recordCliUsage, type ApiUsage, type LlmCategory } from '../utils/llm-usage-tracker';
 
 /** The CLI binary to spawn; overridable for tests / non-standard installs. */
@@ -22,6 +29,56 @@ const CLAUDE_CLI_BIN = process.env.SEO_AUDIT_CLAUDE_CLI_BIN || 'claude';
 export const DEFAULT_CLI_TIMEOUT_MS = 180_000;
 
 let claudeCliCached: boolean | null = null;
+
+/**
+ * The argv of one headless call: lowest effort, no built-in tools, no MCP
+ * servers, no saved session. Not `--bare`, which skips the OAuth / keychain
+ * login the keyless path relies on. Pure; exported for tests.
+ */
+export function buildClaudeCliArgs(model?: string): string[] {
+  const argv = [
+    '-p',
+    '--output-format',
+    'json',
+    '--effort',
+    'low',
+    '--tools',
+    '',
+    '--strict-mcp-config',
+    '--no-session-persistence',
+  ];
+  if (model) argv.push('--model', model);
+  return argv;
+}
+
+/** Spawn options of one call: the system temp folder, so no project settings, CLAUDE.md or repo files are in reach. */
+export function claudeCliSpawnOptions(): { cwd: string; stdio: ['pipe', 'pipe', 'pipe'] } {
+  return { cwd: os.tmpdir(), stdio: ['pipe', 'pipe', 'pipe'] };
+}
+
+/** True when the CLI refused an argument we passed (an older CLI without one of our flags). */
+export function isUnknownOptionError(stderr: string): boolean {
+  return /\b(unknown|unrecognized) (option|argument)|error: option\b/i.test(stderr ?? '');
+}
+
+/**
+ * Why the `--output-format json` envelope reports a failed reply, or null when
+ * it does not (or is not an envelope). A failed reply must not be used or cached:
+ * `is_error`, or a reply cut off at the output limit. Pure; exported for tests.
+ */
+export function cliEnvelopeError(stdout: string): string | null {
+  const s = (stdout ?? '').trim();
+  const brace = s.indexOf('{');
+  if (brace === -1) return null;
+  try {
+    const env = JSON.parse(s.slice(brace)) as { is_error?: unknown; stop_reason?: unknown; subtype?: unknown };
+    if (env.is_error === true) return `is_error (${typeof env.subtype === 'string' ? env.subtype : 'error'})`;
+    if (env.stop_reason === 'max_tokens') return 'reply cut off at max_tokens';
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Is the Claude CLI present and runnable? Probed once (via `--version`) and
@@ -98,17 +155,17 @@ export function callClaudeCli(
   timeoutMs: number = DEFAULT_CLI_TIMEOUT_MS,
   category?: LlmCategory,
 ): Promise<string | null> {
+  if (claudeCliCached === false) return Promise.resolve(null);
   return new Promise((resolve) => {
-    const argv = ['-p', '--output-format', 'json'];
-    if (model) argv.push('--model', model);
     let child;
     try {
-      child = spawn(CLAUDE_CLI_BIN, argv, { stdio: ['pipe', 'pipe', 'pipe'] });
+      child = spawn(CLAUDE_CLI_BIN, buildClaudeCliArgs(model), claudeCliSpawnOptions());
     } catch (error: unknown) {
       if (verbose) console.warn(`claude CLI spawn failed: ${(error as Error).message}`);
       return resolve(null);
     }
     let out = '';
+    let err = '';
     let settled = false;
     const done = (value: string | null) => {
       if (settled) return;
@@ -127,6 +184,9 @@ export function callClaudeCli(
     child.stdout.on('data', (d) => {
       out += d.toString();
     });
+    child.stderr.on('data', (d) => {
+      if (err.length < 4000) err += d.toString();
+    });
     child.on('error', (error) => {
       clearTimeout(timer);
       if (verbose) console.warn(`claude CLI error: ${error.message}`);
@@ -135,12 +195,27 @@ export function callClaudeCli(
     child.on('close', (code) => {
       clearTimeout(timer);
       if (code !== 0) {
-        if (verbose) console.warn(`claude CLI exited ${code}`);
+        if (isUnknownOptionError(err)) {
+          // Not silent: an old CLI would fail every call the same way. Warn once
+          // and stop using it rather than retrying without the safety flags.
+          if (claudeCliCached !== false) {
+            console.warn(
+              `⚠️  The installed claude CLI does not accept the flags the audit needs (${err.trim().split('\n')[0]}). ` +
+                'Update Claude Code to run the LLM passes without an API key; skipping them for this run.',
+            );
+          }
+          claudeCliCached = false;
+        } else if (verbose) console.warn(`claude CLI exited ${code}`);
         return done(null);
       }
       if (category) {
         const { usage, costUsd } = extractCliUsage(out);
         recordCliUsage(category, usage, costUsd);
+      }
+      const failed = cliEnvelopeError(out);
+      if (failed) {
+        if (verbose) console.warn(`claude CLI reply not used: ${failed}`);
+        return done(null);
       }
       done(extractCliResult(out));
     });

@@ -30,7 +30,7 @@ This tool performs comprehensive SEO audits by:
 
 Full file tree and design notes live in `docs/architecture.md`. **Read the matching section there before changing** the crawler/evidence capture, Phase 2 report (`lib/phase2/`), Phase 3 verification (`lib/phase3/`, live checkers and their never-refute rules), Phase 4 content research (`lib/phase4/`), or the `--llm` / `--repo` layers. Report ranking rules: `docs/report-rules.md`.
 
-**LLM effort policy.** Every LLM call this tool makes (the `--verify` LLM fallback, the `--llm` pass set — narrative, findings, repo, revalidation — and the Phase 4 content-research steps, across both the API and `claude` CLI transports) goes through the one shared client `lib/phase4/llm-client.ts` (`callLlmText`: endpoint, model, timeout, usage recording, API-or-CLI choice, disk cache; callers pass their usage category) must use **low effort**: no extended thinking on API calls, and the lowest effort/thinking setting available on the CLI. These tasks are simple classification/prose — low effort keeps cost and latency down. Apply this default when adding or modifying any LLM call.
+**LLM effort policy.** Every LLM call this tool makes (the `--verify` LLM fallback, the `--llm` pass set — narrative, findings, repo, revalidation — and the Phase 4 content-research steps, across both the API and `claude` CLI transports) goes through the one shared client `lib/phase4/llm-client.ts` (`callLlmText`: endpoint, model, timeout, usage recording, API-or-CLI choice, disk cache; callers pass their usage category) must use **low effort**: no extended thinking on API calls, and `--effort low` on the CLI. These tasks are simple classification/prose — low effort keeps cost and latency down. Apply this default when adding or modifying any LLM call. Prompts carry crawled page text, so the CLI runs as a plain text model: `claude -p --output-format json --effort low --tools "" --strict-mcp-config --no-session-persistence` in the system temp folder (`buildClaudeCliArgs` in `lib/phase2/claude-cli.ts`; never `--bare`, which skips the login the keyless path uses); a CLI too old for these flags is reported once and not used for the rest of the run. The client runs at most 4 calls at once, retries an API 429 / 529 up to 3 attempts with backoff, and never uses or caches a reply cut off at `max_tokens` or a CLI `is_error` reply.
 
 ## Key Files
 
@@ -372,7 +372,7 @@ audit-results/
         ├── phase2-state.json             # Phase 2 → Phase 3 boundary: render inputs (suppression, narratives, anomalies, noScore) for standalone re-verify
         ├── audit-report.verified.md      # --verify variant (Phase 3; refuted dropped; every issue labelled)
         ├── audit-report.verified.pdf     # --verify variant PDF, only with --pdf (✓ Verified / unverified per issue)
-        ├── audit-report.refuted.md       # --verify: the findings DROPPED as refuted (candidate false positives), with each reason; omitted when none refuted
+        ├── audit-report.refuted.md       # the findings DROPPED, with each reason: refuted by --verify (candidate false positives) and removed by the --llm AI review; omitted when none
         ├── content-research-report.md     # Phase 4 (--content-research): competitive gap matrix + content plan (+ .html, .pdf)
         ├── content-research-state.json    # Phase 4 render inputs (gaps, plan, competitors) for standalone re-run
         ├── content-research-data.json     # OPTIONAL input: { keywords:[{term,volume,difficulty}] } to enrich gap ranking

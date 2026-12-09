@@ -23,11 +23,20 @@
  *   • Returns [] on ANY failure so the caller falls back to the full finding set.
  *   • Conservative authority: only drops what the model explicitly flags, and
  *     every drop is logged with a reason so the suppression is auditable.
+ *   • A "false-positive" call is judged from the finding text alone, so it may
+ *     drop only a MEDIUM or LOW finding outside the probe-based families
+ *     (Domain & Exposure, Analytics & Tags, visual, agentic) that Phase 3 never
+ *     refutes either ({@link mayDropAsFalsePositive}). Duplicates may go at any
+ *     severity: the finding they repeat stays.
  *
  * Cost: one call per audit over ≤80 findings → ~$0.01–$0.03 at Sonnet pricing.
  */
 
 import { callLlmText } from '../phase4/llm-client';
+import { isAgenticFinding } from '../analyzers/agentic/agentic-checks';
+import { isNeverRefuteCheckFinding } from '../analyzers/site-checks/site-checks-types';
+import { isVisualFinding } from './categorize';
+import type { IssueDetail } from './types';
 
 /** A single finding handed to the verifier, addressed by stable index. */
 export interface VerifyFinding {
@@ -152,4 +161,39 @@ export async function verifyFindings(req: VerifyRequest): Promise<VerifyDrop[]> 
     text,
     req.findings.map((f) => f.index),
   );
+}
+
+/**
+ * May the AI review drop this finding as a false positive? Only a MEDIUM or LOW
+ * finding from a check Phase 3 could re-check: never a CRITICAL / HIGH one, and
+ * never one from the probe-based families (Domain & Exposure, Analytics & Tags,
+ * visual, agentic) — their evidence is not in the finding text the model sees.
+ */
+export function mayDropAsFalsePositive(message: string, detail: Pick<IssueDetail, 'severity' | 'kind'>): boolean {
+  const severity = (detail.severity ?? 'medium').toLowerCase();
+  if (severity !== 'medium' && severity !== 'low') return false;
+  return (
+    !isVisualFinding(message, detail.kind) &&
+    !isAgenticFinding(message, detail.kind) &&
+    !isNeverRefuteCheckFinding(message)
+  );
+}
+
+/** The verifier's drops split into the ones applied and the ones refused by {@link mayDropAsFalsePositive}. */
+export interface LlmDropSelection {
+  applied: Array<{ message: string; detail: IssueDetail; drop: VerifyDrop }>;
+  refused: Array<{ message: string; detail: IssueDetail; drop: VerifyDrop }>;
+}
+
+/** Map each drop back to its finding (`entries[drop.index]`) and keep only the allowed ones. Pure. */
+export function selectLlmDrops(drops: VerifyDrop[], entries: ReadonlyArray<[string, IssueDetail]>): LlmDropSelection {
+  const out: LlmDropSelection = { applied: [], refused: [] };
+  for (const drop of drops) {
+    const entry = entries[drop.index];
+    if (!entry) continue;
+    const [message, detail] = entry;
+    const allowed = drop.kind === 'duplicate' || mayDropAsFalsePositive(message, detail);
+    (allowed ? out.applied : out.refused).push({ message, detail, drop });
+  }
+  return out;
 }

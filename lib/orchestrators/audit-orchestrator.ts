@@ -415,18 +415,23 @@ class AuditOrchestrator {
       const done = results.pageData.processedPages;
       return Array.isArray(done) ? done.length : done.size;
     };
-    const loaded = processedCount();
-    const selection = selectLeadPages({
-      home: landed,
-      homeLinks,
-      sitemapUrls: sitemapList,
-      cap: Math.max(1, lead.cap - Math.max(0, loaded - 1)),
-      isAllowed: lead.isAllowed,
-    });
+    // A resumed scan keeps the selection it made before (its checkpoint has it, and its sitemap
+    // list may already be narrowed to it). A new selection is made with the whole cap: pages
+    // loaded already are skipped by the crawler and the page budget keeps the total at the cap.
+    const previous = results.leadScan?.selected?.length ? results.leadScan : undefined;
+    const selection = previous
+      ? { selected: previous.selected, disallowed: previous.disallowedByRobots, languages: previous.languages }
+      : selectLeadPages({
+          home: landed,
+          homeLinks,
+          sitemapUrls: sitemapList,
+          cap: lead.cap,
+          isAllowed: lead.isAllowed,
+        });
     const toCrawl = selection.selected.slice(1).map((p) => p.url);
     for (const url of toCrawl) crawlFrontierKeys.add(normalizeUrlForComparison(url));
 
-    results.leadScan = {
+    results.leadScan = previous ?? {
       cap: lead.cap,
       home: landed,
       selected: selection.selected,

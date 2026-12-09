@@ -2,7 +2,9 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import * as http from 'http';
 import type { AddressInfo } from 'net';
+import type { ChromePage } from '../lib/types';
 import {
+  BrokenMediaAnalyzer,
   classifyImageRecheck,
   confirmBrokenImages,
   recheckImage,
@@ -84,7 +86,7 @@ void describe('image recheck', () => {
         });
         return new Response(body, { status: res.status, headers: res.headers });
       }) as typeof fetch;
-      assert.strictEqual(await recheckImage(`http://127.0.0.1:${port}/big.png`, counting), 'ok');
+      assert.strictEqual(await recheckImage(`http://127.0.0.1:${port}/big.png`, '127.0.0.1', counting), 'ok');
       assert.deepStrictEqual(ranges, ['bytes=0-63']);
       assert.ok(written < 50 * 1024 * 1024, 'the body was not downloaded whole');
       assert.ok(head.length <= 2, 'stopped after the first chunk(s)');
@@ -92,5 +94,36 @@ void describe('image recheck', () => {
       server.closeAllConnections();
       server.close();
     }
+  });
+
+  void it('recheckImage refuses private addresses', async () => {
+    const requested: string[] = [];
+    const answer = (res: Response) =>
+      (async (u: string) => {
+        requested.push(u);
+        return res;
+      }) as typeof fetch;
+
+    const metadata = answer(new Response(PNG));
+    assert.strictEqual(await recheckImage('http://169.254.169.254/x.png', 'example.com', metadata), 'unknown');
+    assert.deepStrictEqual(requested, []);
+
+    const toLoopback = answer(new Response(null, { status: 302, headers: { location: 'http://127.0.0.1/x.png' } }));
+    assert.strictEqual(await recheckImage('https://cdn.example.net/x.png', 'example.com', toLoopback), 'unknown');
+    assert.deepStrictEqual(requested, ['https://cdn.example.net/x.png']);
+  });
+
+  void it('analyze refuses private addresses with the page host', async (t) => {
+    const src = 'http://169.254.169.254/a.png';
+    const img = { src, emptySrc: false, complete: true, naturalWidth: 0, displayWidth: 100, displayHeight: 100, loading: 'eager', rect: { x: 0, y: 0, width: 100, height: 100 } };
+    const page = { evaluate: async () => ({ imgs: [img], media: [] }) } as unknown as ChromePage;
+    let calls = 0;
+    t.mock.method(globalThis, 'fetch', async () => {
+      calls++;
+      return new Response(null, { status: 404 });
+    });
+    const out = await BrokenMediaAnalyzer.analyze(page, 'https://example.com/', {});
+    assert.strictEqual(calls, 0);
+    assert.ok(!JSON.stringify(out.issues).includes(src));
   });
 });

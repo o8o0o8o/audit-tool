@@ -1,6 +1,7 @@
 import { DEFAULT_USER_AGENT, SEVERITY } from '../../constants';
 import type { ChromePage, Issue } from '../../types';
 import type { RequestInfo } from '../../crawler/crawler-types';
+import { followRedirects } from '../../crawler/home-redirect';
 import { type DocRect, type VisualHighlight, capHighlights } from './visual-highlights';
 
 export interface ImageSnapshot {
@@ -246,15 +247,21 @@ async function readHead(body: ReadableStream<Uint8Array> | null): Promise<Buffer
   return Buffer.concat(chunks).subarray(0, RECHECK_HEAD_BYTES);
 }
 
-/** Requests only the first bytes (`Range`); a server that ignores it is still read no further. */
-export async function recheckImage(url: string, fetchImpl: typeof fetch = fetch): Promise<ImageRecheck> {
+/**
+ * Requests only the first bytes (`Range`); a server that ignores it is still read no further.
+ * Every hop is checked against `originHost` (the audited page's host) before it is requested;
+ * a refused hop is `'unknown'`.
+ */
+export async function recheckImage(url: string, originHost: string, fetchImpl: typeof fetch = fetch): Promise<ImageRecheck> {
   try {
-    const res = await fetchImpl(url, {
+    const final = await followRedirects(new URL(url), originHost, fetchImpl, {
       headers: { 'User-Agent': DEFAULT_USER_AGENT, Range: `bytes=0-${RECHECK_HEAD_BYTES - 1}` },
-      signal: AbortSignal.timeout(RECHECK_TIMEOUT_MS),
+      timeoutMs: RECHECK_TIMEOUT_MS,
     });
-    const head = await readHead(res.body);
-    return classifyImageRecheck(res.status, res.headers.get('content-type') ?? '', head);
+    if (!final) return 'unknown';
+    const { response } = final;
+    const head = await readHead(response.body);
+    return classifyImageRecheck(response.status, response.headers.get('content-type') ?? '', head);
   } catch {
     return 'unknown';
   }
@@ -306,7 +313,7 @@ class BrokenMediaAnalyzer {
     const { broken: brokenImages, loaded } = await confirmBrokenImages(
       classifyBrokenImages(snapshot.imgs),
       requests,
-      (u) => recheckImage(u),
+      (u) => recheckImage(u, new URL(url).hostname),
     );
     const brokenMedia = classifyBrokenMedia(snapshot.media);
     const failedRequests = classifyFailedMediaRequests(requests, [...brokenImages, ...loaded]);

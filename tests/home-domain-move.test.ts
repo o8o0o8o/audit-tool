@@ -363,6 +363,33 @@ void describe('pageLinkOrigin', () => {
       assert.strictEqual(normalizeHost('Bücher.DE.'), 'xn--bcher-kva.de');
     });
 
+    const resume = async (guardedHost?: string) => {
+      const results = { homeRedirect: { from: ORIGIN, to: 'https://x.example' } } as ProgressResults;
+      let fetched = 0;
+      const fetchImpl = (async () => {
+        fetched++;
+        return new Response('');
+      }) as typeof fetch;
+      const opts = { origin: ORIGIN, proceed: true, guardedHost, saveError: () => undefined };
+      const out = await followHomeDomainMove(results, opts, fetchImpl);
+      return { out, results, fetched };
+    };
+
+    void it('resume drops a restored move to an unguarded host', async () => {
+      const { out, results, fetched } = await resume('y.example');
+      assert.strictEqual(out.move, undefined);
+      assert.deepStrictEqual(out.dropped, { to: 'https://x.example', guardedHost: 'y.example' });
+      assert.strictEqual(results.homeRedirect, undefined);
+      assert.deepStrictEqual(results.homeRedirectRefused, out.dropped);
+      assert.strictEqual(fetched, 0);
+    });
+
+    void it('resume keeps the restored move without a guarded host', async () => {
+      const { out, fetched } = await resume();
+      assert.deepStrictEqual(out.move, { from: ORIGIN, to: 'https://x.example' });
+      assert.strictEqual(fetched, 0);
+    });
+
     void it('guarded host: www. and apex do not match', async () => {
       assert.ok((await run('https://www.brand.co.uk/', 'brand.co.uk')).out.dropped);
     });

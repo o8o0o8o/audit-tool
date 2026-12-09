@@ -35,7 +35,10 @@ export async function resolveHomeDomainMove(
 ): Promise<HomeRedirect | null | undefined> {
   const from = new URL(origin).origin;
   const originHost = new URL(from).hostname;
-  const final = await followRedirects(new URL(`${from}/`), originHost, fetchImpl);
+  const final = await followRedirects(new URL(`${from}/`), originHost, fetchImpl, {
+    headers: { 'User-Agent': DEFAULT_USER_AGENT, Accept: 'text/html' },
+    timeoutMs: HOME_REDIRECT_TIMEOUT_MS,
+  });
   if (!final) return undefined;
   const { url, response } = final;
   if (orgDomain(url.hostname) === orgDomain(originHost)) return null;
@@ -50,12 +53,13 @@ export async function resolveHomeDomainMove(
  * Returns the final URL and its non-redirect response, or `undefined` when a hop is blocked,
  * fails, names an unparseable location or the hop limit is reached.
  */
-async function followRedirects(
+export async function followRedirects(
   start: URL,
   originHost: string,
   fetchImpl: typeof fetch,
+  request: { headers: Record<string, string>; timeoutMs: number },
 ): Promise<{ url: URL; response: Response } | undefined> {
-  const signal = AbortSignal.timeout(HOME_REDIRECT_TIMEOUT_MS);
+  const signal = AbortSignal.timeout(request.timeoutMs);
   let url = start;
   for (let hop = 0; hop <= HOME_REDIRECT_MAX_HOPS; hop++) {
     if (!isFetchAllowed(url.href, { originHost }).allowed) return undefined;
@@ -63,7 +67,7 @@ async function followRedirects(
     try {
       response = await fetchImpl(url.href, {
         redirect: 'manual',
-        headers: { 'User-Agent': DEFAULT_USER_AGENT, Accept: 'text/html' },
+        headers: request.headers,
         signal,
       });
     } catch {
@@ -107,7 +111,7 @@ export function normalizeHost(hostOrUrl: string): string {
 /**
  * On a fresh run resolves the move and records it with its finding; on `--proceed` keeps the
  * checkpoint's answer. With `guardedHost` (the host the platform's scan guard checked), a move to
- * any other host is not followed: it is recorded as `homeRedirectRefused` and comes back as `dropped`. Returns the move the crawl follows.
+ * any other host, resolved now or restored from the checkpoint, is not followed: it is recorded as `homeRedirectRefused` and comes back as `dropped`. Returns the move the crawl follows.
  */
 export async function followHomeDomainMove(
   results: { homeRedirect?: HomeRedirect; homeRedirectRefused?: RefusedHomeRedirect },
@@ -121,16 +125,30 @@ export async function followHomeDomainMove(
 ): Promise<{ move?: HomeRedirect; dropped?: RefusedHomeRedirect }> {
   if (!opts.proceed && opts.origin) {
     const move = await resolveHomeDomainMove(opts.origin, fetchImpl);
-    if (move && opts.guardedHost && normalizeHost(move.to) !== normalizeHost(opts.guardedHost)) {
-      console.warn(`homepage moves to ${new URL(move.to).hostname}, which the scan guard did not check; staying on ${move.from}`);
-      results.homeRedirectRefused = { to: move.to, guardedHost: normalizeHost(opts.guardedHost) };
-      return { dropped: results.homeRedirectRefused };
-    }
+    if (move && !isGuardedMove(move, opts.guardedHost)) return { dropped: refuseMove(results, move, opts.guardedHost!) };
     if (move) {
       results.homeRedirect = move;
       const finding = homeRedirectFinding(move);
       opts.saveError(finding.title, finding.detail, finding.severity);
     }
+  } else if (results.homeRedirect && !isGuardedMove(results.homeRedirect, opts.guardedHost)) {
+    const move = results.homeRedirect;
+    delete results.homeRedirect;
+    return { dropped: refuseMove(results, move, opts.guardedHost!) };
   }
   return { move: results.homeRedirect };
+}
+
+function isGuardedMove(move: HomeRedirect, guardedHost: string | undefined): boolean {
+  return !guardedHost || normalizeHost(move.to) === normalizeHost(guardedHost);
+}
+
+function refuseMove(
+  results: { homeRedirectRefused?: RefusedHomeRedirect },
+  move: HomeRedirect,
+  guardedHost: string,
+): RefusedHomeRedirect {
+  console.warn(`homepage moves to ${new URL(move.to).hostname}, which the scan guard did not check; staying on ${move.from}`);
+  results.homeRedirectRefused = { to: move.to, guardedHost: normalizeHost(guardedHost) };
+  return results.homeRedirectRefused;
 }

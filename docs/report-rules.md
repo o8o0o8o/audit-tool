@@ -177,13 +177,15 @@ loaded once (`lib/crawler/home-redirect.ts`), and when it ends on a 2xx HTML pag
 another domain (not a login, parked-domain or bot-challenge host) that domain counts
 as the site's own for both redirect rules, the run records `homeRedirect: { from, to }`
 and reports "Homepage redirects to another domain" (LOW). `--proceed` keeps the first
-answer. The sitemap checks still compare with the configured origin, so sitemap URLs
+answer (unless the scan guard below refuses it). The sitemap checks still compare with the configured origin, so sitemap URLs
 on the new domain stay "Incorrect origin" and redirecting old URLs stay "3xx redirects
 in sitemap"; the new finding explains why.
 On the platform the move is followed only when it lands on the host the scan guard
 checked (`AUDIT_GUARDED_HOST`); otherwise it is not followed, the new domain is not
 treated as the site's own, and the run records `homeRedirectRefused: { to, guardedHost }`
-instead of `homeRedirect`.
+instead of `homeRedirect`. This also holds on `--proceed`: a `homeRedirect` restored
+from the checkpoint to a host other than `AUDIT_GUARDED_HOST` is dropped and
+`homeRedirectRefused` is recorded instead.
 
 **Content checks only see real HTML pages.** Site-wide content validators in
 `runSiteWideValidation` receive `contentPages`: status 200, not `redirectOnly`, not

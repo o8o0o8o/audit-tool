@@ -16,20 +16,29 @@ void describe('a site-wide finding counts the pages it reaches', () => {
     assert.strictEqual(agg.getRawData().details['Pages in sitemap are marked noindex'].count, 80);
   });
 
-  void it('counts 1 for a missing or fractional `pages`, and 0 for a restatement (`pages: 0`)', () => {
+  void it('counts 1 for a missing, zero or fractional `pages`', () => {
     const agg = new ErrorAggregator();
     agg.addError('A', 'x', SEVERITY.LOW);
     agg.addError('A', 'y', SEVERITY.LOW, undefined, 0);
     agg.addError('A', 'z', SEVERITY.LOW, undefined, 2.5);
-    assert.strictEqual(agg.getRawData().details.A.count, 2);
-    assert.strictEqual(agg.getRawData().details.A.examples.length, 3);
+    assert.strictEqual(agg.getRawData().details.A.count, 3);
   });
 });
 
-void describe('a restatement on its own', () => {
-  void it('counts 1 when no other entry of the title came first', () => {
-    const agg = new ErrorAggregator();
-    agg.addError('B', 'site-wide', SEVERITY.LOW, undefined, 0);
-    assert.strictEqual(agg.getRawData().details.B.count, 1);
+void describe('overlapping reach (`pagesOverlap`)', () => {
+  void it('keeps the larger count whichever order the entries arrive in', () => {
+    const first = new ErrorAggregator();
+    first.addError('B', 'site-wide restatement', SEVERITY.LOW, undefined, 8, true);
+    first.addError('B', 'other validator', SEVERITY.LOW, undefined, 8, true);
+    assert.strictEqual(first.getRawData().details.B.count, 8);
+
+    const perPageFirst = new ErrorAggregator();
+    for (let i = 0; i < 5; i++) perPageFirst.addError('C', `p${i}`, SEVERITY.LOW);
+    perPageFirst.addError('C', 'site-wide restatement', SEVERITY.LOW, undefined, 5, true);
+    assert.strictEqual(perPageFirst.getRawData().details.C.count, 5);
+
+    const alone = new ErrorAggregator();
+    alone.addError('D', 'site-wide', SEVERITY.LOW, undefined, 7, true);
+    assert.strictEqual(alone.getRawData().details.D.count, 7);
   });
 });

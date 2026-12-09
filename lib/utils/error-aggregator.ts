@@ -161,8 +161,9 @@ class ErrorAggregator {
    * @param {string} severity - Error severity (critical, high, medium, low)
    * @param kind - Stable finding kind; the first one seen for a message is kept
    * @param pages - Pages this one entry stands for (a site-wide finding about
-   *   "N page(s)"); counted instead of 1. `0` for a restatement of pages another
-   *   entry of the same title already counts. Ignored unless a whole number.
+   *   "N page(s)"); counted instead of 1. Ignored unless a positive whole number.
+   * @param pagesOverlap - The entry's pages may be counted by other entries of the
+   *   same title: the count becomes max(count, pages) instead of count + pages.
    */
   addError(
     generalError: string,
@@ -170,6 +171,7 @@ class ErrorAggregator {
     severity: SeverityLevel | string = SEVERITY.MEDIUM,
     kind?: FindingKind,
     pages?: number,
+    pagesOverlap?: boolean,
   ) {
     // Skip empty general errors
     if (!generalError?.trim()) {
@@ -208,7 +210,7 @@ class ErrorAggregator {
       if (details.examples.length < MAX_EXAMPLES) {
         details.examples.push(detailedError);
       } else {
-        details.truncated ??= true; // Mark that we've hit the limit
+        details.truncated = true; // Mark that we've hit the limit (starts false, so not ??=)
         // Find the least-severe example currently retained (ranks last
         // worst-first), then evict it in favour of the newcomer when the
         // newcomer is worse.
@@ -224,18 +226,12 @@ class ErrorAggregator {
       // Always increment count to track total occurrences accurately
       // Note: count may exceed examples.length when truncated is true
       // Safety limit on count to prevent unbounded growth (but much higher than examples)
-      // `pages: 0` is a restatement of pages another entry already counts: it adds its
-      // detail but no reach.
-      // Site-wide validators run after the crawl, so a restatement normally follows the
-      // per-page entries; alone (count still 0) it is the finding and counts 1.
-      const add =
-        pages === 0
-          ? details.count === 0
-            ? 1
-            : 0
-          : pages !== undefined && Number.isInteger(pages) && pages > 0
-            ? pages
-            : 1;
+      // `pages` adds that many pages instead of 1. With `pagesOverlap` the entry restates
+      // pages other entries of the same title may already count (a site-wide summary of
+      // per-page findings, or two validators about the same pages): the count becomes the
+      // larger of the two, whichever order the entries arrive in.
+      const reach = pages !== undefined && Number.isInteger(pages) && pages > 0 ? pages : 1;
+      const add = pagesOverlap ? Math.max(0, reach - details.count) : reach;
       if (details.count < MAX_COUNT) {
         details.count = Math.min(MAX_COUNT, details.count + add);
       } else {

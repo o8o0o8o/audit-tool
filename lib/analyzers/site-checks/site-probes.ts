@@ -37,7 +37,14 @@ import { GtmContainerAnalyzer } from '../analytics/gtm-container-analyzer';
 import { siteDomain, type SiteChecksData, type SiteProbeResult } from './site-checks-types';
 import { isSensitiveCookieName } from '../security/security-analyzer';
 
-type SaveErrorFn = (message: string, detail: string, severity?: string, kind?: FindingKind, pages?: number) => void;
+type SaveErrorFn = (
+  message: string,
+  detail: string,
+  severity?: string,
+  kind?: FindingKind,
+  pages?: number,
+  pagesOverlap?: boolean,
+) => void;
 
 export interface SiteProbeContext {
   /** `public`: the platform's public scans skip the JS-secrets scan and the takeover check (design §8.1). Defaults to `SEO_AUDIT_PROFILE`. */
@@ -352,7 +359,9 @@ export async function runSiteProbes(
   for (const [name, run] of steps) {
     try {
       const result = await run();
-      result.issues.forEach((i: Issue) => saveError(i.message ?? '', i.detail ?? '', i.severity, i.kind, i.pages));
+      result.issues.forEach((i: Issue) =>
+        saveError(i.message ?? '', i.detail ?? '', i.severity, i.kind, i.pages, i.pagesOverlap),
+      );
       data.checks.push(...result.checks);
     } catch (e) {
       console.log(`  ⚠️  ${name} check skipped: ${(e as Error).message}`);
@@ -375,7 +384,7 @@ export async function runSiteProbes(
     runCrawlGraphChecks(pages, ctx.sitemapUrls ?? {}, origin, new Date(), {
       discoveredUrls: ctx.discoveredUrls,
       linksByPage: hints.linksByPage,
-    }).forEach((i) => saveError(i.message ?? '', i.detail ?? '', i.severity, i.kind, i.pages));
+    }).forEach((i) => saveError(i.message ?? '', i.detail ?? '', i.severity, i.kind, i.pages, i.pagesOverlap));
     const cdnStates = Object.values(pages)
       .map((p) => p.cdnCache)
       .filter((s): s is 'hit' | 'miss' | 'none' => !!s);
@@ -383,7 +392,7 @@ export async function runSiteProbes(
       .filter(([, p]) => p.cdnCache === 'miss')
       .map(([u]) => u);
     cdnHtmlCacheIssues(cdnStates, cdnMissUrls).forEach((i) =>
-      saveError(i.message ?? '', i.detail ?? '', i.severity, i.kind, i.pages),
+      saveError(i.message ?? '', i.detail ?? '', i.severity, i.kind, i.pages, i.pagesOverlap),
     );
   } catch (e) {
     console.log(`  ⚠️  crawl graph checks skipped: ${(e as Error).message}`);

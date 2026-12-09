@@ -566,7 +566,8 @@ export function buildAuditModel(input: BuildInput, source?: RunSource): SiteDocu
     // (processed + skipped) is URLs processed, a different number.
     pages: {
       crawled: computePageCounts(Object.fromEntries(pages.map((p) => [p.url, p])), {}).crawled,
-      ok: okPages.length,
+      // Read pages on the same basis (non-HTML files left out), so ok never exceeds crawled.
+      ok: okPages.filter((p) => !p.nonHtml).length,
     },
     leadScan: ls
       ? {

@@ -30,10 +30,15 @@ export interface Issue {
   /**
    * Pages this finding reaches, for a finding reported once for many pages
    * ("80 page(s) are …"). The aggregator adds it to the finding's count instead
-   * of 1, so the report, the score and the platform count those pages. `0` marks a
-   * site-wide restatement of pages another entry of the same title already counts.
+   * of 1, so the report, the score and the platform count those pages.
    */
   pages?: number;
+  /**
+   * The `pages` may already be counted by other entries of the same title (a site-wide
+   * restatement of per-page findings, or two validators about the same pages): the
+   * aggregator keeps the larger count instead of adding.
+   */
+  pagesOverlap?: boolean;
 }
 
 // ─── Analyzer Results ────────────────────────────────────────────────────────
@@ -2019,6 +2024,7 @@ export interface CrawlerCallbacks {
     severity?: string,
     kind?: FindingKind,
     pages?: number,
+    pagesOverlap?: boolean,
   ) => void;
   saveData: () => void | Promise<void>;
   checkAttempts: (url: string) => void;

@@ -153,10 +153,18 @@ void describe('review round 2 fixes', () => {
     const restated = [...result.issues, ...(result.warnings ?? [])].find(
       (i) => i.message === 'Tracking cookies without consent banner',
     );
-    if (restated) assert.strictEqual(restated.pages, 0);
+    if (restated) assert.strictEqual(restated.pagesOverlap, true);
     const agg = new ErrorAggregator();
     for (const url of Object.keys(pages)) agg.addError('Tracking cookies without consent banner', url, 'high');
-    if (restated) agg.addError(restated.message!, restated.detail!, restated.severity, undefined, restated.pages);
+    if (restated)
+      agg.addError(
+        restated.message!,
+        restated.detail!,
+        restated.severity,
+        undefined,
+        restated.pages,
+        restated.pagesOverlap,
+      );
     assert.strictEqual(agg.getRawData().details['Tracking cookies without consent banner'].count, 4);
   });
 });
@@ -185,7 +193,7 @@ void describe('review round 3 fixes', () => {
     const { ErrorAggregator } = await import('../lib/utils/error-aggregator');
     const agg = new ErrorAggregator();
     for (let i = 0; i < 5; i++) agg.addError('Inconsistent cookie consent implementation', `p${i}`, 'medium');
-    agg.addError('Inconsistent cookie consent implementation', 'site-wide', 'medium', undefined, 0);
+    agg.addError('Inconsistent cookie consent implementation', 'site-wide', 'medium', undefined, 5, true);
     assert.strictEqual(agg.getRawData().details['Inconsistent cookie consent implementation'].count, 5);
   });
 
@@ -202,5 +210,50 @@ void describe('review round 3 fixes', () => {
       type: 'overlay',
       kind: 'form-label',
     });
+  });
+});
+
+void describe('review round 4 fixes', () => {
+  void it('a page whose hreflang names itself while its canonical points elsewhere has one URL per language', async () => {
+    const { InternationalSEOValidator } = await import('../lib/analyzers/site-wide/international-seo-validator');
+    const O = 'https://s.com';
+    const pages = {
+      [`${O}/blog?page=2`]: {
+        url: `${O}/blog?page=2`,
+        canonical: `${O}/blog`,
+        alternates: [
+          { hreflang: 'en', href: `${O}/blog?page=2` },
+          { hreflang: 'de', href: `${O}/de/blog?page=2` },
+        ],
+      },
+    } as unknown as Record<string, PageInfo>;
+    const messages = InternationalSEOValidator.validateHreflangConsistency(pages, true).issues.map((i) => i.message);
+    assert.ok(!messages.includes('Multiple pages linked for the same hreflang on a single page'), messages.join('\n'));
+  });
+
+  void it('the keyword finding reaches the distinct pages involved, not the sum over keywords', async () => {
+    const { KeywordCannibalisationAnalyzer } =
+      await import('../lib/analyzers/site-wide/keyword-cannibalisation-analyzer');
+    const pages: Record<string, PageInfo> = {};
+    for (let i = 0; i < 4; i++) {
+      pages[`https://s.com/p${i}`] = {
+        status: 200,
+        title: `Commercial roofing maintenance contracts ${['north', 'south', 'east', 'west'][i]}`,
+      } as unknown as PageInfo;
+    }
+    const r = KeywordCannibalisationAnalyzer.analyze(pages);
+    const entries = [...r.issues, ...(r.warnings ?? [])].filter(
+      (i) => i.message === 'Multiple pages target the same keyword in their titles',
+    );
+    const reach = entries.reduce((n, i) => n + (i.pages ?? 1), 0);
+    assert.ok(reach <= 4, `reach ${reach} over ${entries.length} keyword entries`);
+  });
+
+  void it('marks a finding truncated once its examples are capped', async () => {
+    const { ErrorAggregator } = await import('../lib/utils/error-aggregator');
+    const { CRAWL_SETTINGS } = await import('../lib/constants');
+    const agg = new ErrorAggregator();
+    for (let i = 0; i <= CRAWL_SETTINGS.MAX_EXAMPLES_PER_ISSUE; i++) agg.addError('E', `https://s.com/${i}`, 'low');
+    assert.strictEqual(agg.getRawData().details.E.truncated, true);
   });
 });

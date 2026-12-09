@@ -584,9 +584,10 @@ void describe('site-wide analytics findings', () => {
     };
     const f = siteIssues(withCookies).find((x) => x.message === 'Tracking cookies without consent banner');
     assert.strictEqual(f?.severity, SEVERITY.HIGH);
-    // The per-page analyzer already counts each page under this title; the site-wide
-    // restatement adds none, or the reach would be counted twice.
-    assert.strictEqual(f.pages, 0);
+    // The per-page analyzer counts these pages under this title too: the restatement's
+    // reach overlaps theirs, so the aggregator keeps the larger count.
+    assert.strictEqual(f.pages, 2);
+    assert.strictEqual(f.pagesOverlap, true);
     assert.match(f.detail ?? '', /only to visitors in some regions/);
     assert.doesNotMatch(f.detail ?? '', /CCPA/);
   });

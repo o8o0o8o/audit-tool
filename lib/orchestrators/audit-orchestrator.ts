@@ -106,6 +106,7 @@ type SaveErrorFn = (
   severity?: SeverityLevel | string,
   kind?: FindingKind,
   pages?: number,
+  pagesOverlap?: boolean,
 ) => void;
 
 interface ValidationResult {
@@ -786,7 +787,15 @@ class AuditOrchestrator {
   /** Emits the single site-level llms.txt finding (agentic family), if any. */
   static reportLlmsTxtFinding(info: LlmsTxtInfo | undefined, origin: string, saveError: SaveErrorFn) {
     const finding = llmsTxtFinding(info, origin);
-    if (finding) saveError(finding.message ?? '', finding.detail, finding.severity, finding.kind, finding.pages);
+    if (finding)
+      saveError(
+        finding.message ?? '',
+        finding.detail,
+        finding.severity,
+        finding.kind,
+        finding.pages,
+        finding.pagesOverlap,
+      );
   }
 
   /**
@@ -1248,12 +1257,19 @@ class AuditOrchestrator {
    */
   static #processValidationResult(result: ValidationResult, saveError: SaveErrorFn) {
     for (const issue of result.issues ?? []) {
-      saveError(issue.message ?? '', issue.detail, issue.severity, issue.kind, issue.pages);
+      saveError(issue.message ?? '', issue.detail, issue.severity, issue.kind, issue.pages, issue.pagesOverlap);
     }
 
     // Process warnings
     for (const warning of result.warnings ?? []) {
-      saveError(warning.message ?? '', warning.detail, warning.severity, warning.kind, warning.pages);
+      saveError(
+        warning.message ?? '',
+        warning.detail,
+        warning.severity,
+        warning.kind,
+        warning.pages,
+        warning.pagesOverlap,
+      );
     }
   }
 

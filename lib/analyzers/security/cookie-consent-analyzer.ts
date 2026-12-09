@@ -587,6 +587,8 @@ class CookieConsentAnalyzer {
         detail: `Only ${pagesWithConsent} of ${totalPages} pages have a consent banner. Ensure consistent implementation site-wide.${withPages('Pages without it', withoutConsentUrls)}`,
         severity: SEVERITY.MEDIUM,
         pages: withoutConsentUrls.length,
+        // The analytics validator reports this title about the same pages.
+        pagesOverlap: true,
       });
     }
 

@@ -255,6 +255,19 @@ class KeywordCannibalisationAnalyzer {
     // Find cannibalisation in titles
     let titleConflicts = this.findConflicts(titleKeywords, 2);
     titleConflicts = this.deduplicateSubsumedPhrases(titleConflicts);
+    // One finding holds every keyword: each entry adds only the pages no earlier keyword
+    // named, so the finding reaches the distinct pages involved, not their sum.
+    const newPages = (seen: Set<string>, pages: ConflictPage[]): number => {
+      let added = 0;
+      for (const p of pages) {
+        if (!seen.has(p.url)) {
+          seen.add(p.url);
+          added++;
+        }
+      }
+      return added;
+    };
+    const titlePagesSeen = new Set<string>();
     for (const [keyword, pages] of titleConflicts) {
       if (this.isSignificantKeyword(keyword, pages.length) && !this.isBrandKeyword(keyword, brandWords)) {
         // Stable message so every conflicting keyword aggregates into ONE
@@ -267,7 +280,7 @@ class KeywordCannibalisationAnalyzer {
             .map((p: ConflictPage) => `<a href="${p.url}">${shortenUrl(p.url)}</a>`)
             .join(', ')}${pages.length > 8 ? ` (+${pages.length - 8} more)` : ''}`,
           severity: SEVERITY.MEDIUM,
-          pages: pages.length,
+          pages: newPages(titlePagesSeen, pages),
         });
       }
     }
@@ -275,6 +288,7 @@ class KeywordCannibalisationAnalyzer {
     // Find cannibalisation in H1s
     let h1Conflicts = this.findConflicts(h1Keywords, 2);
     h1Conflicts = this.deduplicateSubsumedPhrases(h1Conflicts);
+    const h1PagesSeen = new Set<string>();
     for (const [keyword, pages] of h1Conflicts) {
       if (
         this.isSignificantKeyword(keyword, pages.length) &&
@@ -288,7 +302,7 @@ class KeywordCannibalisationAnalyzer {
             .map((p: ConflictPage) => `<a href="${p.url}">${shortenUrl(p.url)}</a>`)
             .join(', ')}`,
           severity: SEVERITY.MEDIUM,
-          pages: pages.length,
+          pages: newPages(h1PagesSeen, pages),
         });
       }
     }

@@ -380,18 +380,22 @@ class InternationalSEOValidator {
       let currentPageLang = '';
 
       // Try to find the current page's language from its alternates
+      let selfAlt: { key: string; href: string } | null = null;
       for (const alt of page.alternates) {
         const altKey = keyOf(alt.href, page.url || url);
         if (altKey === identity || altKey === ownKey) {
           currentPageLang = langOf(alt.hreflang);
+          selfAlt = { key: altKey, href: alt.href };
           break;
         }
       }
 
-      // If we found the current page's language, add it to the group
-      if (currentPageLang && currentPageLang !== 'x-default') {
-        group.set(currentPageLang, { key: identity, href: page.canonical ?? url });
+      // If we found the current page's language, add it to the group under the URL its
+      // self-reference names (its canonical or its own address: both are this page).
+      if (currentPageLang && currentPageLang !== 'x-default' && selfAlt) {
+        group.set(currentPageLang, selfAlt);
       }
+      const isSelf = (key: string) => key === identity || key === ownKey;
 
       // Add all alternates to the group
       for (const alt of page.alternates) {
@@ -400,7 +404,7 @@ class InternationalSEOValidator {
         const altKey = keyOf(alt.href, page.url || url);
         const existing = group.get(lang);
         // Check for duplicate hreflang in this page's alternates
-        if (existing && existing.key !== altKey) {
+        if (existing && existing.key !== altKey && !(isSelf(existing.key) && isSelf(altKey))) {
           issues.push({
             message: `Multiple pages linked for the same hreflang on a single page`,
             detail: `Page <a href="${escapeHtml(url)}">${escapeHtml(url)}</a> links to multiple URLs for hreflang="${escapeHtml(alt.hreflang)}": <a href="${escapeHtml(existing.href)}">${escapeHtml(existing.href)}</a> and <a href="${escapeHtml(alt.href)}">${escapeHtml(alt.href)}</a>`,

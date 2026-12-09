@@ -203,8 +203,8 @@ class WebComponentAnalyzer {
         const NOT_TEXT = new Set(['STYLE', 'SCRIPT', 'TEMPLATE', 'NOSCRIPT']);
         const WIDGET_HOST =
           /cookie|consent|cmp|gdpr|onetrust|optanon|usercentrics|didomi|cookiebot|cybot|klaro|iubenda|termly|truste|chat|intercom|drift|zendesk|hubspot|crisp|tawk|livechat|messenger|helpdesk|support-widget|video|youtube|vimeo|wistia|vidyard|player|mux-|captcha|turnstile|feedback|survey|toast|snackbar/i;
+        // Per walk, so a long light DOM cannot use up the budget before the shadow roots are read.
         const MAX_TEXT_NODES = 20000;
-        let textNodes = 0;
         const shown = (el: Element) => {
           const check = (el as Element & { checkVisibility?: (o: object) => boolean }).checkVisibility;
           if (typeof check === 'function') return check.call(el, { opacityProperty: true, visibilityProperty: true });
@@ -213,6 +213,7 @@ class WebComponentAnalyzer {
         /** Visible text characters in one tree (a shadow root's walker does not enter nested shadow roots). */
         const visibleText = (root: Node): number => {
           let length = 0;
+          let textNodes = 0;
           const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
           for (let node = walker.nextNode(); node && textNodes < MAX_TEXT_NODES; node = walker.nextNode()) {
             textNodes++;

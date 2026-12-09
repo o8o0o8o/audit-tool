@@ -99,7 +99,7 @@ export interface LoadMoreCandidate {
   visible: boolean;
   /** A link to a different URL (a listing page, page 2): navigation that crawlers can follow. */
   navigatesAway: boolean;
-  /** aria-expanded / aria-controls, inside details/summary, or in an accordion/FAQ/collapse block. */
+  /** aria-expanded, inside details/summary, or in an accordion/FAQ/collapse block. */
   disclosure: boolean;
   /** Largest number of repeated sibling items (same tag and first class) near the control. */
   listItems: number;
@@ -607,9 +607,10 @@ class PaginationAnalyzer {
             }
           }
 
+          // aria-expanded marks a disclosure; aria-controls alone does not: an accessible
+          // "Load more" points at the list it adds to (`aria-controls="results"`).
           const disclosure =
             el.hasAttribute('aria-expanded') ||
-            el.hasAttribute('aria-controls') ||
             !!el.closest('details, summary') ||
             !!el.closest(
               '[class*="accordion" i], [class*="faq" i], [class*="collapse" i], [class*="read-more" i], [class*="readmore" i]',

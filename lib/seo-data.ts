@@ -320,8 +320,9 @@ class SEOData {
     severity: string = SEVERITY.MEDIUM,
     kind?: FindingKind,
     pages?: number,
+    pagesOverlap?: boolean,
   ) {
-    this.#errorAggregator.addError(generalError, detailedError, severity, kind, pages);
+    this.#errorAggregator.addError(generalError, detailedError, severity, kind, pages, pagesOverlap);
   }
 
   #checkAttempts(url: string) {

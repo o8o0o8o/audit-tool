@@ -1259,9 +1259,10 @@ function buildFindingBlock(
 
   const headerParts: string[] = [
     sevSpan(detail.severity),
-    // Kept as "occurrence(s)" whatever the count counts: Phase 3 parses this
-    // header (`parseReportFindings` matches /affects\s+(\d+)\s+occurrence/).
-    `affects ${detail.count} occurrence${detail.count === 1 ? '' : 's'}${detail.truncated ? ' (truncated)' : ''}`,
+    // "N pages" when the count is pages, else "N occurrences"; Phase 3 parses this header
+    // (`parseReportFindings` matches /affects\s+(\d+)\s+(?:occurrence|page)/). No
+    // "(truncated)": only the example list is cut, and it says "showing X of N" itself.
+    `affects ${countLabel(detail)}`,
   ];
   // Label LLM-discovered findings so they're auditable and clearly distinct
   // from deterministic analyzer output.

@@ -810,9 +810,20 @@ async function teaser() {
   }
   for (const record of todo) {
     const domain = domainOf(record[KEY_COLUMN]);
+    const stage = stageOf(record);
     console.log(`\n${domain}`);
     if (record.disclosed === 'pending') {
       console.log('      blocked: a security disclosure is pending for this company.');
+      continue;
+    }
+    if (teaserLocked(stage)) {
+      // The approved text again (for the PDF), never a later run's facts; dated with the last re-check.
+      const approved = approvedLeadOf(record);
+      await writeTeaser({ ...approved, checkedAt: record.rechecked_at?.trim() || approved.checkedAt });
+      continue;
+    }
+    if (stage !== 'teaser_ready') {
+      console.log(`      skipped: the row is ${stage}; only a teaser_ready or approved row has a teaser.`);
       continue;
     }
     await writeTeaser(leadOf(record));

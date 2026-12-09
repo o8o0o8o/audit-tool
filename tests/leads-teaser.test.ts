@@ -151,7 +151,12 @@ void describe('teaser', () => {
     assert.equal(hasCausalWording(teaser.markdown), false);
     assert.equal(hasCausalWording(teaser.email), false);
     for (const x of HIGHLIGHTS) assert.equal(hasCausalWording(whyItMatters(x)), false, x.rootCause);
-    for (const cause of ['tracking-before-consent', 'unnamed-controls', 'analytics-data-loss', 'email-authentication']) {
+    for (const cause of [
+      'tracking-before-consent',
+      'unnamed-controls',
+      'analytics-data-loss',
+      'email-authentication',
+    ]) {
       const x = { ...HIGHLIGHTS[0], rootCause: cause };
       assert.equal(hasCausalWording(whyItMatters(x)), false, cause);
       assert.notEqual(whyItMatters(x), whyItMatters({ ...x, rootCause: 'unknown' }), `${cause} has its own sentence`);
@@ -197,6 +202,19 @@ void describe('teaser', () => {
     assert.throws(
       () => buildTeaser(lead({ disclosure: [{ check: 'js-secrets', note: '1 finding' }] })),
       /disclose it first/,
+    );
+    // Three causes are not enough without the gate's verdict (no heavy fact), however it is reached.
+    const light = [
+      h('noindex', 'noindex', 'A key page is hidden from search'),
+      h('email-auth', 'email-authentication', 'The domain publishes no DMARC record'),
+      h('unnamed-controls', 'unnamed-controls', '3 buttons have no accessible name'),
+    ];
+    assert.throws(() => buildTeaser(lead({ highlights: light, teaserReady: false })), /did not pass/);
+    // A stale flag does not carry a teaser whose shown facts are all light or medium.
+    assert.throws(
+      () =>
+        buildTeaser(lead({ highlights: light.map((x) => ({ ...x, weight: 'light' as const })), teaserReady: true })),
+      /none of the facts shown is heavy/,
     );
     // Two causes are allowed when the gate was run with a lower threshold and said so.
     const two = buildTeaser(lead({ highlights: HIGHLIGHTS.slice(0, 2), teaserReady: true }));

@@ -17,6 +17,7 @@
 
 import * as fs from 'node:fs';
 import type { LeadFile } from './lead-file';
+import { weighFact } from './fact-weight';
 import type { Highlight } from './truth-gate';
 
 export interface TeaserConfig {
@@ -256,10 +257,16 @@ export function buildTeaser(lead: LeadFile, config: TeaserConfig = DEFAULT_TEASE
     );
   }
   const highlights = teaserHighlights(lead);
-  if (highlights.length < TEASER_HIGHLIGHTS && !lead.teaserReady) {
+  // The gate's verdict is required, whatever the count: three causes without a heavy one are not a
+  // teaser. Its cause count is trusted (it may have been run with --min-causes); the heavy fact is
+  // checked again here, on the facts actually shown, so a stale flag cannot carry a light-only teaser.
+  if (!lead.teaserReady || !highlights.length) {
     throw new TeaserError(
-      `only ${highlights.length} confirmed problem(s) with different causes; a teaser is never padded`,
+      `the gate did not pass this lead for a teaser (${highlights.length} confirmed problem(s) with different causes); a teaser is never padded`,
     );
+  }
+  if (!highlights.some((h) => (h.weight ?? weighFact(h)) === 'heavy')) {
+    throw new TeaserError('none of the facts shown is heavy; a teaser needs at least one');
   }
 
   const n = highlights.length;

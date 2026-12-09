@@ -5,7 +5,7 @@
 
 import { parse } from 'node-html-parser';
 import { chromium } from 'playwright';
-import type { Request as PlaywrightRequest, Response as PlaywrightResponse } from 'playwright';
+import type { Browser, BrowserContext, Request as PlaywrightRequest, Response as PlaywrightResponse } from 'playwright';
 import type {
   ChromePage,
   PageInfo,
@@ -122,6 +122,7 @@ import { axeIssues } from '../analyzers/accessibility/axe-findings';
 import { PaginationAnalyzer } from '../analyzers/seo/pagination-analyzer';
 import { RepresentativeSampler } from './representative-sampler';
 import { stopAtPageBudget, stopOnAbort } from './page-cap';
+import { PageAttempt } from './page-attempt';
 
 import type { FindingKind, Issue } from '../types';
 
@@ -903,10 +904,10 @@ class CrawlerEngine {
       network: this.#options.networkConditions?.slow4g ?? null,
       cpu: this.#options.cpuConditions?.normal ?? null,
     };
-    let browser;
+    // The browser and its context; both are replaced when the browser closes under the crawl.
+    const session: { browser?: Browser; context?: BrowserContext } = {};
     let sigintHandler: (() => void) | undefined;
     try {
-      browser = await chromium.launch();
       const contextOptions: Record<string, unknown> = {
         viewport: { width: VIEWPORT.WIDTH, height: VIEWPORT.HEIGHT },
         // Always send a realistic UA. Falling back to Playwright's default
@@ -919,22 +920,46 @@ class CrawlerEngine {
       if (this.#options.headers && Object.keys(this.#options.headers).length > 0) {
         contextOptions.extraHTTPHeaders = this.#options.headers;
       }
-      const context = await browser.newContext(
-        contextOptions as { viewport: { width: number; height: number }; userAgent?: string },
-      );
-      const observe = this.#options.requestObserver;
-      if (observe) context.on('request', (request) => observe(request.url()));
+      const launch = async (): Promise<BrowserContext> => {
+        const browser = await chromium.launch();
+        session.browser = browser;
+        const context = await browser.newContext(
+          contextOptions as { viewport: { width: number; height: number }; userAgent?: string },
+        );
+        const observe = this.#options.requestObserver;
+        if (observe) context.on('request', (request) => observe(request.url()));
 
-      // Inject __name polyfill for tsx/esbuild compatibility.
-      // tsx compiles with keepNames:true, injecting __name() calls into serialized
-      // page.evaluate() callbacks. This polyfill ensures __name exists in the browser.
-      await context.addInitScript(() => {
-        if (typeof (globalThis as unknown as Record<string, unknown>).__name === 'undefined') {
-          (globalThis as unknown as Record<string, unknown>).__name = (target: unknown, _value: unknown) => target;
+        // Inject __name polyfill for tsx/esbuild compatibility.
+        // tsx compiles with keepNames:true, injecting __name() calls into serialized
+        // page.evaluate() callbacks. This polyfill ensures __name exists in the browser.
+        await context.addInitScript(() => {
+          if (typeof (globalThis as unknown as Record<string, unknown>).__name === 'undefined') {
+            (globalThis as unknown as Record<string, unknown>).__name = (target: unknown, _value: unknown) => target;
+          }
+        });
+        // Count window `unload` listeners for the bfcache check (must run before page scripts).
+        await context.addInitScript(installUnloadCounter);
+        session.context = context;
+        return context;
+      };
+      await launch();
+
+      // The browser closed under the crawl (crash, out of memory, killed): start a new one, a bounded
+      // number of times. Past that the crawl fails, so the run exits non-zero and is resumed.
+      let relaunches = 0;
+      const relaunch = async (lostPages: number): Promise<void> => {
+        relaunches++;
+        if (relaunches > CRAWL_SETTINGS.MAX_BROWSER_RELAUNCHES) {
+          throw new Error(
+            `The browser closed unexpectedly ${relaunches} times; stopping the crawl (resume with --proceed)`,
+          );
         }
-      });
-      // Count window `unload` listeners for the bfcache check (must run before page scripts).
-      await context.addInitScript(installUnloadCounter);
+        console.warn(
+          `⚠️  The browser closed unexpectedly; starting a new one (${relaunches}/${CRAWL_SETTINGS.MAX_BROWSER_RELAUNCHES}) and loading ${lostPages} page(s) again.`,
+        );
+        await session.browser?.close().catch(() => undefined);
+        await launch();
+      };
 
       const alternatesErrors: Issue[] = [];
       const uniqueTitles = new Map<string, string>();
@@ -1036,6 +1061,106 @@ class CrawlerEngine {
       // Process pages in batches for parallel execution
       const concurrency = this.#options.concurrency;
 
+      /** Loads one URL of the crawl and records the outcome; `lost` when the browser closed under it. */
+      const crawlOne = async (url: string, attempt: PageAttempt) => {
+        if (isMaskedUrl(url)) {
+          console.log(`   Not loaded (its address was masked in the restored checkpoint): ${url}`);
+          progress.skip(url);
+          return { url, skipped: true };
+        }
+        if (results.pageData.processedPages.has(url)) {
+          // Only count as skip if it wasn't already counted at start (prevents double-counting on resume)
+          if (!alreadyProcessedAtStart.has(url)) {
+            progress.skip(url);
+          }
+          return { url, skipped: true };
+        }
+
+        results.pageData.crawlFinished = false;
+        const startTime = Date.now();
+        const pageResult = await this.#crawlSinglePage({
+          url,
+          context: session.context!,
+          attempt,
+          results,
+          incomingLinksTracking,
+          sitemapUrls,
+          collectedURLs,
+          uniquePages,
+          crawlFrontierKeys,
+          pagesToCrawl,
+          addMissing,
+          discoveredLinksSource,
+          uniqueTitles,
+          uniqueDescriptions,
+          paginationSeriesCounts,
+        });
+        const duration = Date.now() - startTime;
+        // Given up by the batch timeout, which records it; the browser closed: loaded again.
+        if (pageResult.abandoned) return { url, abandoned: true };
+        if (pageResult.browserGone) return { url, lost: true };
+
+        if (pageResult.isMultiLang) {
+          isMultiLang = true;
+        }
+        if (pageResult.failed) {
+          failedPages.push(url);
+          progress.fail(url, 'crawl error');
+          recordFailure(this.#failureTracker, pageResult.errorType ?? 'unknown');
+
+          // Apply exponential backoff after failure
+          const backoffDelay = getBackoffDelay(pageResult.errorType ?? 'unknown', this.#backoffState);
+          if (backoffDelay > 1000) {
+            await new Promise((resolve) => setTimeout(resolve, backoffDelay));
+          }
+        } else {
+          progress.success(url, duration);
+          recordSuccess(this.#failureTracker, this.#backoffState);
+        }
+
+        return { url, pageResult, duration };
+      };
+
+      /**
+       * Loads `urls` in parallel, isolating failures (Promise.allSettled). Pages lost because the
+       * browser closed are loaded again in a new browser; when the crawl is stopping (Ctrl+C also
+       * closes the browser) they are left for the resume. A batch that runs past BATCH_TIMEOUT is
+       * given up: its pages are closed and their late outcomes are not recorded.
+       */
+      const runBatch = async <T extends { lost?: boolean }>(
+        urls: string[],
+        load: (url: string, attempt: PageAttempt) => Promise<T>,
+      ): Promise<{ timedOut: boolean; timeoutMs: number; settled: PromiseSettledResult<T>[] }> => {
+        const timeoutMs = CRAWL_SETTINGS.BATCH_TIMEOUT || 300000;
+        const settled: PromiseSettledResult<T>[] = [];
+        let pending = urls;
+        while (pending.length > 0) {
+          const attempts = pending.map(() => new PageAttempt());
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const timedOut = new Promise<'timeout'>((resolve) => {
+            timer = setTimeout(() => resolve('timeout'), timeoutMs);
+          });
+          const round = await Promise.race([
+            Promise.allSettled(pending.map((url, i) => load(url, attempts[i]))),
+            timedOut,
+          ]);
+          clearTimeout(timer);
+          if (round === 'timeout') {
+            for (const attempt of attempts) attempt.abandon();
+            return { timedOut: true, timeoutMs, settled };
+          }
+          const lost = pending.filter((_, i) => {
+            const result = round[i];
+            return result.status === 'fulfilled' && result.value.lost === true;
+          });
+          settled.push(...round.filter((result) => !(result.status === 'fulfilled' && result.value.lost)));
+          if (lost.length === 0 || abortRequested || forceQuit) break;
+          await relaunch(lost.length);
+          pending = lost;
+        }
+        return { timedOut: false, timeoutMs, settled };
+      };
+
       // `batchSize` is the step: normally `concurrency`, smaller when the page budget cuts a batch short.
       for (let batchStart = 0, batchSize = concurrency; batchStart < pagesToCrawl.length; batchStart += batchSize) {
         // Circuit breaker open: wait here, before this batch is taken, so no URL is passed over.
@@ -1063,81 +1188,9 @@ class CrawlerEngine {
         batchSize = Math.max(1, batchEnd - batchStart);
         const batch = pagesToCrawl.slice(batchStart, batchEnd);
 
-        // Process batch in parallel using Promise.allSettled to isolate failures
-        // Add overall batch timeout to prevent indefinite hangs (5 minutes per batch)
-        const BATCH_TIMEOUT = CRAWL_SETTINGS.BATCH_TIMEOUT || 300000;
-        const batchPromise = Promise.allSettled(
-          batch.map(async (url: string) => {
-            if (isMaskedUrl(url)) {
-              console.log(`   Not loaded (its address was masked in the restored checkpoint): ${url}`);
-              progress.skip(url);
-              return { url, skipped: true };
-            }
-            if (results.pageData.processedPages.has(url)) {
-              // Only count as skip if it wasn't already counted at start (prevents double-counting on resume)
-              if (!alreadyProcessedAtStart.has(url)) {
-                progress.skip(url);
-              }
-              return { url, skipped: true };
-            }
-
-            results.pageData.crawlFinished = false;
-            const startTime = Date.now();
-            const pageResult = await this.#crawlSinglePage({
-              url,
-              context,
-              results,
-              incomingLinksTracking,
-              sitemapUrls,
-              collectedURLs,
-              uniquePages,
-              crawlFrontierKeys,
-              pagesToCrawl,
-              addMissing,
-              discoveredLinksSource,
-              uniqueTitles,
-              uniqueDescriptions,
-              paginationSeriesCounts,
-            });
-            const duration = Date.now() - startTime;
-
-            if (pageResult) {
-              if (pageResult.isMultiLang) {
-                isMultiLang = true;
-              }
-              if (pageResult.failed) {
-                failedPages.push(url);
-                progress.fail(url, 'crawl error');
-                recordFailure(this.#failureTracker, pageResult.errorType ?? 'unknown');
-
-                // Apply exponential backoff after failure
-                const backoffDelay = getBackoffDelay(pageResult.errorType ?? 'unknown', this.#backoffState);
-                if (backoffDelay > 1000) {
-                  await new Promise((resolve) => setTimeout(resolve, backoffDelay));
-                }
-              } else {
-                progress.success(url, duration);
-                recordSuccess(this.#failureTracker, this.#backoffState);
-              }
-            } else {
-              progress.success(url, duration);
-              recordSuccess(this.#failureTracker, this.#backoffState);
-            }
-
-            return { url, pageResult, duration };
-          }),
-        );
-
-        // Wrap batch with timeout to prevent indefinite hangs
-        let batchResults;
-        try {
-          batchResults = await withTimeout(
-            batchPromise,
-            BATCH_TIMEOUT,
-            `Batch timeout after ${BATCH_TIMEOUT / 1000}s for ${batch.length} URLs`,
-          );
-        } catch (timeoutError: unknown) {
-          console.warn(`⚠️  ${(timeoutError as Error).message}`);
+        const outcome = await runBatch(batch, crawlOne);
+        if (outcome.timedOut) {
+          console.warn(`⚠️  Batch timeout after ${outcome.timeoutMs / 1000}s for ${batch.length} URLs`);
           // On timeout, mark remaining URLs as failed and continue
           for (const url of batch) {
             if (!results.pageData.processedPages.has(url)) {
@@ -1148,6 +1201,7 @@ class CrawlerEngine {
           }
           continue; // Move to next batch
         }
+        const batchResults = outcome.settled;
 
         // Force quit (2nd Ctrl+C) hit during this batch: stop now and let the
         // loop unwind to `finally` so the caller can persist what we have.
@@ -1214,20 +1268,15 @@ class CrawlerEngine {
             `\n🔄 Retrying ${retryPages.length} failed page(s) (max ${maxRetries} attempts, concurrency: 1)...`,
           );
 
-          for (const url of retryPages) {
-            if (abortRequested) break;
-            if (results.pageData.processedPages.has(url) || isMaskedUrl(url)) continue;
-
-            const attempt = (results.pageData.attempts[url] || 0) + 1;
-            console.log(`   Retry ${attempt}/${maxRetries}: ${url}`);
-
-            // Wait before retry with increasing delay
-            await new Promise((r) => setTimeout(r, CRAWL_SETTINGS.RETRY_DELAY_BASE_MS * attempt));
-
+          /** Loads a failed URL once more; `lost` when the browser closed under it. */
+          const retryOne = async (url: string, attempt: PageAttempt) => {
+            if (results.pageData.processedPages.has(url) || isMaskedUrl(url)) return { url };
+            console.log(`   Retry ${(results.pageData.attempts[url] || 0) + 1}/${maxRetries}: ${url}`);
             const startTime = Date.now();
             const pageResult = await this.#crawlSinglePage({
               url,
-              context,
+              context: session.context!,
+              attempt,
               results,
               incomingLinksTracking,
               sitemapUrls,
@@ -1242,8 +1291,10 @@ class CrawlerEngine {
               paginationSeriesCounts,
             });
             const duration = Date.now() - startTime;
+            if (pageResult.abandoned) return { url };
+            if (pageResult.browserGone) return { url, lost: true };
 
-            if (pageResult?.failed) {
+            if (pageResult.failed) {
               console.log(`   ✗ Retry failed: ${url}`);
               // failedPages already tracked by #crawlSinglePage
             } else {
@@ -1254,6 +1305,18 @@ class CrawlerEngine {
               if (idx !== -1) failedPages.splice(idx, 1);
               progress.success(url, duration);
             }
+            return { url };
+          };
+
+          for (const url of retryPages) {
+            if (abortRequested) break;
+            if (results.pageData.processedPages.has(url) || isMaskedUrl(url)) continue;
+
+            // Wait before retry with increasing delay
+            const attempt = (results.pageData.attempts[url] || 0) + 1;
+            await new Promise((r) => setTimeout(r, CRAWL_SETTINGS.RETRY_DELAY_BASE_MS * attempt));
+
+            await runBatch([url], retryOne);
           }
 
           await this.#callbacks.saveData();
@@ -1325,9 +1388,9 @@ class CrawlerEngine {
     } finally {
       // Remove SIGINT handler to prevent leaks across retries
       if (sigintHandler) process.removeListener('SIGINT', sigintHandler);
-      if (browser) {
+      if (session.browser) {
         try {
-          await browser.close();
+          await session.browser.close();
         } catch (closeError: unknown) {
           console.error('Failed to close browser:', closeError);
         }
@@ -1393,89 +1456,59 @@ class CrawlerEngine {
   }
 
   /**
-   * Crawl a single page
+   * Crawl a single page. Every failure is recorded here (`handlePageError`), except when the browser
+   * closed under the page (`browserGone`: the caller loads it again in a new browser) or the attempt
+   * was given up (`abandoned`).
    * @private
    */
   async #crawlSinglePage(params: CrawlSinglePageParams): Promise<CrawlPageResult> {
-    const {
-      url,
-      context,
-      results,
-      incomingLinksTracking,
-      sitemapUrls,
-      collectedURLs,
-      uniquePages,
-      crawlFrontierKeys,
-      pagesToCrawl,
-      addMissing,
-      discoveredLinksSource,
-      uniqueTitles,
-      uniqueDescriptions,
-      paginationSeriesCounts,
-    } = params;
-
-    const chromePage = await context.newPage();
-    let isMultiLang = false;
-    let failed: boolean;
-
+    const attempt = params.attempt ?? new PageAttempt();
     try {
-      const page = await withTimeout<BasicTestResult | null>(
-        this.#basicTest(chromePage, this.#options.networkConditions.slow4g, this.#options.cpuConditions.normal, url)
-          .then(async (data): Promise<BasicTestResult> => ({ ...data, url }))
-          .catch((error: Error): null => {
-            handlePageError(
-              error,
-              url,
-              results,
-              this.#options.verbose,
-              this.#reportIssue,
-              this.#callbacks.saveAttempt,
-              this.#callbacks.checkAttempts,
-            );
-            return null;
-          }),
+      return await this.#loadAndProcessPage(params, attempt);
+    } finally {
+      attempt.finish();
+    }
+  }
+
+  async #loadAndProcessPage(params: CrawlSinglePageParams, attempt: PageAttempt): Promise<CrawlPageResult> {
+    const { url, context, results } = params;
+    try {
+      const chromePage = await context.newPage();
+      attempt.page = chromePage;
+      if (attempt.abandoned) return { failed: true, abandoned: true };
+
+      const loaded = await withTimeout<BasicTestResult>(
+        this.#basicTest(
+          chromePage,
+          this.#options.networkConditions.slow4g,
+          this.#options.cpuConditions.normal,
+          url,
+        ).then((data): BasicTestResult => ({ ...data, url })),
         pageBudgetMs(url, this.#options.origin),
         'Core Web Vitals test failed. Page failed to load ' + url,
       );
 
-      if (!page) {
-        await chromePage.close();
-        return { failed: true, errorType: 'page_load_failed' };
-      }
-
       // Process successful page load
-      const processResult = await this.#processPageData({
-        page,
-        chromePage,
+      const processResult = await this.#processPageData({ ...params, page: loaded, chromePage });
+      return { isMultiLang: processResult.isMultiLang, failed: processResult.failed };
+    } catch (error: unknown) {
+      if (attempt.abandoned) return { failed: true, abandoned: true };
+      // Chromium itself went away: not this page's failure.
+      if (context.browser()?.isConnected() === false) return { failed: true, browserGone: true };
+      const err = error instanceof Error ? error : new Error(String(error));
+      handlePageError(
+        err,
         url,
         results,
-        incomingLinksTracking,
-        sitemapUrls,
-        collectedURLs,
-        uniquePages,
-        crawlFrontierKeys,
-        pagesToCrawl,
-        addMissing,
-        discoveredLinksSource,
-        uniqueTitles,
-        uniqueDescriptions,
-        paginationSeriesCounts,
-      });
-
-      isMultiLang = processResult.isMultiLang;
-      failed = processResult.failed;
-    } catch (error: unknown) {
-      const errorType = categorizeError(error as Error);
-      console.error(`Error processing page ${url} [${errorType}]:`, (error as Error).message);
-      this.#callbacks.saveAttempt(url);
-      this.#callbacks.checkAttempts(url);
-      failed = true;
-      await chromePage.close();
-      return { isMultiLang, failed, errorType };
+        this.#options.verbose,
+        this.#reportIssue,
+        this.#callbacks.saveAttempt,
+        this.#callbacks.checkAttempts,
+      );
+      return { failed: true, errorType: categorizeError(err) };
+    } finally {
+      await attempt.page?.close().catch(() => undefined);
     }
-
-    await chromePage.close();
-    return { isMultiLang, failed };
   }
 
   /**

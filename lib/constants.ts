@@ -28,6 +28,10 @@ export const CRAWL_SETTINGS = {
   INCOMING_LINKS_PER_TARGET_MAX: 100,
   ANALYZER_TIMEOUT: 10000,
   BATCH_TIMEOUT: 300000,
+  // The browser closed under the crawl (Chromium crashed or was killed): a new one is started and
+  // the pages it was loading are loaded again, at most this many times per pass. After that the
+  // crawl fails with a non-zero exit, so start.ts resumes it with --proceed.
+  MAX_BROWSER_RELAUNCHES: 3,
   CHECKPOINT_SAVE_INTERVAL: 5,
   CIRCUIT_BREAKER_THRESHOLD: 10,
   CIRCUIT_BREAKER_COOLDOWN_MS: 60000,

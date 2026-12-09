@@ -579,6 +579,7 @@ If the process crashes, `start.ts` automatically restarts with `--proceed` to re
 - Up to 3 attempts per page
 - 30-second timeout per page
 - Failed pages tracked and reported
+- Chromium closes under the crawl: a new browser is started and the pages it was loading are loaded again (not counted as failures), at most 3 times per pass; after that the audit exits non-zero and `start.ts` resumes it with `--proceed`
 
 ### Known Errors
 

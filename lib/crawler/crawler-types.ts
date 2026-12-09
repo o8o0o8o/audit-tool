@@ -17,6 +17,7 @@ import type {
 } from '../types';
 import type { CrUXFieldData } from './crux-api';
 import type { BrowserContext } from 'playwright';
+import type { PageAttempt } from './page-attempt';
 
 // ─── Crawler Engine internal interfaces ─────────────────────────────────────
 
@@ -228,6 +229,8 @@ export interface CrawlSinglePageParams {
   paginationSeriesCounts: Map<string, number>;
   /** See CrawlPagesParams.crawlFrontierKeys. */
   crawlFrontierKeys: Set<string>;
+  /** This load of the URL; the batch abandons it on a timeout. */
+  attempt?: PageAttempt;
 }
 
 export interface ProcessPageDataParams {
@@ -297,6 +300,10 @@ export interface CrawlPageResult {
   isMultiLang?: boolean;
   failed: boolean;
   errorType?: string;
+  /** The browser closed under the page: nothing was recorded, the URL is to be loaded again. */
+  browserGone?: boolean;
+  /** The attempt was given up (deadline or batch timeout); its outcome is not recorded. */
+  abandoned?: boolean;
 }
 
 export type ReportIssueFn = (message: string, detail: string, severity: string, kind?: FindingKind) => void;

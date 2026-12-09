@@ -6,6 +6,7 @@ import { describe, it, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { chromium, type Browser, type LaunchOptions } from 'playwright';
 import { CrawlerEngine } from '../lib/crawler/crawler-engine';
 import type { CrawlResults } from '../lib/crawler/crawler-types';
 import { CRAWL_SETTINGS, CPU_CONDITIONS, NETWORK_CONDITIONS, THRESHOLDS } from '../lib/constants';
@@ -42,7 +43,25 @@ function settings(t: TestContext, values: Partial<Record<keyof typeof CRAWL_SETT
 
 function quiet(t: TestContext): void {
   for (const method of ['log', 'warn', 'error', 'debug'] as const) t.mock.method(console, method, () => {});
-  t.mock.method(process.stdout, 'write', () => true);
+}
+
+/** Records every browser the crawler launches; `crash()` makes the newest one crash. */
+function trackBrowsers(t: TestContext) {
+  const launched: Browser[] = [];
+  const launch = chromium.launch.bind(chromium);
+  t.mock.method(chromium, 'launch', async (options?: LaunchOptions) => {
+    const browser = await launch(options);
+    launched.push(browser);
+    return browser;
+  });
+  const crash = () => {
+    const browser = launched[launched.length - 1];
+    void browser
+      .newBrowserCDPSession()
+      .then((cdp) => cdp.send('Browser.crash'))
+      .catch(() => undefined);
+  };
+  return { launched, crash };
 }
 
 function crawler(origin: string, concurrency = 3) {
@@ -123,5 +142,49 @@ void describe('crawl loop', { timeout: 120_000 }, () => {
     const notLoaded = good.filter((u) => results.pageData.pages[u]?.status !== 200);
     assert.deepEqual(notLoaded, [], 'every page after the open circuit was loaded');
     assert.equal(results.pageData.totalWithoutError, good.length);
+  });
+
+  void it('the browser crashing mid-crawl: a new one loads the lost pages, nothing is recorded as failed', async (t) => {
+    quiet(t);
+    const browsers = trackBrowsers(t);
+    let crashed = false;
+    const origin = await serve(t, (req, res) => {
+      if (req.url === '/crash' && !crashed) {
+        crashed = true;
+        browsers.crash();
+        return; // never answered: the page is in flight when the browser dies
+      }
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end(html(`<p>${req.url}</p>`));
+    });
+    const urls = ['/a', '/crash', '/b', '/c', '/d', '/e', '/f'].map((p) => `${origin}${p}`);
+    const { results, crawl } = crawler(origin, 3);
+    const { failedPages } = await crawl(urls);
+
+    assert.equal(browsers.launched.length, 2, 'one new browser');
+    assert.deepEqual(
+      urls.filter((u) => results.pageData.pages[u]?.status !== 200),
+      [],
+      'every page was loaded, the ones in flight at the crash too',
+    );
+    assert.deepEqual(failedPages, []);
+    assert.equal(results.pageData.totalWithError, 0);
+    assert.deepEqual(results.pageData.byError, {});
+    assert.equal(results.pageData.totalWithoutError, urls.length);
+  });
+
+  void it('a browser that keeps crashing fails the crawl after a bounded number of new browsers', async (t) => {
+    quiet(t);
+    const browsers = trackBrowsers(t);
+    const origin = await serve(t, (req, res) => {
+      if (req.url === '/crash') return void browsers.crash();
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end(html('<p>ok</p>'));
+    });
+    const { results, crawl } = crawler(origin, 2);
+    await assert.rejects(crawl([`${origin}/a`, `${origin}/crash`, `${origin}/b`]), /browser closed unexpectedly/);
+    assert.equal(browsers.launched.length, CRAWL_SETTINGS.MAX_BROWSER_RELAUNCHES + 1);
+    assert.equal(results.pageData.processedPages.has(`${origin}/crash`), false, 'left for the resume');
+    assert.equal(results.pageData.totalWithError, 0, 'the crashes are not recorded as page failures');
   });
 });

@@ -1,12 +1,5 @@
 import { SEVERITY } from '../../constants';
-import {
-  formatUrlList,
-  escapeHtml,
-  truncateText,
-  normalizeUrlForComparison,
-  basePathForComparison,
-  getPaginationSeriesKey,
-} from '../../utils';
+import { formatUrlList, escapeHtml, truncateText, normalizeUrlForComparison, basePathForComparison } from '../../utils';
 import type { Issue, PageInfo, SeverityLevel } from '../../types';
 import { canonicalPointsElsewhere, isNoindex, languageVersionGroups } from './crawl-graph-checks';
 
@@ -21,9 +14,22 @@ export function duplicateExclusionReason(url: string, page: PageInfo): string | 
   if (page.hasRedirects) return 'redirect';
   if (isNoindex(page)) return 'noindex';
   if (canonicalPointsElsewhere(page, url)) return 'canonicalised';
-  // Page 2, 3… of a list (/page/N, ?page=N) repeat the list's title by design.
-  if (getPaginationSeriesKey(url)) return 'paginated';
+  // Page 2, 3… of a list (/page/N, ?page=N, ?paged=N, -page-N) repeat the list's title
+  // by design. `?p=N` and `/p/N` are left out: they are WordPress post URLs and product
+  // ids far more often than page numbers, and those pages must still be compared.
+  if (listPageNumber(url) > 1) return 'paginated';
   return null;
+}
+
+const LIST_PAGE = [/[?&]page=(\d+)/i, /[?&]paged=(\d+)/i, /\/page\/(\d+)/i, /-page-(\d+)/i, /_page_(\d+)/i];
+
+/** The page number of a list page (2 for `/blog/page/2`), or 0 when the URL is not one. */
+function listPageNumber(url: string): number {
+  for (const rx of LIST_PAGE) {
+    const m = rx.exec(url);
+    if (m) return Number(m[1]);
+  }
+  return 0;
 }
 
 /**

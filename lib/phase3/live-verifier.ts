@@ -347,6 +347,8 @@ export interface LiveSignals {
   /** Form controls (text-like inputs / textarea / select) with no associated label,
    *  aria-label/-labelledby, or title. Under-observable (forms can hydrate) → confirm-only. */
   inputsWithoutLabel: number;
+  /** Visible fields named only by a placeholder ("Placeholder used instead of label"). */
+  inputsPlaceholderOnly: number;
   /** Duplicate hreflang values among `<link rel="alternate" hreflang>` in the head
    *  (same hreflang declared more than once). Server-rendered + stable. */
   duplicateHreflang: number;
@@ -858,21 +860,30 @@ async function captureOne(
       // <label for> points at its id. Skip hidden/button-like and unlabellable types.
       const SKIP_INPUT = ['hidden', 'submit', 'button', 'reset', 'image', 'checkbox', 'radio'];
       let inputsWithoutLabel = 0;
+      let inputsPlaceholderOnly = 0;
+      const HONEYPOT_NAME =
+        /(^|[\s_-])(hp|honeypot|honey[-_]?pot|bot[-_]?field|_?gotcha|ohnohoney|leave[-_]?blank)([\s_-]|$)/i;
       const controls = Array.from(document.querySelectorAll('input, textarea, select'));
       for (const el of controls) {
         if (el.tagName === 'INPUT' && SKIP_INPUT.includes((el.getAttribute('type') ?? 'text').toLowerCase())) continue;
-        // Like the analyzer: hidden fields and honeypots are not form inputs a visitor fills in.
-        if ((el as HTMLElement).getClientRects().length === 0 || el.getAttribute('tabindex') === '-1') continue;
+        // Like the analyzer: hidden fields and spam traps (named like one, or out of the tab
+        // order and moved off-screen) are not inputs a visitor fills in.
+        const rects = (el as HTMLElement).getClientRects();
+        if (rects.length === 0) continue;
+        if (HONEYPOT_NAME.test(`${el.getAttribute('name') ?? ''} ${el.getAttribute('id') ?? ''}`)) continue;
+        const r = rects[0]!;
+        if (el.getAttribute('tabindex') === '-1' && (r.right <= 0 || r.bottom <= 0)) continue;
         const id = el.getAttribute('id');
         const labelled =
           !!el.getAttribute('aria-label') ||
           !!el.getAttribute('aria-labelledby') ||
           !!el.getAttribute('title') ||
-          // A placeholder-only field is its own finding ("Placeholder used instead of label").
-          !!el.getAttribute('placeholder')?.trim() ||
           !!el.closest('label') ||
           (!!id && !!document.querySelector(`label[for="${CSS.escape(id)}"]`));
-        if (!labelled) inputsWithoutLabel++;
+        if (labelled) continue;
+        // A placeholder-only field is its own finding ("Placeholder used instead of label").
+        if (el.getAttribute('placeholder')?.trim()) inputsPlaceholderOnly++;
+        else inputsWithoutLabel++;
       }
 
       // Duplicate hreflang declarations in the head: the same (hreflang, URL) pair
@@ -1057,6 +1068,7 @@ async function captureOne(
         hasAuthorByline,
         inlineCssBytes,
         inputsWithoutLabel,
+        inputsPlaceholderOnly,
         duplicateHreflang,
         jsonLdBlocks,
         hasVideoObjectSchema,
@@ -1171,6 +1183,7 @@ async function captureOne(
       htmlLang: dom.htmlLang,
       inlineCssBytes: dom.inlineCssBytes,
       inputsWithoutLabel: dom.inputsWithoutLabel,
+      inputsPlaceholderOnly: dom.inputsPlaceholderOnly,
       duplicateHreflang: dom.duplicateHreflang,
       jsonLdBlocks: dom.jsonLdBlocks,
       hasSocialTags: dom.hasSocialTags,
@@ -2211,12 +2224,18 @@ const CHECKERS: LiveChecker[] = [
       /inputs?.*missing label|missing label|placeholder used instead of label|placeholder as [^.]*label|labels? are missing|(field|input|control)s?[^.]*lack[^.]*label/.test(
         t,
       ),
-    check: (s) =>
-      presentOrUnsure(
-        s.inputsWithoutLabel > 0,
-        `${s.inputsWithoutLabel} form control(s) with no associated label`,
-        'no unlabelled form controls at load — forms may hydrate; not dropping',
-      ),
+    check: (s, f) =>
+      /placeholder/i.test(f.title)
+        ? presentOrUnsure(
+            s.inputsPlaceholderOnly > 0,
+            `${s.inputsPlaceholderOnly} form control(s) named only by a placeholder`,
+            'no placeholder-only form controls at load — forms may hydrate; not dropping',
+          )
+        : presentOrUnsure(
+            s.inputsWithoutLabel > 0,
+            `${s.inputsWithoutLabel} form control(s) with no associated label`,
+            'no unlabelled form controls at load — forms may hydrate; not dropping',
+          ),
   },
   {
     // Inline CSS bytes vs the analyzer's warning threshold. Confirm-only: more

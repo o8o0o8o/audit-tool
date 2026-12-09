@@ -29,9 +29,9 @@ export type PreloadHint = NonNullable<ResourceHintsCollected['preload']>[number]
 export interface CollectedResourceHints extends ResourceHintsCollected {
   preload?: PreloadHint[];
   /**
-   * `src` and `srcset` candidates of `<img fetchpriority="high">` / `<img loading="eager">` (and the
-   * `<source>`s of their `<picture>`). The browser finds these in the HTML and fetches them early,
-   * so such an LCP image needs no preload.
+   * `src` and `srcset` candidates of `<img fetchpriority="high">` (and the `<source>`s of their
+   * `<picture>`). The browser fetches these first, so such an LCP image needs no preload.
+   * (`loading="eager"` is the browser default and fetches nothing sooner.)
    */
   priorityImages?: string[];
 }
@@ -115,8 +115,7 @@ export function collectResourceHints(
   const imagesRoot = servedHtml ? parse(servedHtml) : parsedPage;
   for (const img of imagesRoot.querySelectorAll('img')) {
     const priority = (img.getAttribute('fetchpriority') ?? '').toLowerCase() === 'high';
-    const eager = (img.getAttribute('loading') ?? '').toLowerCase() === 'eager';
-    if (!priority && !eager) continue;
+    if (!priority) continue;
     const src = img.getAttribute('src')?.trim();
     if (src) out.priorityImages.push(absolute(src, pageUrl));
     out.priorityImages.push(...srcsetUrls(img.getAttribute('srcset'), pageUrl));
@@ -133,8 +132,8 @@ export function collectResourceHints(
 
 /**
  * The page's LCP image when it would load sooner with a preload: an image that no preload (href or
- * `imagesrcset`) names and that the HTML does not already mark `fetchpriority="high"` /
- * `loading="eager"`. Null when there is nothing to report.
+ * `imagesrcset`) names and that the HTML does not already mark `fetchpriority="high"`. Null when
+ * there is nothing to report.
  */
 export function lcpImageMissingPreload(pageData: PageInfo): string | null {
   const lcpUrl = (pageData.lcpUrl ?? pageData.vitals?.lcpUrl) as string | undefined;
@@ -174,7 +173,7 @@ class ResourceHintsAnalyzer {
     info.modulePreload = hints.modulePreload ?? [];
 
     // Analyze LCP element for preload opportunities. An image already preloaded (href or
-    // imagesrcset) or marked fetchpriority="high" / loading="eager" in the HTML is not reported.
+    // imagesrcset) or marked fetchpriority="high" in the HTML is not reported.
     const lcpUrl = lcpImageMissingPreload(pageData);
     if (lcpUrl) {
       info.missingHints.push({

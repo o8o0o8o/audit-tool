@@ -29,10 +29,16 @@ function getExecutiveSummary(data: ReportSectionData) {
   return getSingleExecutiveSummary(data);
 }
 
+/** A per-sitemap entry of `sitemaps` (not the merged `urls`, `total` or the `allUrls` list). */
+export function isSitemapEntry(sitemaps: Record<string, unknown>, key: string): boolean {
+  const v = sitemaps[key];
+  return key !== 'urls' && key !== 'total' && key !== 'allUrls' && !!v && typeof v === 'object' && !Array.isArray(v);
+}
+
 /** Real sitemap URL count: sums per-sitemap totals, since `sitemaps.total` can be `--limit`-truncated. */
 function getRealSitemapTotal(sitemaps: Record<string, unknown>): number {
   const summed = Object.keys(sitemaps)
-    .filter((key) => key !== 'urls' && key !== 'total' && typeof sitemaps[key] === 'object')
+    .filter((key) => isSitemapEntry(sitemaps, key))
     .reduce(
       (sum, key) => sum + ((((sitemaps[key] ?? {}) as Record<string, unknown>).total as number | undefined) ?? 0),
       0,
@@ -47,12 +53,15 @@ function getRealSitemapTotal(sitemaps: Record<string, unknown>): number {
 function getCrawlScope(
   jsonData: Record<string, unknown>,
   data: ReportSectionData,
-): { crawled: number; total: number | null } | null {
+): { crawled: number; records: number; total: number | null } | null {
   const records = data.pageData?.pages ?? Object.fromEntries((data.pages ?? []).map((p) => [p.url, p]));
   const crawled = computePageCounts(records, data.pageData?.byError ?? {}).crawled;
   if (crawled === 0) return null;
   const total = getRealSitemapTotal((jsonData.sitemaps ?? {}) as Record<string, unknown>);
-  return { crawled, total: total > 0 ? total : null };
+  // `crawled` (pages, not redirects or files) is what the scope note shows; whether the run
+  // covered the sitemap is judged on every URL handled, since the sitemap total counts
+  // redirecting URLs and files too.
+  return { crawled, records: Object.keys(records).length, total: total > 0 ? total : null };
 }
 
 const ISSUE_TYPES_HINT = 'distinct kinds of issue, not pages';
@@ -92,7 +101,7 @@ function getSingleExecutiveSummary(data: ReportSectionData) {
 
   // A capped run (--limit) or a sitemap-less crawl isn't a whole-site verdict: say "Score" and how many pages it covers.
   const scope = getCrawlScope(jsonData, data);
-  const isBounded = scope !== null && (scope.total === null || scope.crawled < scope.total);
+  const isBounded = scope !== null && (scope.total === null || scope.records < scope.total);
   const scoreLabel = isBounded ? 'Score' : 'Site Health';
   const scopeNoteText = !scope
     ? ''

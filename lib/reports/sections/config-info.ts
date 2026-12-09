@@ -7,6 +7,7 @@ import { stripIssueSeverity } from '../../utils';
 import { escapeHtml, makeUrlClickable } from '../html-utils';
 import { computePageCounts, pageCountsLine, sitemapUrlsLoaded } from '../../utils/page-counts';
 import { extractAnalysis, extractBySeverity } from '../data-processor';
+import { isSitemapEntry } from './executive-summary';
 import type { PageInfo, ReportSectionData } from '../../types';
 
 /**
@@ -105,9 +106,7 @@ function getSitemapsCard(jsonData: Record<string, unknown>) {
   const totalUrls = (sitemaps.total ?? 0) as number;
 
   // Get list of individual sitemaps (not the aggregated data)
-  const individualSitemaps = Object.keys(sitemaps).filter(
-    (key) => key !== 'urls' && key !== 'total' && typeof sitemaps[key] === 'object',
-  );
+  const individualSitemaps = Object.keys(sitemaps).filter((key) => isSitemapEntry(sitemaps, key));
 
   const analysisData = extractAnalysis(jsonData);
   const overallIssues = (analysisData.overall ?? []) as unknown[];

@@ -4636,6 +4636,7 @@ void describe('live-verifier: checker refute contract', () => {
     htmlLang: 'en',
     inlineCssBytes: 0,
     inputsWithoutLabel: 0,
+    inputsPlaceholderOnly: 0,
     duplicateHreflang: 0,
     jsonLdBlocks: 1,
     hasSocialTags: true,
@@ -4801,8 +4802,10 @@ void describe('live-verifier: checker refute contract', () => {
       'Form fields lack `<label>` and grouping semantics',
     ]) {
       assert.doesNotMatch(checkFindingSignals(t, base, 1).reason, /no live checker/i, `"${t}" should be owned`);
-      // present signal → confirmed (routes to form-labels, not some refuting checker)
-      assert.strictEqual(checkFindingSignals(t, { ...base, inputsWithoutLabel: 2 }, 1).status, 'confirmed', t);
+      // present signal → confirmed (routes to form-labels, not some refuting checker); a
+      // placeholder finding is confirmed by placeholder-only fields, the rest by unlabelled ones.
+      const signal = /placeholder/i.test(t) ? { inputsPlaceholderOnly: 2 } : { inputsWithoutLabel: 2 };
+      assert.strictEqual(checkFindingSignals(t, { ...base, ...signal }, 1).status, 'confirmed', t);
     }
   });
 
@@ -6111,6 +6114,7 @@ void describe('live-verifier: broken-outbound match split', () => {
     htmlLang: 'en',
     inlineCssBytes: 0,
     inputsWithoutLabel: 0,
+    inputsPlaceholderOnly: 0,
     duplicateHreflang: 0,
     jsonLdBlocks: 1,
     hasSocialTags: true,
@@ -6284,6 +6288,7 @@ void describe('live-verifier: Slice 2 header checkers', () => {
     htmlLang: 'en',
     inlineCssBytes: 0,
     inputsWithoutLabel: 0,
+    inputsPlaceholderOnly: 0,
     duplicateHreflang: 0,
     jsonLdBlocks: 1,
     hasSocialTags: true,
@@ -6659,6 +6664,7 @@ void describe('live-verifier: liveSignalsSnapshot (Slice 3 LLM evidence)', () =>
     htmlLang: 'en',
     inlineCssBytes: 0,
     inputsWithoutLabel: 0,
+    inputsPlaceholderOnly: 0,
     duplicateHreflang: 0,
     jsonLdBlocks: 1,
     hasSocialTags: true,

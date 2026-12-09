@@ -347,12 +347,13 @@ void describe('LCP image preload', () => {
     assert.deepStrictEqual(r.site, []);
   });
 
-  void it('an LCP <img fetchpriority="high"> or loading="eager" in the HTML needs no preload', async () => {
+  void it('an LCP <img fetchpriority="high"> in the HTML needs no preload; loading="eager" is the default', async () => {
     assert.deepStrictEqual((await findings('<img src="/img/hero-1200.jpg" fetchpriority="high">')).page, []);
     assert.deepStrictEqual(
-      (await findings('<img src="/img/hero-600.jpg" srcset="/img/hero-1200.jpg 2x" loading="eager">')).page,
+      (await findings('<img src="/img/hero-600.jpg" srcset="/img/hero-1200.jpg 2x" fetchpriority="high">')).page,
       [],
     );
+    assert.strictEqual((await findings('<img src="/img/hero-1200.jpg" loading="eager">')).page.length, 1);
     // The served HTML decides when given.
     assert.deepStrictEqual(
       (await findings('<img src="/img/hero-1200.jpg">', '<img src="/img/hero-1200.jpg" fetchpriority="high">')).page,

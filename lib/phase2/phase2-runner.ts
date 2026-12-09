@@ -397,11 +397,25 @@ function moderateSeverities(
  * moderate severity against measured category scores. Used everywhere details
  * are consumed so ranking stays consistent across sections and the summary.
  */
-function prepareDetails(artifacts: AuditArtifacts): Record<string, IssueDetail> {
-  return moderateSeverities(
-    consolidateFindings(mergeNumericVariants(artifacts.analysis.details)),
-    artifacts.analysis.summary?.categoryScores,
+function prepareDetails(
+  artifacts: AuditArtifacts,
+  checks?: readonly CheckName[],
+  sections?: readonly Section[],
+): Record<string, IssueDetail> {
+  // Filter before consolidating, as the HTML report does: a dedup group keeps the
+  // agentic finding and folds the SEO / accessibility wordings into it, so when the
+  // agentic findings are not shown (a --checks filter without them, or a preset
+  // whose sections leave the Agentic block out) they must leave first, or the
+  // findings folded into them would vanish with them.
+  const agenticShown = (!checks || checks.includes('agentic')) && (!sections || sections.includes('agentic'));
+  const raw = Object.fromEntries(
+    Object.entries(artifacts.analysis.details ?? {}).filter(([message, detail]) => {
+      const category = categorize(message, detail.kind);
+      if (!agenticShown && category === 'agentic') return false;
+      return !checks || matchesChecks(message, category, checks);
+    }),
   );
+  return moderateSeverities(consolidateFindings(mergeNumericVariants(raw)), artifacts.analysis.summary?.categoryScores);
 }
 
 /**
@@ -521,12 +535,9 @@ export function preparedDetails(
   artifacts: AuditArtifacts,
   suppressed: ReadonlySet<string>,
   checks?: readonly CheckName[],
+  sections?: readonly Section[],
 ): Record<string, IssueDetail> {
-  const details = applySuppression(prepareDetails(artifacts), suppressed);
-  if (!checks) return details;
-  return Object.fromEntries(
-    Object.entries(details).filter(([message, detail]) => matchesChecks(message, categorize(message, detail.kind), checks)),
-  );
+  return applySuppression(prepareDetails(artifacts, checks, sections), suppressed);
 }
 
 /** Sections and finding groups a report renders; empty ⇒ the full report. */
@@ -1555,7 +1566,7 @@ export function buildReportMarkdown(
   const sourceMapping = artifacts.repoAnalysis?.sourceMapping ?? null;
   // One details map drives both the summary and the sections so suppression and
   // ranking stay identical across them.
-  const details = preparedDetails(artifacts, suppressed, selection.checks);
+  const details = preparedDetails(artifacts, suppressed, selection.checks, selection.sections);
   const buckets = bucketDetails(details);
   mergeAnomalies(
     buckets,
@@ -1652,7 +1663,7 @@ async function prepareNarratives(
 
   // Generate prose over the same suppressed set the report will render, so the
   // narrative never references a finding that was dropped.
-  const buckets = bucketDetails(preparedDetails(artifacts, suppressed, options.checks));
+  const buckets = bucketDetails(preparedDetails(artifacts, suppressed, options.checks, options.sections));
   const cacheDir = path.join(artifacts.runDir, 'cache', 'llm-narrative');
 
   const out: Partial<Record<Section, string | null>> = {};

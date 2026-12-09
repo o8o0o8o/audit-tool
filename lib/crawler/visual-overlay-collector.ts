@@ -273,7 +273,15 @@ export async function collectVisualOverlays(
           ),
         )) {
           // Hidden fields and honeypots are not boxed (the analyzer skips them too).
-          if (!visible(input) || input.getAttribute('tabindex') === '-1') continue;
+          if (!visible(input)) continue;
+          if (
+            /(^|[\s_-])(hp|honeypot|honey[-_]?pot|bot[-_]?field|_?gotcha|ohnohoney|leave[-_]?blank)([\s_-]|$)/i.test(
+              `${input.getAttribute('name') ?? ''} ${input.getAttribute('id') ?? ''}`,
+            )
+          )
+            continue;
+          const box = input.getBoundingClientRect();
+          if (input.getAttribute('tabindex') === '-1' && (box.right <= 0 || box.bottom <= 0)) continue;
           const id = input.getAttribute('id');
           const hasLabel =
             (id && document.querySelector(`label[for="${CSS.escape(id)}"]`)) ||

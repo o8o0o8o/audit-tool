@@ -104,3 +104,55 @@ void describe('review round 1 fixes', () => {
     ]);
   });
 });
+
+void describe('review round 2 fixes', () => {
+  void it('compares WordPress ?p=N posts and /p/<id> products for duplicate titles; skips list page 2+', async () => {
+    const { duplicateExclusionReason } = await import('../lib/analyzers/site-wide/duplicate-checker');
+    const page = { status: 200 } as unknown as PageInfo;
+    assert.strictEqual(duplicateExclusionReason('https://x.com/?p=123', page), null);
+    assert.strictEqual(duplicateExclusionReason('https://x.com/p/4567', page), null);
+    assert.strictEqual(duplicateExclusionReason('https://x.com/blog/page/2', page), 'paginated');
+    assert.strictEqual(duplicateExclusionReason('https://x.com/list?page=3', page), 'paginated');
+    assert.strictEqual(duplicateExclusionReason('https://x.com/list?page=1', page), null);
+  });
+
+  void it('flags unfilled values in a sentence: [object Object], $NaN/mo, Total: NaN items', async () => {
+    const { findTemplateTokens } = await import('../lib/analyzers/visual/text-integrity-analyzer');
+    assert.deepStrictEqual(findTemplateTokens('Hi [object Object], welcome back'), ['[object Object]']);
+    assert.deepStrictEqual(findTemplateTokens('$NaN/mo'), ['NaN']);
+    assert.deepStrictEqual(findTemplateTokens('Total: NaN items'), ['NaN']);
+    assert.deepStrictEqual(findTemplateTokens('Returns: NaN if invalid'), []);
+    assert.deepStrictEqual(findTemplateTokens('Logging an object prints [object Object] instead.'), []);
+  });
+
+  void it('does not list the full-sitemap list as a sitemap', async () => {
+    const { isSitemapEntry } = await import('../lib/reports/sections/executive-summary');
+    const sitemaps = { 'https://x.com/sitemap.xml': { total: 3 }, urls: {}, total: 3, allUrls: ['a', 'b'] };
+    assert.deepStrictEqual(
+      Object.keys(sitemaps).filter((k) => isSitemapEntry(sitemaps, k)),
+      ['https://x.com/sitemap.xml'],
+    );
+  });
+
+  void it('does not count the consent pages twice when a site-wide finding restates per-page ones', async () => {
+    const { ErrorAggregator } = await import('../lib/utils/error-aggregator');
+    const { AnalyticsValidator } = await import('../lib/analyzers/site-wide/analytics-validator');
+    const pages: Record<string, PageInfo> = {};
+    for (let i = 0; i < 4; i++) {
+      pages[`https://x.com/${i}`] = {
+        status: 200,
+        analyticsData: { ga4: { ids: ['G-ABCDEFGHIJ'] }, hasCookieConsent: false },
+        consentData: { hasConsentBanner: false, cookiesBeforeConsent: ['_ga'] },
+      } as unknown as PageInfo;
+    }
+    const result = AnalyticsValidator.validateAnalyticsImplementation(pages);
+    const restated = [...result.issues, ...(result.warnings ?? [])].find(
+      (i) => i.message === 'Tracking cookies without consent banner',
+    );
+    if (restated) assert.strictEqual(restated.pages, undefined);
+    const agg = new ErrorAggregator();
+    for (const url of Object.keys(pages)) agg.addError('Tracking cookies without consent banner', url, 'high');
+    if (restated) agg.addError(restated.message!, restated.detail!, restated.severity, undefined, restated.pages);
+    assert.ok(agg.getRawData().details['Tracking cookies without consent banner'].count <= 5);
+  });
+});

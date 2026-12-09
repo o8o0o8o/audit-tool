@@ -121,8 +121,31 @@ export function findTemplateTokens(text: string): string[] {
     const unitSlot = !!label && !colon && (!!unit || currency) && !DOC_LABEL.test(label.trim());
     if (standalone || labelled || unitSlot) found.add(token!);
   }
+  // `[object Object]` is not written on purpose, except in prose about it ("logging an object
+  // prints [object Object]"): flag it unless quoted or named by a verb of showing or printing.
+  const obj = OBJECT_TOKEN.exec(text);
+  if (obj && !OBJECT_MENTION_BEFORE.test(text.slice(0, obj.index))) found.add('[object Object]');
+  // A currency sign right before NaN/undefined ("$NaN/mo", "€undefined"), or a colon label
+  // with a short unit after it ("Total: NaN items"), is a number slot left unfilled.
+  const slot = VALUE_SLOT.exec(text);
+  if (slot) {
+    const [, currencyToken, label, labelledToken] = slot;
+    if (currencyToken) found.add(currencyToken);
+    else if (labelledToken && !DOC_LABEL.test(label!.trim())) found.add(labelledToken);
+  }
   return [...found];
 }
+
+const OBJECT_TOKEN = /\[object Object\]/;
+const OBJECT_MENTION_BEFORE =
+  /(?:[`'"“‘«]\s*|\b(?:prints?|printing|printed|shows?|showing|shown|displays?|displaying|outputs?|returns?|logs?|logging|logged|get|gets|getting|see|seeing|becomes?|turns? into|like|e\.g\.|as)\s*:?\s*)$/i;
+/**
+ * `$NaN` / `€undefined` anywhere, or `Label: NaN` followed by at most one short word or a
+ * `/unit` ("Total: NaN items", "Price: $NaN/mo"). Groups: 1 the currency-led token; 2 the
+ * label and 3 the token of the labelled form.
+ */
+const VALUE_SLOT =
+  /(?:[$€£¥]\s*(NaN|undefined)\b|(?:^|[\s(])([\p{L}][\p{L}\d .'’&-]{0,29}?)\s*:\s*(?:[$€£¥]\s*)?(NaN|undefined)(?:\s*\/\s*\p{L}{1,6}|\s+\p{L}{1,12})?\s*$)/u;
 
 /** HTML/JSX element markup that reached the page as visible text (escaped, not rendered). */
 export function findRawMarkup(text: string): string[] {

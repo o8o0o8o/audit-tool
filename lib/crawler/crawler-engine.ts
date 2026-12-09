@@ -90,7 +90,7 @@ const HEADERS_TIMEOUT_MS = 5000;
 // Extracted modules
 import {
   getBackoffDelay,
-  isCircuitOpen,
+  waitForCircuitClose,
   recordFailure,
   recordSuccess,
   recordPaginationNotFound,
@@ -1038,19 +1038,13 @@ class CrawlerEngine {
 
       // `batchSize` is the step: normally `concurrency`, smaller when the page budget cuts a batch short.
       for (let batchStart = 0, batchSize = concurrency; batchStart < pagesToCrawl.length; batchStart += batchSize) {
+        // Circuit breaker open: wait here, before this batch is taken, so no URL is passed over.
+        await waitForCircuitClose(this.#failureTracker, () => abortRequested || forceQuit);
+
         // Check for graceful / force shutdown
         if (stopOnAbort(results.pageData, pagesToCrawl.slice(batchStart), abortRequested || forceQuit, isMaskedUrl)) {
           console.log('   Saving checkpoint before exit...');
           break;
-        }
-
-        // Check circuit breaker before processing batch
-        if (isCircuitOpen(this.#failureTracker)) {
-          const cooldownRemaining =
-            CRAWL_SETTINGS.CIRCUIT_BREAKER_COOLDOWN_MS - (Date.now() - this.#failureTracker.circuitOpenTime);
-          console.warn(`⚡ Circuit breaker open. Waiting ${Math.ceil(cooldownRemaining / 1000)}s before retrying...`);
-          await new Promise((resolve) => setTimeout(resolve, Math.min(cooldownRemaining, 10000)));
-          continue; // Re-check circuit state
         }
 
         // Update total in case new pages were discovered (only happens when addMissing=true)

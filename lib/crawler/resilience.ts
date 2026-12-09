@@ -7,9 +7,6 @@ import type { FailureTracker, BackoffState, CrawlResults, ReportIssueFn } from '
 import { CRAWL_SETTINGS } from '../constants';
 import { getPaginationSeriesKey } from '../utils';
 
-const CIRCUIT_THRESHOLD = CRAWL_SETTINGS.CIRCUIT_BREAKER_THRESHOLD;
-const CIRCUIT_COOLDOWN = CRAWL_SETTINGS.CIRCUIT_BREAKER_COOLDOWN_MS;
-
 /**
  * Get backoff delay for an error type using exponential backoff
  */
@@ -40,15 +37,13 @@ export function getBackoffDelay(errorType: string, backoffState: Map<string, Bac
  * Check if circuit breaker should prevent crawling
  * Opens circuit after 10 consecutive failures, closes after 60s cooldown
  */
-export function isCircuitOpen(tracker: FailureTracker): boolean {
-  const now = Date.now();
-
+export function isCircuitOpen(tracker: FailureTracker, now: number = Date.now()): boolean {
   if (tracker.circuitOpen) {
     // Check if cooldown has passed
-    if (now - tracker.circuitOpenTime > CIRCUIT_COOLDOWN) {
+    if (now - tracker.circuitOpenTime > CRAWL_SETTINGS.CIRCUIT_BREAKER_COOLDOWN_MS) {
       console.log('🔌 Circuit breaker: Cooldown passed, closing circuit (half-open state)');
       tracker.circuitOpen = false;
-      tracker.consecutiveFailures = Math.floor(CIRCUIT_THRESHOLD / 2); // Half-open: reduce threshold
+      tracker.consecutiveFailures = Math.floor(CRAWL_SETTINGS.CIRCUIT_BREAKER_THRESHOLD / 2); // Half-open: reduce threshold
       return false;
     }
     return true;
@@ -58,14 +53,33 @@ export function isCircuitOpen(tracker: FailureTracker): boolean {
 }
 
 /**
+ * Waits while the circuit breaker is open, in steps of at most 10 s, and returns once it closes or
+ * `shouldStop` says the crawl is stopping. The crawl loop calls it before it takes the next batch, so
+ * the wait never moves the loop past URLs it has not loaded.
+ */
+export async function waitForCircuitClose(
+  tracker: FailureTracker,
+  shouldStop: () => boolean,
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  now: () => number = Date.now,
+): Promise<void> {
+  while (!shouldStop() && isCircuitOpen(tracker, now())) {
+    const cooldownRemaining = CRAWL_SETTINGS.CIRCUIT_BREAKER_COOLDOWN_MS - (now() - tracker.circuitOpenTime);
+    console.warn(`⚡ Circuit breaker open. Waiting ${Math.ceil(cooldownRemaining / 1000)}s before retrying...`);
+    // +1 ms: the circuit closes only once the cooldown has fully passed.
+    await sleep(Math.max(1, Math.min(cooldownRemaining + 1, 10000)));
+  }
+}
+
+/**
  * Record a failure for circuit breaker
  */
 export function recordFailure(tracker: FailureTracker, _errorType: string): void {
   tracker.consecutiveFailures++;
   tracker.lastFailureTime = Date.now();
 
-  if (tracker.consecutiveFailures >= CIRCUIT_THRESHOLD && !tracker.circuitOpen) {
-    console.warn(`⚡ Circuit breaker: Opening after ${CIRCUIT_THRESHOLD} consecutive failures`);
+  if (tracker.consecutiveFailures >= CRAWL_SETTINGS.CIRCUIT_BREAKER_THRESHOLD && !tracker.circuitOpen) {
+    console.warn(`⚡ Circuit breaker: Opening after ${CRAWL_SETTINGS.CIRCUIT_BREAKER_THRESHOLD} consecutive failures`);
     tracker.circuitOpen = true;
     tracker.circuitOpenTime = Date.now();
   }

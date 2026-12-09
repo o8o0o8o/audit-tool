@@ -8,6 +8,8 @@ import { detectLanguagePatternsInUrls } from './language-pattern-detector';
 import { promises as fsPromises } from 'fs';
 import * as path from 'path';
 import { SEVERITY, CRAWL_SETTINGS } from '../constants';
+import { isNoindex } from '../analyzers/site-wide/crawl-graph-checks';
+import { isSitemapIncomplete } from '../utils/sitemap-facts';
 import { escapeHtml } from '../reports/html-utils';
 import { loadConfig } from '../config-loader';
 import { populateIncomingLinksCount } from '../crawler/page-data-builder';
@@ -207,6 +209,26 @@ export function localeSwitcherLanguages(urls: string[]): string[] {
     }
   }
   return [...langs];
+}
+
+/**
+ * Discovered 200 HTML pages the sitemap does not list. A noindex page is meant to stay out of the
+ * sitemap, and with no sitemap nothing can be missing from it. The caller skips the check when a
+ * sitemap could not be read (`isSitemapIncomplete`): it may list these pages.
+ */
+export function pagesMissingFromSitemap(
+  pages: Record<string, PageInfo>,
+  sitemapUrls: Record<string, unknown>,
+): string[] {
+  if (Object.keys(sitemapUrls).length === 0) return [];
+  const inSitemap = new Set(Object.keys(sitemapUrls).map((u) => normalizeUrlForComparison(u)));
+  const missing: string[] = [];
+  for (const [url, page] of Object.entries(pages)) {
+    if (page.foundIn !== 'discovered' || page.status !== 200 || page.redirectOnly || page.nonHtml || isNoindex(page))
+      continue;
+    if (!inSitemap.has(normalizeUrlForComparison(url))) missing.push(url);
+  }
+  return missing;
 }
 
 /**
@@ -495,7 +517,11 @@ class AuditOrchestrator {
       page = results.pageData.pages[landed];
     }
 
-    const { kept, inSitemap } = keepSinglePageSitemapEntries(results.sitemaps.urls, [start, landed]);
+    const membership = keepSinglePageSitemapEntries(results.sitemaps.urls, [start, landed]);
+    const { kept } = membership;
+    // A sitemap that could not be read may list the page: not known, never "not listed".
+    const inSitemap =
+      membership.inSitemap === false && isSitemapIncomplete(results.sitemaps) ? null : membership.inSitemap;
     results.sitemaps.urls = kept;
     results.sitemaps.total = Object.keys(kept).length;
     results.singlePage = {
@@ -504,7 +530,7 @@ class AuditOrchestrator {
       inSitemap,
     };
 
-    if (inSitemap === false && page && page.status === 200 && !page.nonHtml && !page.noindex) {
+    if (inSitemap === false && page && page.status === 200 && !page.nonHtml && !isNoindex(page)) {
       const escaped = escapeHtml(landed);
       saveError(
         'Some URLs are not listed in sitemap',
@@ -771,12 +797,7 @@ class AuditOrchestrator {
     sitemapUrls: Record<string, unknown>,
     saveError: SaveErrorFn,
   ) {
-    if (Object.keys(sitemapUrls).length === 0) return; // no sitemap: nothing can be "missing" from it
-    const inSitemap = new Set(Object.keys(sitemapUrls).map((u) => normalizeUrlForComparison(u)));
-    for (const [url, page] of Object.entries(pages)) {
-      if (page.foundIn !== 'discovered' || page.status !== 200 || page.redirectOnly || page.nonHtml || page.noindex)
-        continue;
-      if (inSitemap.has(normalizeUrlForComparison(url))) continue;
+    for (const url of pagesMissingFromSitemap(pages, sitemapUrls)) {
       const escapedUrl = escapeHtml(url);
       saveError(
         `Some URLs are not listed in sitemap`,
@@ -819,10 +840,12 @@ class AuditOrchestrator {
     /** `sitemapMembership`: every URL the sitemap lists, including those --exclude, --limit or the page cap left out of `sitemapUrls`; used to decide whether a page is "in the sitemap". */
     /** `singlePage`: one page was crawled; skip the checks that compare pages or read the link graph. */
     /** `sampledCrawl`: only part of the site was crawled (lead scan, sitemap URLs left out by a page cap / `--limit`, queued URLs the crawl stopped before loading, or a resume that lost the link frontier); no orphan claims. */
+    /** `sitemapIncomplete`: some sitemap could not be read (`isSitemapIncomplete`); no "not in sitemap" claims. */
     options: {
       probeUncrawledSitemapUrls?: boolean;
       sitemapUrlsBeyondLimit?: string[];
       sitemapMembership?: string[];
+      sitemapIncomplete?: boolean;
       singlePage?: boolean;
       sampledCrawl?: boolean;
     } = {},
@@ -861,7 +884,10 @@ class AuditOrchestrator {
       },
       {
         name: 'Indexability & Crawlability',
-        run: () => IndexabilityValidator.validateIndexabilityCrawlability(pageData.pages, sitemapMembership),
+        run: () =>
+          IndexabilityValidator.validateIndexabilityCrawlability(pageData.pages, sitemapMembership, {
+            sitemapIncomplete: options.sitemapIncomplete === true,
+          }),
       },
       {
         name: 'Link Structure',
@@ -1064,7 +1090,8 @@ class AuditOrchestrator {
     // partially-evicted one. A single-page audit reports "not in sitemap" itself
     // (#crawlSinglePage). Orphan pages are reported once, by LinkDepthAnalyzer
     // ("Orphan page (no internal links point to it)").
-    if (!options.singlePage) {
+    // A sitemap that could not be read may list any of these pages: no "not in sitemap" claim.
+    if (!options.singlePage && !options.sitemapIncomplete) {
       AuditOrchestrator.#reportPagesMissingFromSitemap(pageData.pages, sitemapMembership, saveError);
     }
     await AuditOrchestrator.#reconcileSitemapStatusCodes(

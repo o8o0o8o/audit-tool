@@ -26,6 +26,7 @@ import { SiteTextFilesAnalyzer } from './analyzers/seo/site-text-files-analyzer'
 import { runSiteProbes } from './analyzers/site-checks/site-probes';
 import { RequestCounter } from './leads/request-counter';
 import { robotsBlockedPageFinding } from './orchestrators/single-page';
+import { isSitemapIncomplete } from './utils/sitemap-facts';
 
 /** Where full audits are written. Lead scans use their own base folder (`LEAD_MODE.resultsBase`). */
 export const DEFAULT_RESULTS_BASE = 'audit-results';
@@ -574,6 +575,9 @@ class SEOData {
     Object.assign(this.#results.sitemaps, result.sitemaps);
     this.#results.sitemaps.urls = result.urls;
     this.#results.sitemaps.total = result.total;
+    // Sitemaps we could not read (`isSitemapIncomplete`): no "not in sitemap" / orphan claims, and
+    // both reports say so at the top.
+    if (result.unread.length) this.#results.sitemaps.unread = result.unread;
 
     // Single page: the sitemap only tells whether this page is listed (decided after the crawl,
     // once the final URL is known). Sitemap structure findings and the media probe are site-level.
@@ -869,6 +873,7 @@ class SEOData {
 
     // Run all site-wide validations
     // Bridge internal pageData to the orchestrator's expected shape
+    const sitemapIncomplete = isSitemapIncomplete(this.#results.sitemaps);
     const { defectivePageUrls } = await AuditOrchestrator.runSiteWideValidation(
       this.#results.pageData as Parameters<typeof AuditOrchestrator.runSiteWideValidation>[0],
       this.origin ?? '',
@@ -880,14 +885,17 @@ class SEOData {
         probeUncrawledSitemapUrls: !this.#lead && !this.#page,
         sitemapUrlsBeyondLimit: this.#sitemapUrlsBeyondLimit,
         sitemapMembership: this.#results.sitemaps?.allUrls,
+        sitemapIncomplete,
         singlePage: this.#page !== null,
         // Lead scans load a fixed sample; a page cap or --limit leaves sitemap URLs out or stops
-        // with found URLs still queued; a resume of an unfinished crawl lost the links it had found.
+        // with found URLs still queued; a resume of an unfinished crawl lost the links it had found;
+        // a sitemap that could not be read left its pages out.
         sampledCrawl: isPartialCrawl({
           lead: this.#lead,
           sitemapUrlsHeld: this.#sitemapUrlsBeyondLimit.length,
           urlsLeftUnloaded: this.#results.pageData.urlsLeftUnloaded ?? 0,
           frontierLost: this.#results.pageData.frontierLost === true,
+          sitemapIncomplete,
         }),
       },
     );

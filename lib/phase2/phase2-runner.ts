@@ -12,6 +12,7 @@
  */
 
 import { crawlerBlockedMessage, detectCrawlerBlocked } from '../utils/blocked-fetch';
+import { sitemapUnreadNotice } from '../utils/sitemap-facts';
 import { scoringRulesMarkdown } from '../scoring/scoring-rules';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -950,6 +951,13 @@ export function buildCrawlerBlockedBanner(artifacts: Pick<AuditArtifacts, 'manif
   ].join('\n');
 }
 
+/** Run notice when a sitemap could not be read on our side (timeout, network, refused). */
+export function buildSitemapUnreadBanner(artifacts: Pick<AuditArtifacts, 'metadata'>): string {
+  const notice = sitemapUnreadNotice(artifacts.metadata.sitemaps);
+  if (!notice) return '';
+  return [`> **Sitemap not fully read.** ${notice}`, ''].join('\n');
+}
+
 function buildPurpose(artifacts: AuditArtifacts, noScore = false): string {
   const lines: string[] = [
     '## Purpose of the Audit',
@@ -1628,6 +1636,7 @@ export function buildReportMarkdown(
   // never mistaken for a valid audit (empty string for a healthy crawl).
   parts.push(buildDegenerateCrawlBanner(artifacts));
   parts.push(buildCrawlerBlockedBanner(artifacts));
+  parts.push(buildSitemapUnreadBanner(artifacts));
   // Verification banner (only on the `--verify` report) sits right under the
   // cover so the reader knows these findings were re-checked.
   if (verifyBanner) parts.push(verifyBanner);

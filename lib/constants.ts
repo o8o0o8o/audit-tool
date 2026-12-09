@@ -233,6 +233,8 @@ export const THRESHOLDS = {
   PAGE_TIMEOUT: 30000,
   CLS_COLLECTION_TIME: 2000,
   FETCH_TIMEOUT: 10000,
+  /** Second try of a sitemap whose first fetch timed out or failed on the network (large sitemaps are slow to build). */
+  SITEMAP_RETRY_TIMEOUT: 30000,
   SITEMAP_LIMIT: 50000,
   SITEMAP_MAX_IMAGES_PER_URL: 1000,
   SITEMAP_MEDIA_PROBE_CAP: 50,

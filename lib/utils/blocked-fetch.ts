@@ -5,6 +5,7 @@
  */
 
 import { THRESHOLDS } from '../constants';
+import { isBlockedStatus } from '../model/scan-quality';
 
 /** Minimal header accessor shared by fetch `Headers` and Playwright `response.headers()`. */
 export type HeaderSource = { get(name: string): string | null } | Record<string, string | undefined>;
@@ -62,6 +63,31 @@ export function isChallengeResponse(status: number | null | undefined, headers: 
   const server = header(headers, 'server')?.toLowerCase() ?? '';
   const blockingStatus = status === 403 || status === 429 || status === 503;
   return blockingStatus && (server.includes('cloudflare') || server.includes('vercel'));
+}
+
+/** Text that only a bot-protection page shows. Checked on small bodies only: real pages mention these services too. */
+const CHALLENGE_BODY =
+  /just a moment\.\.\.|attention required! \| cloudflare|<title>client challenge<\/title>|\/_fs-ch-[a-z0-9]+\/|enable javascript to proceed|cf-browser-verification|_cf_chl_opt|px-captcha|perimeterx|captcha-delivery\.com|incapsula incident id|request unsuccessful\. incapsula|ddos-guard|sucuri website firewall|access denied[\s\S]{0,400}reference(?:&#32;|\s)(?:&#35;|#)|verifying you are human|checking your browser before|enable javascript and cookies to continue|pardon our interruption|are you a robot|bot verification/i;
+const CHALLENGE_MAX_BODY = 20_000;
+
+/** True when a (small) response body is a bot-protection challenge page. */
+export function isChallengeBody(body: string | null | undefined): boolean {
+  return !!body && body.length < CHALLENGE_MAX_BODY && CHALLENGE_BODY.test(body);
+}
+
+/**
+ * The site refused our request: 401/403/429 (`isBlockedStatus`), LinkedIn-style 999, a
+ * bot-challenge response, or a challenge page in place of the resource. Such an answer says
+ * nothing about the resource itself, so it is never evidence that it is broken or missing.
+ */
+export function isBlockedResponse(
+  status: number | null | undefined,
+  headers?: HeaderSource | null,
+  body?: string | null,
+): boolean {
+  if (status === 999 || isBlockedStatus(status)) return true;
+  if (isChallengeResponse(status, headers)) return true;
+  return typeof status === 'number' && status >= 400 && isChallengeBody(body);
 }
 
 export interface RetryableResponse {

@@ -1,0 +1,215 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert';
+
+import { THRESHOLDS } from '../lib/constants';
+import { fetchSitemapText, SitemapParser } from '../lib/parsers/sitemap-parser';
+import { IndexabilityValidator } from '../lib/analyzers/site-wide/indexability-validator';
+import { pagesMissingFromSitemap } from '../lib/orchestrators/audit-orchestrator';
+import { buildSitemapUnreadBanner } from '../lib/phase2/phase2-runner';
+import { getExecutiveSummary } from '../lib/reports/sections/executive-summary';
+import { isPartialCrawl } from '../lib/crawler/page-cap';
+import { isSitemapIncomplete, sitemapUnreadNotice } from '../lib/utils/sitemap-facts';
+import type { AuditArtifacts } from '../lib/phase2/types';
+import type { PageInfo } from '../lib/types';
+
+const URLSET =
+  '<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://e.com/a</loc></url></urlset>';
+const noSleep = async () => {};
+
+function abortError(): Error {
+  const e = new Error('This operation was aborted');
+  e.name = 'AbortError';
+  return e;
+}
+
+void describe('fetchSitemapText', () => {
+  void it('retries a timed-out fetch once with a longer timeout', async () => {
+    const timeouts: number[] = [];
+    const out = await fetchSitemapText('https://e.com/s.xml', {
+      fetchPlain: async (_url, timeout) => {
+        timeouts.push(timeout);
+        if (timeouts.length === 1) throw abortError();
+        return new Response(URLSET, { status: 200 });
+      },
+      fetchBrowser: async () => {
+        throw new Error('browser must not be used');
+      },
+    });
+    assert.deepStrictEqual(timeouts, [THRESHOLDS.FETCH_TIMEOUT, THRESHOLDS.SITEMAP_RETRY_TIMEOUT]);
+    assert.strictEqual(out.failure, undefined);
+    assert.match(out.text, /<urlset/);
+  });
+
+  void it('falls back to the browser after two timeouts', async () => {
+    let browserCalls = 0;
+    const out = await fetchSitemapText('https://e.com/s.xml', {
+      fetchPlain: async () => {
+        throw abortError();
+      },
+      fetchBrowser: async () => {
+        browserCalls++;
+        return { status: 200, text: URLSET };
+      },
+    });
+    assert.strictEqual(browserCalls, 1);
+    assert.strictEqual(out.failure, undefined);
+  });
+
+  void it('reports a timeout as our failure when nothing answers', async () => {
+    const out = await fetchSitemapText('https://e.com/s.xml', {
+      fetchPlain: async () => {
+        throw abortError();
+      },
+      fetchBrowser: async () => {
+        throw new Error('no browser');
+      },
+    });
+    assert.deepStrictEqual(out.failure, { reason: 'timeout' });
+  });
+
+  void it('treats a refused request (429 challenge, 403) as blocked, not as a broken sitemap', async () => {
+    for (const status of [429, 403]) {
+      const out = await fetchSitemapText('https://e.com/s.xml', {
+        fetchPlain: async () =>
+          new Response('<html><title>Just a moment...</title></html>', { status, headers: { server: 'cloudflare' } }),
+        fetchBrowser: async () => ({ status, text: '<html>challenge</html>' }),
+        sleep: noSleep,
+      });
+      assert.deepStrictEqual(out.failure, { reason: 'blocked', status });
+    }
+  });
+
+  void it('keeps a 404 or an HTML page as the file’s own problem (no failure), a 5xx as server-error', async () => {
+    const notFound = await fetchSitemapText('https://e.com/s.xml', {
+      fetchPlain: async () => new Response('<html>Not found</html>', { status: 404 }),
+      fetchBrowser: async () => ({ status: 404, text: '<html>Not found</html>' }),
+    });
+    assert.strictEqual(notFound.failure, undefined);
+    assert.strictEqual(notFound.status, 404);
+    const down = await fetchSitemapText('https://e.com/s.xml', {
+      fetchPlain: async () => new Response('oops', { status: 502 }),
+      fetchBrowser: async () => ({ status: 502, text: 'oops' }),
+    });
+    assert.deepStrictEqual(down.failure, { reason: 'server-error', status: 502 });
+  });
+});
+
+void describe('SitemapParser.parseSitemaps with a sitemap that cannot be read', () => {
+  const INDEX =
+    '<?xml version="1.0"?><sitemapindex><sitemap><loc>https://e.com/page-sitemap.xml</loc></sitemap><sitemap><loc>https://e.com/post-sitemap.xml</loc></sitemap></sitemapindex>';
+
+  void it('records the timed-out sitemap as unread and makes no finding of it', async () => {
+    const result = await SitemapParser.parseSitemaps('https://e.com', ['https://e.com/sitemap_index.xml'], {
+      fetchPlain: async (url) => {
+        if (url.endsWith('sitemap_index.xml')) return new Response(INDEX, { status: 200 });
+        if (url.endsWith('page-sitemap.xml')) return new Response(URLSET, { status: 200 });
+        throw abortError();
+      },
+      fetchBrowser: async () => {
+        throw new Error('no browser');
+      },
+    });
+    assert.deepStrictEqual(result.unread, [{ url: 'https://e.com/post-sitemap.xml', reason: 'timeout' }]);
+    assert.deepStrictEqual(Object.keys(result.urls), ['https://e.com/a']);
+    assert.ok(
+      !result.errors.some((e) => /post-sitemap|nested sitemap|processing sitemap/i.test(`${e.message} ${e.detail}`)),
+      JSON.stringify(result.errors),
+    );
+  });
+
+  void it('still reports a nested sitemap that answers 404 as a finding, without marking the run incomplete', async () => {
+    const result = await SitemapParser.parseSitemaps('https://e.com', ['https://e.com/sitemap_index.xml'], {
+      fetchPlain: async (url) => {
+        if (url.endsWith('sitemap_index.xml')) return new Response(INDEX, { status: 200 });
+        if (url.endsWith('page-sitemap.xml')) return new Response(URLSET, { status: 200 });
+        return new Response('<html>Not found</html>', { status: 404 });
+      },
+      fetchBrowser: async () => ({ status: 404, text: '<html>Not found</html>' }),
+    });
+    assert.deepStrictEqual(result.unread, []);
+    assert.ok(result.errors.some((e) => e.message === 'Failed to fetch nested sitemap'));
+  });
+});
+
+const page = (extra: Partial<PageInfo>): PageInfo =>
+  ({ status: 200, foundIn: 'discovered', indexability: { isIndexable: true }, ...extra }) as unknown as PageInfo;
+
+void describe('"not in sitemap" claims with an incomplete sitemap', () => {
+  const sitemaps = { urls: {}, total: 0, unread: [{ url: 'https://e.com/post-sitemap.xml', reason: 'timeout' }] };
+
+  void it('isSitemapIncomplete reads sitemaps.unread', () => {
+    assert.strictEqual(isSitemapIncomplete(sitemaps), true);
+    assert.strictEqual(isSitemapIncomplete({ urls: {}, total: 0 }), false);
+  });
+
+  void it('IndexabilityValidator makes no "missing from sitemap" claim', () => {
+    const pages = { 'https://e.com/post': page({}) };
+    const sitemap = { 'https://e.com/a': true };
+    const full = IndexabilityValidator.validateIndexabilityCrawlability(pages, sitemap);
+    assert.ok(full.issues.some((i) => i.message === 'Indexable pages missing from sitemap'));
+    const partial = IndexabilityValidator.validateIndexabilityCrawlability(pages, sitemap, { sitemapIncomplete: true });
+    assert.ok(!partial.issues.some((i) => i.message === 'Indexable pages missing from sitemap'));
+  });
+
+  void it('an unread sitemap makes the crawl partial, so no orphan claims', () => {
+    const fullCrawl = { lead: false, sitemapUrlsHeld: 0, urlsLeftUnloaded: 0, frontierLost: false };
+    assert.strictEqual(isPartialCrawl(fullCrawl), false);
+    assert.strictEqual(isPartialCrawl({ ...fullCrawl, sitemapIncomplete: true }), true);
+  });
+
+  void it('the run notice names the sitemap and the reason, in the Phase 2 report too', () => {
+    const notice = sitemapUnreadNotice(sitemaps);
+    assert.match(notice, /post-sitemap\.xml \(timed out twice\)/);
+    assert.match(notice, /no "not in sitemap" or orphan-page claims/);
+    const md = buildSitemapUnreadBanner({ metadata: { sitemaps } } as unknown as Pick<AuditArtifacts, 'metadata'>);
+    assert.match(md, /^> \*\*Sitemap not fully read\.\*\*/);
+    assert.strictEqual(
+      buildSitemapUnreadBanner({ metadata: { sitemaps: { urls: {}, total: 1 } } } as unknown as Pick<
+        AuditArtifacts,
+        'metadata'
+      >),
+      '',
+    );
+  });
+});
+
+void describe('pagesMissingFromSitemap', () => {
+  const sitemap = { 'https://e.com/a': true };
+
+  void it('lists discovered indexable pages the sitemap does not list', () => {
+    assert.deepStrictEqual(pagesMissingFromSitemap({ 'https://e.com/b': page({}) }, sitemap), ['https://e.com/b']);
+  });
+
+  void it('skips noindex pages, read from indexability (page.noindex is not set by the crawler)', () => {
+    const search = page({
+      indexability: { isIndexable: false, hasNoindexTag: true } as PageInfo['indexability'],
+    });
+    assert.deepStrictEqual(pagesMissingFromSitemap({ 'https://e.com/search': search }, sitemap), []);
+    const viaMeta = page({ metaRobots: 'noindex, follow' });
+    assert.deepStrictEqual(pagesMissingFromSitemap({ 'https://e.com/s2': viaMeta }, sitemap), []);
+  });
+});
+
+void describe('HTML report run notice for an unread sitemap', () => {
+  const data = (sitemaps: Record<string, unknown>) =>
+    ({
+      jsonData: {
+        analysis: { details: {}, bySeverity: {}, summary: { overallScore: 70, categoryScores: {} } },
+        pageData: { pages: { 'https://e.com/': { url: 'https://e.com/' } } },
+        sitemaps,
+      },
+      pages: [{ url: 'https://e.com/' }],
+    }) as unknown as Parameters<typeof getExecutiveSummary>[0];
+
+  void it('shows the notice at the top of the executive summary', () => {
+    const html = getExecutiveSummary(
+      data({ urls: {}, total: 1, unread: [{ url: 'https://e.com/post-sitemap.xml', reason: 'blocked', status: 429 }] }),
+    );
+    assert.match(html, /Sitemap not fully read/);
+    assert.match(html, /post-sitemap\.xml \(refused by the site \(HTTP 429\)\)/);
+  });
+
+  void it('shows nothing when every sitemap was read', () => {
+    assert.doesNotMatch(getExecutiveSummary(data({ urls: {}, total: 1 })), /Sitemap not fully read/);
+  });
+});

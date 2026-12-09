@@ -11,6 +11,7 @@ import { AgenticBrowsingAnalyzer } from '../lib/analyzers/agentic/agentic-browsi
 import { runAgenticChecks } from '../lib/analyzers/agentic/agentic-checks';
 import { MediaSEOAnalyzer } from '../lib/analyzers/seo/media-seo-analyzer';
 import { parse } from 'node-html-parser';
+import { ThirdPartyAnalyzer } from '../lib/analyzers/performance/third-party-analyzer';
 import { EEATAnalyzer, mainContentText } from '../lib/analyzers/seo/eeat-analyzer';
 import type { ChromePage, Issue, PageInfo, ParsedPage } from '../lib/types';
 
@@ -191,5 +192,54 @@ void describe('YMYL page without author attribution', () => {
   void it('mainContentText leaves out header, navigation and footer', () => {
     const page = parse('<html><body><header>Menu</header><nav>Links</nav><div>Body text</div><footer>Legal</footer></body></html>');
     assert.strictEqual(mainContentText(page as unknown as ParsedPage), 'Body text');
+  });
+});
+
+/** Loads `html` at `url` in Chromium; other URLs answer with `assets` (path → [type, body]) or an empty script. */
+async function withRoutedPage<T>(
+  url: string,
+  html: string,
+  fn: (page: ChromePage) => Promise<T>,
+  assets: Record<string, [string, string]> = {},
+): Promise<T> {
+  const { chromium } = await import('playwright');
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 414, height: 896 } });
+    await context.addInitScript({ content: 'window.__name = window.__name || function (f) { return f; };' });
+    const page = await context.newPage();
+    await page.route('**/*', (route) => {
+      const u = new URL(route.request().url());
+      if (u.href === url) return route.fulfill({ contentType: 'text/html', body: html });
+      const asset = assets[u.href];
+      if (asset) return route.fulfill({ contentType: asset[0], body: asset[1] });
+      return route.fulfill({ contentType: 'application/javascript', body: '/* ok */' });
+    });
+    await page.goto(url, { waitUntil: 'load' });
+    await page.waitForTimeout(300);
+    return await fn(page as unknown as ChromePage);
+  } finally {
+    await browser.close();
+  }
+}
+
+void describe('Render-blocking third-party scripts', () => {
+  const html = `<!doctype html><html><head>
+      <script src="https://blocking.vendor.test/app.js"></script>
+      <script>
+        var s = document.createElement('script'); s.src = 'https://injected.vendor.test/widget.js'; s.async = false;
+        document.head.appendChild(s);
+      </script>
+      <script async src="https://async.vendor.test/a.js"></script>
+    </head><body><p>Hi</p></body></html>`;
+
+  void it('counts only scripts that held up the first render, not injected ones', async () => {
+    const r = await withRoutedPage('https://site.test/', html, (page) =>
+      ThirdPartyAnalyzer.analyze(page, [], 'https://site.test/', 'https://site.test'),
+    );
+    assert.deepStrictEqual(
+      r.thirdPartyData.blockingScripts.map((b: { host: string }) => b.host),
+      ['blocking.vendor.test'],
+    );
   });
 });

@@ -199,8 +199,15 @@ const DEDUP_GROUPS: DedupGroup[] = [
   // Text in Shadow DOM: links/headings inside it and most of the page text
   // inside it are one problem (crawlers may not read it) on the same pages.
   {
-    primary: /^important content rendered in shadow dom/i,
-    members: [/^most content in shadow dom/i],
+    // The site-wide "Important content rendered in Shadow DOM" is no longer emitted; the
+    // per-page findings are one problem: most of the text, its headings and its links sit
+    // in shadow roots. Kept under the headings finding (search engines read headings first).
+    primary: /^heading content in shadow dom/i,
+    members: [
+      /^most content in shadow dom/i,
+      /^links inside shadow dom/i,
+      /^important content rendered in shadow dom/i,
+    ],
     distinctSets: true,
   },
 ];
@@ -303,6 +310,9 @@ export function consolidateFindingsTraced<T extends ConsolidatableDetail>(
         // one set's size doesn't under-report the combined total.
         const merged = [...(primary.examples ?? [])];
         for (const ex of m.examples ?? []) {
+          // A site-wide restatement that links several pages is not one page's example:
+          // its first link would stand in for all of them.
+          if (new Set(ex.match(/https?:\/\/[^\s<>"'`]+/g) ?? []).size > 1) continue;
           const u = exampleUrl(ex);
           if (u ? urls.has(u) : merged.length > 0) continue;
           if (u) urls.add(u);

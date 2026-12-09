@@ -302,9 +302,13 @@ function validateCanonicalMatchesSitemap(
   sitemapUrls: SitemapUrlMap,
   origin: string,
   reportIssue: ReportIssueFn,
+  fullSitemap?: ReadonlySet<string>,
 ): void {
   const escapedUrl = escapeHtml(url);
-  const canonical = pageData.canonical ?? '';
+  // A page with no canonical stands for itself (an empty canonical would resolve to the
+  // site root and compare the page with the homepage's sitemap entry). The missing
+  // canonical is its own finding.
+  const canonical = pageData.canonical || url;
   const normalizedCanonical = canonical.startsWith('http') ? canonical : new URL(canonical, origin).href;
   const escapedCanonical = escapeHtml(normalizedCanonical);
   const normalizedSitemap = getNormalizedSitemap(sitemapUrls);
@@ -333,7 +337,9 @@ function validateCanonicalMatchesSitemap(
         reportIssue,
       );
     }
-  } else {
+  } else if (!fullSitemap?.has(normalizeUrlForComparison(normalizedCanonical))) {
+    // Under --limit / --exclude / a page cap, `sitemapUrls` is only the crawl's selection:
+    // a canonical listed in the full sitemap is listed.
     reportIssue(
       `Some loc and canonical don't match`,
       `The sitemap lists <a href="${escapedUrl}">${escapedUrl}</a>, but its canonical points to ${escapedCanonical}, which the sitemap does not list`,
@@ -419,6 +425,7 @@ export function processLinkTags(
   sitemapUrls: Record<string, SitemapUrl & { alternates?: Record<string, { hreflang: string }> }>,
   origin: string,
   reportIssue: ReportIssueFn,
+  fullSitemap?: ReadonlySet<string>,
 ): { isMultiLang: boolean } {
   const escapedUrl = escapeHtml(url);
   let isMultiLang = false;
@@ -469,7 +476,7 @@ export function processLinkTags(
   }
 
   // Validate canonical matches sitemap
-  validateCanonicalMatchesSitemap(pageData, url, sitemapUrls, origin, reportIssue);
+  validateCanonicalMatchesSitemap(pageData, url, sitemapUrls, origin, reportIssue, fullSitemap);
 
   return { isMultiLang };
 }

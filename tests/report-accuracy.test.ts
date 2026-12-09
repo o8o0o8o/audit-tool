@@ -172,14 +172,12 @@ void describe('the same problem reported by several checks is listed once', () =
       'High percentage of unused CSS': d('medium', 1, [`${u('/c')} 80%`]),
       'Large amount of unused code': d('medium', 1, [`${u('/a')} 400 KB`]),
       'Most content in Shadow DOM': d('high', 1, [u('/x')]),
-      'Important content rendered in Shadow DOM': d('high', 1, [u('/x')]),
+      'Heading content in Shadow DOM': d('high', 1, [u('/x')]),
+      'Links inside Shadow DOM': d('high', 1, [u('/y')]),
     });
-    assert.deepEqual(Object.keys(out).sort(), [
-      'Important content rendered in Shadow DOM',
-      'Large amount of unused code',
-    ]);
+    assert.deepEqual(Object.keys(out).sort(), ['Heading content in Shadow DOM', 'Large amount of unused code']);
     assert.equal(out['Large amount of unused code'].count, 3);
-    assert.equal(out['Important content rendered in Shadow DOM'].count, 1);
+    assert.equal(out['Heading content in Shadow DOM'].count, 2);
   });
 
   void it('a group still folds when one of its members is not emitted', () => {

@@ -282,6 +282,7 @@ class SEOData {
         requestObserver: this.#lead
           ? (this.#requestCounter ??= new RequestCounter(this.domainName)).observeBrowser
           : undefined,
+        fullSitemapUrls: () => this.#results.sitemaps?.allUrls,
       },
       {
         saveError: this.saveError.bind(this),

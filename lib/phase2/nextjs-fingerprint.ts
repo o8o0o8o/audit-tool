@@ -6,7 +6,10 @@
  * report to Next.js fix advice.
  */
 
-const sameSite = (a: string, b: string) => a.replace(/^www\./, '') === b.replace(/^www\./, '');
+import { orgDomain } from '../analyzers/site-checks/site-checks-types';
+
+/** Same organisation: `www.`, `cdn.` or `static.` hosts of the audited domain all count. */
+const sameSite = (a: string, b: string) => orgDomain(a) === orgDomain(b);
 
 function hostOf(url: string): string | null {
   try {

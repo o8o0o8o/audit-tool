@@ -154,6 +154,17 @@ export function isMaskedUrl(url: string, mark = process.env.AUDIT_SKIP_URL_MARK)
 
 class CrawlerEngine {
   #options: CrawlerInternalOptions;
+  #fullSitemapCache: { list: readonly string[]; set: Set<string> } | null = null;
+
+  /** The full sitemap as a set of normalised URLs, rebuilt only when the list changes. */
+  #fullSitemapSet(): ReadonlySet<string> | undefined {
+    const list = this.#options.fullSitemapUrls?.();
+    if (!list?.length) return undefined;
+    if (this.#fullSitemapCache?.list !== list) {
+      this.#fullSitemapCache = { list, set: new Set(list.map((u) => normalizeUrlForComparison(u))) };
+    }
+    return this.#fullSitemapCache.set;
+  }
   #visual: boolean;
   #agentic: boolean;
   #callbacks: CrawlerCallbacks;
@@ -293,6 +304,7 @@ class CrawlerEngine {
       lead: options.lead === true,
       maxPages: options.maxPages ?? null,
       requestObserver: options.requestObserver,
+      fullSitemapUrls: options.fullSitemapUrls,
       queryParams: options.queryParams ??
         (config.queryParams as unknown as QueryParamConfig | undefined) ?? {
           mode: 'strip_tracking',
@@ -1786,7 +1798,15 @@ class CrawlerEngine {
         href: link.href,
       })),
     );
-    const linkResult = processLinkTags(linkTags, pageData, url, sitemapUrls, this.#options.origin, this.#reportIssue);
+    const linkResult = processLinkTags(
+      linkTags,
+      pageData,
+      url,
+      sitemapUrls,
+      this.#options.origin,
+      this.#reportIssue,
+      this.#fullSitemapSet(),
+    );
     const isMultiLang = linkResult.isMultiLang;
 
     // Click probes and the desktop layout pass (--visual). Last of all: they resize the window and

@@ -323,3 +323,66 @@ void describe('hreflang claims across a language group', () => {
     assert.ok(!messages.includes('Duplicate hreflang assignment within language group'), messages.join('\n'));
   });
 });
+
+void describe('review round 6 fixes', () => {
+  const sitemap = {
+    'https://a.com/': {
+      loc: 'https://a.com/',
+      alternates: {
+        'https://a.com/': { hreflang: 'en', href: 'https://a.com/', hreflangs: ['en'] },
+        'https://a.com/de/': { hreflang: 'de', href: 'https://a.com/de/', hreflangs: ['de'] },
+      },
+    },
+    'https://a.com/blog/post': { loc: 'https://a.com/blog/post' },
+  };
+  const links = (canonical?: string) => [
+    ...(canonical ? [{ rel: 'canonical', hrefLang: '', href: canonical }] : []),
+    { rel: 'alternate', hrefLang: 'en', href: 'https://a.com/blog/post' },
+    { rel: 'alternate', hrefLang: 'de', href: 'https://a.com/de/blog/post' },
+  ];
+  const run = async (canonical: string | undefined, fullSitemap?: ReadonlySet<string>) => {
+    const { processLinkTags } = await import('../lib/crawler/page-data-builder');
+    const found: string[] = [];
+    const pageData = {} as PageInfo;
+    processLinkTags(
+      links(canonical),
+      pageData,
+      'https://a.com/blog/post',
+      sitemap as never,
+      'https://a.com',
+      (m: string) => found.push(m),
+      fullSitemap,
+    );
+    return found;
+  };
+
+  void it('a page with no canonical is not compared with the homepage sitemap entry', async () => {
+    const found = await run(undefined);
+    assert.ok(!found.some((m) => /alternates? from sitemap/i.test(m)), found.join('\n'));
+  });
+
+  void it('a canonical the full sitemap lists is not "not in the sitemap" under a page cap', async () => {
+    const elsewhere = 'https://a.com/blog/post-canonical';
+    assert.ok((await run(elsewhere)).includes("Some loc and canonical don't match"));
+    assert.ok(!(await run(elsewhere, new Set([elsewhere]))).includes("Some loc and canonical don't match"));
+  });
+
+  void it('a finding whose reach came from page-count entries is counted in pages', async () => {
+    const { countLabel } = await import('../lib/phase2/finding-reach');
+    assert.strictEqual(
+      countLabel({ count: 5, examples: ['title A on 2 pages', 'title B on 3 pages'], siteReach: { count: 5 } }),
+      '5 pages',
+    );
+  });
+
+  void it('Next.js assets on a CDN subdomain of the site count; another vercel.app tenant does not', async () => {
+    const { siteNextjsFingerprints } = await import('../lib/phase2/nextjs-fingerprint');
+    const { orgDomain } = await import('../lib/analyzers/site-checks/site-checks-types');
+    assert.strictEqual(
+      siteNextjsFingerprints(['https://cdn.acme.com/_next/static/chunks/main.js'], 'acme.com').length,
+      1,
+    );
+    assert.notStrictEqual(orgDomain('other-widget.vercel.app'), orgDomain('mysite.vercel.app'));
+    assert.strictEqual(orgDomain('10.0.0.5'), '10.0.0.5');
+  });
+});

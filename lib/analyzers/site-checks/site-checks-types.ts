@@ -109,12 +109,62 @@ export function siteDomain(origin: string): string {
 const SECOND_LEVEL_SUFFIXES = /^(?:co|com|net|org|gov|edu|ac|or|ne|go|gob|nic|mil)$/;
 
 /**
+ * Hosting suffixes under which every tenant is a separate site (the private part of the
+ * public-suffix list): `mysite.vercel.app` and `other.vercel.app` are not one organisation.
+ */
+const SHARED_HOSTING_SUFFIXES = [
+  'vercel.app',
+  'netlify.app',
+  'netlify.com',
+  'github.io',
+  'gitlab.io',
+  'herokuapp.com',
+  'pages.dev',
+  'workers.dev',
+  'web.app',
+  'firebaseapp.com',
+  'appspot.com',
+  'azurewebsites.net',
+  'azurestaticapps.net',
+  'cloudfront.net',
+  'amplifyapp.com',
+  'onrender.com',
+  'fly.dev',
+  'glitch.me',
+  'myshopify.com',
+  'webflow.io',
+  'wixsite.com',
+  'squarespace.com',
+  'blogspot.com',
+  'wordpress.com',
+  'wpengine.com',
+  'wpenginepowered.com',
+  'framer.app',
+  'framer.website',
+  'readthedocs.io',
+  'surge.sh',
+  'ngrok.io',
+  'ngrok-free.app',
+];
+
+/**
  * Best-effort registrable domain without a public-suffix list: last two labels,
  * or last three when the second-to-last is a common second-level suffix under a
- * two-letter ccTLD (example.co.uk, example.com.au).
+ * two-letter ccTLD (example.co.uk, example.com.au). A tenant of a shared hosting
+ * suffix (`mysite.vercel.app`) is its own domain, and an IP address is only itself.
  */
 export function orgDomain(host: string): string {
-  const labels = host.toLowerCase().replace(/\.$/, '').split('.');
+  const h = host.toLowerCase().replace(/\.$/, '');
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(h) || h.includes(':') || h.startsWith('[')) return h;
+  const shared = SHARED_HOSTING_SUFFIXES.find((suffix) => h.endsWith(`.${suffix}`));
+  if (shared) {
+    const tenant = h
+      .slice(0, -shared.length - 1)
+      .split('.')
+      .pop();
+    return tenant ? `${tenant}.${shared}` : h;
+  }
+  const labels = h.split('.');
   if (labels.length <= 2) return labels.join('.');
   const tld = labels[labels.length - 1];
   const sld = labels[labels.length - 2];

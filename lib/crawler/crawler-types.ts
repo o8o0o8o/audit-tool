@@ -48,6 +48,8 @@ export interface CrawlerInternalOptions {
   maxPages?: number | null;
   /** Called with the URL of every request sent from the crawl's browser contexts. */
   requestObserver?: (url: string) => void;
+  /** Every URL the run's sitemaps list (see `CrawlerEngineOptions.fullSitemapUrls`). */
+  fullSitemapUrls?: () => readonly string[] | undefined;
 }
 
 export interface QueryParamConfig {

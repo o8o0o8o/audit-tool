@@ -11,6 +11,8 @@ interface ReachDetail {
   examples?: string[];
   truncated?: boolean;
   siteWide?: unknown;
+  /** Reach added by site-wide entries with a page count (`Issue.pages`). */
+  siteReach?: { count: number };
 }
 
 /** The page an example names (its first URL), or null. */
@@ -24,6 +26,9 @@ export function countUnit(detail: ReachDetail): 'pages' | 'occurrences' {
   const count = detail.count ?? 0;
   const examples = detail.examples ?? [];
   if (detail.siteWide) return 'pages';
+  // Site-wide entries that said how many pages they reach (one per shared title, per
+  // keyword…): the count is pages, whatever the number of examples.
+  if ((detail.siteReach?.count ?? 0) > 0) return 'pages';
   // Without truncation every raise keeps an example, so a count above the
   // example count means one entry stood for several pages.
   if (!detail.truncated && examples.length <= 1 && count > examples.length) return 'pages';

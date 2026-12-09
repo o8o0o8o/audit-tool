@@ -2021,6 +2021,11 @@ export interface CrawlerEngineOptions {
   maxPages?: number | null;
   /** Called with the URL of every request the crawl sends from the browser. */
   requestObserver?: (url: string) => void;
+  /**
+   * Every URL the run's sitemaps list, when the crawl was given only part of them (--limit,
+   * --exclude, a page cap): sitemap membership checks read this, not the crawl's selection.
+   */
+  fullSitemapUrls?: () => readonly string[] | undefined;
 }
 
 export interface CrawlerCallbacks {

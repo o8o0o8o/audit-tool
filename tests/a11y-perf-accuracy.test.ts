@@ -424,3 +424,35 @@ void describe('unused code: first-party bytes decide', () => {
     assert.doesNotMatch(fs[0]!.detail!, /gtm\.js/);
   });
 });
+
+void describe('content rendered by JavaScript', () => {
+  const words = (n: number, w = 'word') => Array.from({ length: n }, (_, i) => `${w}${i}`).join(' ');
+  const run = async (raw: string, rendered: string) => {
+    const { JavaScriptRenderingAnalyzer } = await import('../lib/analyzers/seo/javascript-rendering-analyzer');
+    const r = JavaScriptRenderingAnalyzer.analyze(
+      { rawHtml: raw, renderedHtml: rendered } as unknown as PageInfo,
+      PAGE,
+    );
+    return r.issues.filter((i) => i.message === 'Significant content rendered by JavaScript');
+  };
+  const doc = (body: string) => `<html><head><title>T</title></head><body>${body}</body></html>`;
+
+  void it('250 JS-added words on a 3,000-word article are not "significant"', async () => {
+    const article = `<main><h1>Guide</h1><p>${words(3000)}</p></main>`;
+    assert.deepStrictEqual(await run(doc(article), doc(`${article}<section>${words(250, 'review')}</section>`)), []);
+  });
+
+  void it('hidden markup and JSON/script text added by JavaScript are not words', async () => {
+    const base = `<main><p>${words(300)}</p></main>`;
+    const added =
+      `<div style="display:none">${words(400, 'menu')}</div><div hidden>${words(300, 'modal')}</div>` +
+      `<script type="application/json">${JSON.stringify({ text: words(500, 'blob') })}</script><template>${words(300, 'tpl')}</template>`;
+    assert.deepStrictEqual(await run(doc(base), doc(base + added)), []);
+  });
+
+  void it('a page whose visible body comes from JavaScript is still reported', async () => {
+    const fs = await run(doc('<div id="app"></div>'), doc(`<div id="app"><p>${words(400)}</p></div>`));
+    assert.strictEqual(fs.length, 1);
+    assert.match(fs[0]!.detail!, /100% of the rendered page/);
+  });
+});

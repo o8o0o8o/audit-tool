@@ -31,6 +31,7 @@
 import { chromium } from 'playwright';
 import type { Browser, BrowserContext, Page } from 'playwright';
 import { AxeBuilder } from '@axe-core/playwright';
+import { parse as parseHtml } from 'node-html-parser';
 import { THRESHOLDS, DEFAULT_USER_AGENT, VIEWPORT, CRAWL_SETTINGS } from '../constants';
 import { PaginationAnalyzer } from '../analyzers/seo/pagination-analyzer';
 import { withTimeout } from '../crawler/resilience';
@@ -446,6 +447,20 @@ function registrable(host: string): string {
   return parts.length <= 2 ? host : parts.slice(-2).join('.');
 }
 
+/** Absolute URLs of the `<script src>` without `integrity` in the served HTML. */
+function servedScriptsWithoutIntegrity(html: string, pageUrl: string): string[] {
+  const out: string[] = [];
+  for (const el of parseHtml(html).querySelectorAll('script[src]')) {
+    if (el.getAttribute('integrity')) continue;
+    try {
+      out.push(new URL(el.getAttribute('src') ?? '', pageUrl).href);
+    } catch {
+      /* unparseable src */
+    }
+  }
+  return out;
+}
+
 /**
  * Load one URL and capture a rich, single-pass signal bundle. Returns null when
  * the page can't be loaded (network error / non-HTML), which routes the finding
@@ -657,8 +672,10 @@ async function captureOne(
     // `htmlSize`. Reliable (the document response always loads), unlike network
     // aggregates that a single light load under-triggers.
     let htmlBytes = 0;
+    let servedHtml = '';
     try {
-      htmlBytes = Buffer.byteLength(await response.text());
+      servedHtml = await response.text();
+      htmlBytes = Buffer.byteLength(servedHtml);
     } catch {
       /* body may be unavailable on some responses */
     }
@@ -1153,7 +1170,11 @@ async function captureOne(
       emptyAnchorCount: dom.emptyAnchorCount,
       inputsWithoutAutocomplete: dom.inputsWithoutAutocomplete,
       selfPostGetForms: dom.selfPostGetForms,
-      scriptsNoSri: dom.scriptsWithoutIntegrity.filter((src) => needsSri(src, url)).length,
+      // The analyzer reads the served HTML (scripts a tag manager injects are not the page's
+      // markup); so does this check when the document body is available.
+      scriptsNoSri: (servedHtml ? servedScriptsWithoutIntegrity(servedHtml, url) : dom.scriptsWithoutIntegrity).filter(
+        (src) => needsSri(src, url),
+      ).length,
       maxChildren: dom.maxChildren,
       jpgPngImages: dom.jpgPngImages,
       modernImages: dom.modernImages,

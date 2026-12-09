@@ -257,6 +257,9 @@ function capSeverity(sev: string, cap: string | undefined): string {
  * Consolidate a details map: drop suppressed findings and collapse equivalent
  * groups into one canonical entry each. Pure — returns a new object.
  */
+/** Titles of site-wide restatements of per-page findings (see the distinctSets merge). */
+const SITE_RESTATEMENT = /across (?:the )?site|^many links with empty anchor text|% of pages/i;
+
 export function consolidateFindings<T extends ConsolidatableDetail>(details: Record<string, T>): Record<string, T> {
   return consolidateFindingsTraced(details).details;
 }
@@ -309,10 +312,12 @@ export function consolidateFindingsTraced<T extends ConsolidatableDetail>(
         // name, and keep count at least the size of that union, so Math.max of
         // one set's size doesn't under-report the combined total.
         const merged = [...(primary.examples ?? [])];
-        for (const ex of m.examples ?? []) {
-          // A site-wide restatement that links several pages is not one page's example:
-          // its first link would stand in for all of them.
-          if (new Set(ex.match(/https?:\/\/[^\s<>"'`]+/g) ?? []).size > 1) continue;
+        // A site-wide restatement ("Form inputs across the site…", "Many links with empty
+        // anchor text") is prose about many pages, not one page's example: its first link
+        // would stand in for all of them. Per-page examples may name several URLs (the
+        // page and a link's href) and are kept.
+        const restatement = SITE_RESTATEMENT.test(mk);
+        for (const ex of restatement ? [] : (m.examples ?? [])) {
           const u = exampleUrl(ex);
           if (u ? urls.has(u) : merged.length > 0) continue;
           if (u) urls.add(u);

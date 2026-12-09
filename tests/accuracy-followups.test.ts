@@ -386,3 +386,31 @@ void describe('review round 6 fixes', () => {
     assert.strictEqual(orgDomain('10.0.0.5'), '10.0.0.5');
   });
 });
+
+void describe('review round 7 fixes', () => {
+  void it('a per-page example naming the page and a link keeps its page in the merged finding', async () => {
+    const { consolidateFindings } = await import('../lib/phase2/consolidate');
+    const a = (u: string) => `<a href="${u}">${u}</a>`;
+    const out = consolidateFindings({
+      'Interactive elements without an accessible name': {
+        severity: 'high',
+        count: 1,
+        examples: [a('https://s.com/a')],
+      },
+      'Some pages have links without any text': {
+        severity: 'medium',
+        count: 1,
+        examples: [`The page ${a('https://s.com/p')} has a link without text "https://facebook.com/acme"`],
+      },
+      'Many links with empty anchor text': {
+        severity: 'medium',
+        count: 1,
+        examples: [`12 internal links across the site have no anchor text: ${a('https://s.com/q')}`],
+      },
+    });
+    const kept = out['Interactive elements without an accessible name'];
+    assert.strictEqual(kept.count, 2);
+    assert.ok(kept.examples.some((e) => e.includes('https://s.com/p')));
+    assert.ok(!kept.examples.some((e) => e.includes('https://s.com/q')));
+  });
+});

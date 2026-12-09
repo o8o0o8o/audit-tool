@@ -229,8 +229,10 @@ class ErrorAggregator {
       // is stable regardless of the non-deterministic concurrent
       // crawl-completion order pages arrive in — so the retained sample, and
       // thus the report, is identical run to run.
+      let stored = false;
       if (details.examples.length < MAX_EXAMPLES) {
         details.examples.push(detailedError);
+        stored = true;
       } else {
         details.truncated = true; // Mark that we've hit the limit (starts false, so not ??=)
         // Find the least-severe example currently retained (ranks last
@@ -242,6 +244,7 @@ class ErrorAggregator {
         }
         if (compareExamplesWorstFirst(detailedError, details.examples[leastIdx]) < 0) {
           details.examples[leastIdx] = detailedError;
+          stored = true;
         }
       }
 
@@ -255,16 +258,18 @@ class ErrorAggregator {
       const withPages = pages !== undefined && Number.isInteger(pages) && pages > 0;
       const reach = withPages ? pages : 1;
       const add = pagesOverlap ? Math.max(0, reach - details.count) : reach;
+      const before = details.count;
       if (details.count < MAX_COUNT) {
-        const before = details.count;
         details.count = Math.min(MAX_COUNT, details.count + add);
-        if (withPages) {
-          details.siteReach ??= { count: 0, examples: [] };
-          details.siteReach.count += details.count - before;
-          details.siteReach.examples.push(detailedError);
-        }
       } else {
         details.countTruncated ??= true; // Mark that count also hit limit
+      }
+      if (withPages) {
+        // What this entry added, so a resumed run can take it out (`clearSiteWideReach`).
+        // Only an example actually kept is recorded.
+        details.siteReach ??= { count: 0, examples: [] };
+        details.siteReach.count += details.count - before;
+        if (stored) details.siteReach.examples.push(detailedError);
       }
     }
 
@@ -340,6 +345,8 @@ class ErrorAggregator {
       ];
       detail.truncated = false;
       detail.siteWide = { pages, totalPages };
+      // The examples and count were rewritten: the site-wide entries' record no longer matches.
+      delete detail.siteReach;
       collapsed.push(key);
     }
     return collapsed;

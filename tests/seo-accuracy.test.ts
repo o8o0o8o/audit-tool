@@ -143,7 +143,7 @@ void describe('per-page duplicate title/description findings', () => {
   });
 });
 
-// ─── 12. The start URL's redirect is not a link to fix ──────────────────────────
+// ─── 12. The start URL's redirect: advice about the links that point at it ─────
 
 void describe('redirect of the start URL', () => {
   const chain = (from: string, to: string) =>
@@ -151,10 +151,13 @@ void describe('redirect of the start URL', () => {
       { url: from, status: 301 },
       { url: to, status: 200 },
     ] as never;
-  void it('apex → www on the site root is not reported; an inner page redirect is', () => {
+  void it('the site root redirect is reported with advice about the links to it; an inner page redirect too', () => {
     const c = collector();
     processRedirects({} as PageInfo, chain('https://s.com/', `${O}/`), 'https://s.com/', c.report);
-    assert.deepEqual(c.messages(), []);
+    // Linked from every logo and home link, so still reported, with advice for those links.
+    assert.deepEqual(c.messages(), ['Requested URLs redirect before serving the page']);
+    assert.match(c.reported[0]!.detail, /logo and home links/);
+    c.reported.length = 0;
     processRedirects({} as PageInfo, chain(`${O}/old`, `${O}/new`), `${O}/old`, c.report);
     assert.deepEqual(c.messages(), ['Requested URLs redirect before serving the page']);
   });

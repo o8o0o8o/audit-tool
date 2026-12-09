@@ -494,10 +494,9 @@ export function isNonPageAsset(href: string): boolean {
 }
 
 /**
- * The site root (`https://example.com/`, no query): the address the audit starts
- * from. Its redirect (apex → www, http → https) is how the user typed the site,
- * not a link or sitemap entry to fix; a sitemap entry for it that redirects is
- * reported by "Sitemap contains URLs that redirect".
+ * The site root (`https://example.com/`, no query): usually the address a visitor
+ * types, so its redirect (apex → www, / → /en/) is normal for them; the logo and
+ * home links, the sitemap and canonicals that point at it are what to change.
  */
 function isSiteRoot(url: string): boolean {
   try {
@@ -532,12 +531,16 @@ export function processRedirects(
         `<a href="${escapedUrl}">${escapedUrl}</a> goes through ${redirectCount} redirects before resolving: ${escapedChain}. Chains waste crawl budget and slow the first response — collapse them to a single hop.`,
         SEVERITY.HIGH,
       );
-    } else if (redirectCount > 0 && !isSiteRoot(url)) {
+    } else if (redirectCount > 0) {
       // A single redirect is not itself a problem; the actionable point is that
-      // the entry URL (sitemap entry or internal link) isn't the final URL.
+      // the entry URL (sitemap entry or internal link) isn't the final URL. The
+      // site root is usually the address a visitor types (apex → www, / → /en/),
+      // so its advice names the links that point at it, not the visitor.
       reportIssue(
         `Requested URLs redirect before serving the page`,
-        `<a href="${escapedUrl}">${escapedUrl}</a> redirects (${redirectCount} hop) to its final URL: ${escapedChain}. Harmless on its own, but point sitemap entries and internal links at the final URL so crawlers and users skip the extra round-trip.`,
+        isSiteRoot(url)
+          ? `The site root <a href="${escapedUrl}">${escapedUrl}</a> redirects (${redirectCount} hop) to ${escapedChain.split(' → ').pop()}. That is normal for the address visitors type, but point the logo and home links, the sitemap and canonical tags at the final URL so crawlers skip the extra round-trip.`
+          : `<a href="${escapedUrl}">${escapedUrl}</a> redirects (${redirectCount} hop) to its final URL: ${escapedChain}. Harmless on its own, but point sitemap entries and internal links at the final URL so crawlers and users skip the extra round-trip.`,
         SEVERITY.LOW,
       );
     }

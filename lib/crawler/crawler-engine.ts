@@ -1781,7 +1781,8 @@ class CrawlerEngine {
     const linkTags = await chromePage.evaluate(() =>
       Array.from(document.querySelectorAll('link')).map((link) => ({
         rel: link.rel,
-        hrefLang: (link as unknown as { hrefLang: string }).hrefLang,
+        // The DOM property is `hreflang` (lower case); `hrefLang` is always undefined.
+        hrefLang: link.getAttribute('hreflang') ?? '',
         href: link.href,
       })),
     );

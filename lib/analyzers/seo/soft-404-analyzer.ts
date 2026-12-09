@@ -11,6 +11,25 @@ import type { ChromePage, ParsedPage, Issue, PageInfo } from '../../types';
 const SOFT404_FULL_PAGE_WORDS = 300;
 const SOFT404_LEAD_CHARS = 400;
 
+/** A class or id token that names a 404 / not-found block (`error-404`, `page-not-found`, `notfound`). */
+export const ERROR_TOKEN =
+  /^(?:(?:error|page|http|e)[-_]?404(?:[-_](?:page|content|container|wrapper|message))?|404(?:[-_](?:page|error|content|container|wrapper))?|(?:page[-_]?)?not[-_]?found(?:[-_](?:page|content|container|wrapper))?|error[-_]page|error[-_]content)$/i;
+
+/**
+ * The page title and meta robots as served in the parsed page. `pageData.title`
+ * and `pageData.metaMap` are filled only after the analyzers run, so in a real
+ * crawl they are still empty here; they are the fallback for resumed data.
+ */
+export function soft404HeadSignals(parsedPage: ParsedPage, pageData: PageInfo): { title: string; robots: string } {
+  const served = parsedPage.querySelector?.('title')?.textContent?.trim();
+  const title = served ? served : (pageData.title ?? '');
+  const robotsMeta = parsedPage
+    .querySelectorAll?.('meta[name]')
+    ?.find((m) => (m.getAttribute('name') ?? '').toLowerCase() === 'robots');
+  const robots = robotsMeta?.getAttribute('content') ?? pageData.metaMap?.robots ?? '';
+  return { title, robots };
+}
+
 class Soft404Analyzer {
   // Common patterns indicating a soft 404
   static #notFoundPatterns = [
@@ -79,19 +98,10 @@ class Soft404Analyzer {
     /\bcheck\s+back\s+(later|soon)\b/i,
   ];
 
-  // Elements that commonly contain 404 messages
-  static #errorSelectors = [
-    '.error-404',
-    '.page-404',
-    '.not-found',
-    '#error-404',
-    '#not-found',
-    '[class*="404"]',
-    '[class*="not-found"]',
-    '[class*="error-page"]',
-    '.error-content',
-    '.error-message',
-  ];
+  // Class or id tokens of elements that hold a 404 message. Whole tokens only:
+  // a substring match ("[class*=404]") hit generated hashes such as
+  // `css-1a404b`, and `.error-message` matched hidden form-validation spans.
+  static #errorTokenSource = ERROR_TOKEN.source;
 
   /**
    * Analyze a page for soft 404 indicators
@@ -120,7 +130,7 @@ class Soft404Analyzer {
     const wordCount = pageData.contentQuality?.wordCount ?? 0;
 
     // 1. Check page title for 404 patterns
-    const title = pageData.title ?? '';
+    const { title, robots: metaRobots } = soft404HeadSignals(parsedPage, pageData);
     for (const pattern of this.#notFoundTitlePatterns) {
       if (pattern.test(title)) {
         signals.push(`Title contains 404 indicator: "${title}"`);
@@ -191,7 +201,6 @@ class Soft404Analyzer {
     }
 
     // 6. Check meta robots for noindex (often set on soft 404s)
-    const metaRobots = pageData.metaMap?.robots ?? '';
     if (hasRobotsDirective(metaRobots, 'noindex') && signals.length > 0) {
       signals.push('Page has noindex combined with error signals');
       confidence += 10;
@@ -251,18 +260,21 @@ class Soft404Analyzer {
    */
   static async #checkErrorElements(chromePage: ChromePage) {
     try {
-      return await chromePage.evaluate((selectors) => {
-        for (const selector of selectors) {
-          try {
-            if (document.querySelector(selector)) {
-              return true;
-            }
-          } catch {
-            // Invalid selector, skip
-          }
+      return await chromePage.evaluate((tokenSource) => {
+        const token = new RegExp(tokenSource, 'i');
+        for (const el of Array.from(document.querySelectorAll('[class], [id]'))) {
+          const names = [...Array.from(el.classList), el.id].filter(Boolean);
+          if (!names.some((n) => token.test(n))) continue;
+          const html = el as HTMLElement;
+          const style = getComputedStyle(html);
+          const rect = html.getBoundingClientRect();
+          if (rect.width === 0 || rect.height === 0 || style.visibility === 'hidden' || style.display === 'none')
+            continue;
+          if (!(html.innerText ?? '').trim()) continue;
+          return true;
         }
         return false;
-      }, this.#errorSelectors);
+      }, this.#errorTokenSource);
     } catch {
       return false;
     }

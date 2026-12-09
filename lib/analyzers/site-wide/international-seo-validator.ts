@@ -2,6 +2,7 @@ import { SEVERITY } from '../../constants';
 import { formatUrlList, calcPercent, incrementCounter, escapeHtml } from '../../utils';
 import type { Issue, PageInfo } from '../../types';
 import { pageStatus } from '../../utils/page-status';
+import { pageKey } from './crawl-graph-checks';
 
 /**
  * Site-wide International SEO Validator
@@ -15,7 +16,10 @@ export function declaredLanguages(allPages: Record<string, PageInfo>): string[] 
   const counts = new Map<string, number>();
   for (const page of Object.values(allPages)) {
     if (pageStatus(page) !== 200) continue;
-    const lang = String(page.internationalSEO?.langAttribute ?? '').trim().toLowerCase().split(/[-_]/)[0];
+    const lang = String(page.internationalSEO?.langAttribute ?? '')
+      .trim()
+      .toLowerCase()
+      .split(/[-_]/)[0];
     if (/^[a-z]{2,3}$/.test(lang)) counts.set(lang, (counts.get(lang) ?? 0) + 1);
   }
   return [...counts].filter(([, n]) => n >= 2).map(([lang]) => lang);
@@ -134,6 +138,7 @@ class InternationalSEOValidator {
         message: `Pages missing HTML lang attribute`,
         detail: `${stats.missingLangAttribute.length} page(s) are missing the lang attribute on the <html> tag${moreCount}:<ul>${urlList}</ul>`,
         severity: SEVERITY.HIGH,
+        pages: stats.missingLangAttribute.length,
       });
     }
 
@@ -156,6 +161,7 @@ class InternationalSEOValidator {
         message: `Many pages missing x-default hreflang`,
         detail: `${stats.missingXDefault} page(s) with hreflang are missing the x-default tag. This should point to a default/fallback version for unmatched languages.`,
         severity: SEVERITY.MEDIUM,
+        pages: stats.missingXDefault,
       });
     }
 
@@ -167,6 +173,7 @@ class InternationalSEOValidator {
         message: `Pages missing self-referential hreflang`,
         detail: `${stats.missingSelfReferential.length} page(s) don't include self-referential hreflang tags (each page should reference itself):<ul>${urlList}</ul>`,
         severity: SEVERITY.MEDIUM,
+        pages: stats.missingSelfReferential.length,
       });
     }
 
@@ -174,13 +181,17 @@ class InternationalSEOValidator {
     if (stats.inconsistentCharset.length > 0) {
       const charsetList = stats.inconsistentCharset
         .slice(0, 5)
-        .map((item) => `<li><a href="${escapeHtml(item.url)}">${escapeHtml(item.url)}</a> (${escapeHtml(item.charset)})</li>`)
+        .map(
+          (item) =>
+            `<li><a href="${escapeHtml(item.url)}">${escapeHtml(item.url)}</a> (${escapeHtml(item.charset)})</li>`,
+        )
         .join('');
 
       issues.push({
         message: `Pages using non-UTF-8 charset`,
         detail: `${stats.inconsistentCharset.length} page(s) use non-UTF-8 charset. UTF-8 is recommended for international sites:<ul>${charsetList}</ul>`,
         severity: SEVERITY.MEDIUM,
+        pages: stats.inconsistentCharset.length,
       });
     }
 
@@ -220,6 +231,7 @@ class InternationalSEOValidator {
           message: `Many pages missing hreflang on multilanguage site`,
           detail: `${stats.pagesWithoutHreflang} page(s) (${percentWithout}%) don't have hreflang tags, but the site is multilanguage. Add hreflang to all language versions.`,
           severity: SEVERITY.HIGH,
+          pages: stats.pagesWithoutHreflang,
         });
       }
     }
@@ -231,6 +243,7 @@ class InternationalSEOValidator {
         message: `Multilanguage site has no hreflang`,
         detail: `The site links to more than one language version (language switcher or localized URLs), but none of the ${totalPages} crawled page(s) declares hreflang. Search engines cannot match each page to its translation, so the wrong language can rank in each market.`,
         severity: SEVERITY.HIGH,
+        pages: totalPages,
       });
     }
 
@@ -240,6 +253,7 @@ class InternationalSEOValidator {
         message: `Many pages missing language switcher`,
         detail: `${stats.noLanguageSwitcher.length} page(s) have hreflang but no visible language switcher. This impacts user experience.`,
         severity: SEVERITY.LOW,
+        pages: stats.noLanguageSwitcher.length,
       });
     }
 
@@ -328,56 +342,78 @@ class InternationalSEOValidator {
 
     // Build language groups
     // A language group is a set of pages that should all reference each other
-    // We identify groups by collecting all URLs mentioned in alternates + the page itself
-    const processedUrls = new Set();
-    const languageGroups = [];
+    // We identify groups by collecting all URLs mentioned in alternates + the page itself.
+    // URLs are compared as page keys (no hash, host in lower case, no trailing
+    // slash), and a page stands for its canonical: alternates name canonical
+    // URLs, so a crawled `/blog?page=2` whose canonical is `/blog` is `/blog`.
+    const keyOf = (href: string, base?: string): string => pageKey(href, base) ?? href;
+    const identityOf = (url: string, page: PageInfo): string =>
+      page.canonical ? keyOf(page.canonical, page.url || url) : keyOf(page.url || url);
+    const pageByKey = new Map<string, PageInfo>();
+    for (const [url, page] of Object.entries(allPages)) {
+      const own = keyOf(page.url || url);
+      if (!pageByKey.has(own)) pageByKey.set(own, page);
+    }
+    for (const [url, page] of Object.entries(allPages)) {
+      const identity = identityOf(url, page);
+      if (!pageByKey.has(identity)) pageByKey.set(identity, page);
+    }
+    const langOf = (hreflang: string | undefined): string => (hreflang ?? '').trim().toLowerCase();
+
+    const processedUrls = new Set<string>();
+    const languageGroups: Array<{ rootUrl: string; group: Map<string, { key: string; href: string }> }> = [];
 
     for (const url in allPages) {
       const page = allPages[url];
+      const identity = identityOf(url, page);
+      const ownKey = keyOf(page.url || url);
 
       // Skip if already processed or no alternates
-      if (processedUrls.has(url) || !page.alternates || page.alternates.length === 0) {
+      if (processedUrls.has(identity) || !page.alternates || page.alternates.length === 0) {
         continue;
       }
 
       // Build a group from this page
-      const group = new Map(); // hreflang -> URL
+      const group = new Map<string, { key: string; href: string }>(); // hreflang -> URL
 
       // Add the current page (determine its language from canonical or self-reference)
-      let currentPageLang = null;
+      let currentPageLang = '';
 
       // Try to find the current page's language from its alternates
       for (const alt of page.alternates) {
-        if (alt.href === url || alt.href === page.canonical) {
-          currentPageLang = alt.hreflang;
+        const altKey = keyOf(alt.href, page.url || url);
+        if (altKey === identity || altKey === ownKey) {
+          currentPageLang = langOf(alt.hreflang);
           break;
         }
       }
 
       // If we found the current page's language, add it to the group
       if (currentPageLang && currentPageLang !== 'x-default') {
-        group.set(currentPageLang, url);
+        group.set(currentPageLang, { key: identity, href: page.canonical ?? url });
       }
 
       // Add all alternates to the group
       for (const alt of page.alternates) {
-        if (alt.hreflang && alt.hreflang !== 'x-default') {
-          // Check for duplicate hreflang in this page's alternates
-          if (group.has(alt.hreflang) && group.get(alt.hreflang) !== alt.href) {
-            issues.push({
-              message: `Multiple pages linked for the same hreflang on a single page`,
-              detail: `Page <a href="${escapeHtml(url)}">${escapeHtml(url)}</a> links to multiple URLs for hreflang="${escapeHtml(alt.hreflang)}": <a href="${escapeHtml(group.get(alt.hreflang))}">${escapeHtml(group.get(alt.hreflang))}</a> and <a href="${escapeHtml(alt.href)}">${escapeHtml(alt.href)}</a>`,
-              severity: SEVERITY.HIGH,
-            });
-          }
-          group.set(alt.hreflang, alt.href);
+        const lang = langOf(alt.hreflang);
+        if (!lang || lang === 'x-default') continue;
+        const altKey = keyOf(alt.href, page.url || url);
+        const existing = group.get(lang);
+        // Check for duplicate hreflang in this page's alternates
+        if (existing && existing.key !== altKey) {
+          issues.push({
+            message: `Multiple pages linked for the same hreflang on a single page`,
+            detail: `Page <a href="${escapeHtml(url)}">${escapeHtml(url)}</a> links to multiple URLs for hreflang="${escapeHtml(alt.hreflang)}": <a href="${escapeHtml(existing.href)}">${escapeHtml(existing.href)}</a> and <a href="${escapeHtml(alt.href)}">${escapeHtml(alt.href)}</a>`,
+            severity: SEVERITY.HIGH,
+          });
         }
+        group.set(lang, { key: altKey, href: alt.href });
       }
 
       // Mark all URLs in this group as processed
-      processedUrls.add(url);
-      for (const [, groupUrl] of group) {
-        processedUrls.add(groupUrl);
+      processedUrls.add(identity);
+      for (const [, member] of group) {
+        processedUrls.add(member.key);
       }
 
       // Store the group for bidirectional check
@@ -394,17 +430,17 @@ class InternationalSEOValidator {
 
     for (const { group } of languageGroups) {
       // Within this group, check if any hreflang is assigned to multiple different URLs
-      const langToUrls = new Map<string, string[]>();
-      for (const [lang, groupUrl] of group) {
+      const langToUrls = new Map<string, Map<string, string>>();
+      for (const [lang, member] of group) {
         if (lang === 'x-default') continue;
-        if (!langToUrls.has(lang)) langToUrls.set(lang, []);
-        langToUrls.get(lang)!.push(groupUrl);
+        if (!langToUrls.has(lang)) langToUrls.set(lang, new Map());
+        langToUrls.get(lang)!.set(member.key, member.href);
       }
 
-      for (const [lang, urls] of langToUrls) {
-        const uniqueUrls = [...new Set(urls)];
-        if (uniqueUrls.length > 1) {
+      for (const [lang, members] of langToUrls) {
+        if (members.size > 1) {
           duplicateLangCount++;
+          const uniqueUrls = [...members.values()];
           const urlList = formatUrlList(uniqueUrls);
           issues.push({
             message: `Duplicate hreflang assignment within language group`,
@@ -420,8 +456,8 @@ class InternationalSEOValidator {
 
     for (const { group } of languageGroups) {
       // For each URL in the group, check if it has links to all other URLs
-      for (const [lang, groupUrl] of group) {
-        const page = allPages[groupUrl];
+      for (const [lang, member] of group) {
+        const page = pageByKey.get(member.key);
 
         if (!page) {
           // Page might not have been crawled
@@ -429,28 +465,31 @@ class InternationalSEOValidator {
         }
 
         // Build set of URLs this page links to
-        const linkedUrls = new Set();
+        const base = page.url || member.href;
+        const linkedUrls = new Set<string>();
         if (page.alternates) {
           for (const alt of page.alternates) {
-            if (alt.hreflang && alt.hreflang !== 'x-default') {
-              linkedUrls.add(alt.href);
+            const altLang = langOf(alt.hreflang);
+            if (altLang && altLang !== 'x-default') {
+              linkedUrls.add(keyOf(alt.href, base));
             }
           }
         }
 
         // Add self-reference if present
-        linkedUrls.add(groupUrl);
+        linkedUrls.add(member.key);
+        if (page.url) linkedUrls.add(keyOf(page.url));
         if (page.canonical) {
-          linkedUrls.add(page.canonical);
+          linkedUrls.add(keyOf(page.canonical, base));
         }
 
         // Check for missing links
-        const missingUrls = [];
+        const missingUrls: string[] = [];
         const missingLangs: string[] = [];
 
-        for (const [expectedLang, expectedUrl] of group) {
-          if (expectedUrl !== groupUrl && !linkedUrls.has(expectedUrl)) {
-            missingUrls.push(expectedUrl);
+        for (const [expectedLang, expected] of group) {
+          if (expected.key !== member.key && !linkedUrls.has(expected.key)) {
+            missingUrls.push(expected.href);
             missingLangs.push(expectedLang);
           }
         }
@@ -458,12 +497,15 @@ class InternationalSEOValidator {
         if (missingUrls.length > 0) {
           incompleteLinkCount++;
           const missingList = missingUrls
-            .map((url, i) => `<li><a href="${escapeHtml(url)}">${escapeHtml(url)}</a> (${escapeHtml(missingLangs[i])})</li>`)
+            .map(
+              (url, i) =>
+                `<li><a href="${escapeHtml(url)}">${escapeHtml(url)}</a> (${escapeHtml(missingLangs[i])})</li>`,
+            )
             .join('');
 
           issues.push({
             message: `Incomplete bidirectional hreflang links`,
-            detail: `Page <a href="${escapeHtml(groupUrl)}">${escapeHtml(groupUrl)}</a> (${escapeHtml(lang)}) is missing hreflang links to ${missingUrls.length} page(s) in its language group:<ul>${missingList}</ul>`,
+            detail: `Page <a href="${escapeHtml(member.href)}">${escapeHtml(member.href)}</a> (${escapeHtml(lang)}) is missing hreflang links to ${missingUrls.length} page(s) in its language group:<ul>${missingList}</ul>`,
             severity: SEVERITY.HIGH,
           });
         }

@@ -85,6 +85,65 @@ function sameUrl(a: string, b: string): boolean {
   return na.replace(/\/$/, '') === nb.replace(/\/$/, '');
 }
 
+/** A URL's identity for page comparisons: no hash, host in lower case, no trailing slash. Null when unparsable. */
+export function pageKey(url: string, base?: string): string | null {
+  const n = normalizeUrl(url, base);
+  return n ? n.replace(/\/$/, '') : null;
+}
+
+/** True when the page declares a canonical other than its own URL. */
+export function canonicalPointsElsewhere(page: PageInfo, url: string): boolean {
+  if (!page.canonical) return false;
+  const from = page.url || url;
+  const target = normalizeUrl(page.canonical, from);
+  return !!target && !sameUrl(target, from);
+}
+
+/**
+ * Groups pages that are language versions of each other: two crawled pages that
+ * list each other as hreflang alternates (x-default ignored, since many sites
+ * point it at the home page from every page). Returns the group id of a URL;
+ * a URL in no group is its own id.
+ */
+export function languageVersionGroups(pages: Record<string, PageInfo>): (url: string) => string {
+  const altsOf = new Map<string, Set<string>>();
+  for (const [key, page] of Object.entries(pages)) {
+    if (!page) continue;
+    const from = pageKey(page.url || key);
+    if (!from) continue;
+    const alts = altsOf.get(from) ?? new Set<string>();
+    for (const alt of hreflangsOf(page)) {
+      if ((alt.hreflang ?? '').trim().toLowerCase() === 'x-default') continue;
+      const to = pageKey(alt.href, page.url || key);
+      if (to && to !== from) alts.add(to);
+    }
+    altsOf.set(from, alts);
+  }
+
+  const parent = new Map<string, string>();
+  const find = (k: string): string => {
+    let root = k;
+    while (parent.has(root) && parent.get(root) !== root) root = parent.get(root)!;
+    parent.set(k, root);
+    return root;
+  };
+  // Union by the smaller key so the group id does not depend on page order.
+  const union = (a: string, b: string) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra === rb) return;
+    if (ra < rb) parent.set(rb, ra);
+    else parent.set(ra, rb);
+  };
+  for (const [from, alts] of altsOf) {
+    for (const to of alts) if (altsOf.get(to)?.has(from)) union(from, to);
+  }
+  return (url: string) => {
+    const k = pageKey(url);
+    return k ? find(k) : url;
+  };
+}
+
 export function pageStatus(page: PageInfo): number | undefined {
   const s = storedStatus(page) ?? page.indexability?.statusCode;
   return typeof s === 'number' && s > 0 ? s : undefined;
@@ -227,6 +286,10 @@ function hreflangsOf(page: PageInfo): Array<{ hreflang: string; href: string }> 
 export function checkHreflangTargets(pages: Record<string, PageInfo>): Issue[] {
   const index = buildPageIndex(pages);
   const issues: Issue[] = [];
+  // A noindex target is one fact about that page, so it is reported once with
+  // every page that points to it. A page listing itself, or a source that is
+  // noindex too (a noindex language set), is not a broken signal.
+  const noindexTargets = new Map<string, { url: string; sources: Array<{ from: string; hreflang: string }> }>();
   for (const [key, page] of Object.entries(pages)) {
     if (!page) continue;
     const from = page.url || key;
@@ -245,8 +308,12 @@ export function checkHreflangTargets(pages: Record<string, PageInfo>): Issue[] {
         msg = CRAWL_GRAPH_MESSAGES.hreflangToRedirect;
         why = `redirects${t.finalUrl ? ` to ${link(t.finalUrl)}` : ''}`;
       } else if (state === 'noindex') {
-        msg = CRAWL_GRAPH_MESSAGES.hreflangToNoindex;
-        why = 'is marked noindex';
+        if (sameUrl(target, from) || isNoindex(page)) continue;
+        const targetKey = pageKey(target) ?? target;
+        const entry = noindexTargets.get(targetKey) ?? { url: target, sources: [] };
+        if (!entry.sources.some((s) => s.from === from)) entry.sources.push({ from, hreflang: alt.hreflang });
+        noindexTargets.set(targetKey, entry);
+        continue;
       } else if (t.canonical) {
         const c = normalizeUrl(t.canonical, target);
         if (c && !sameUrl(c, target)) {
@@ -261,6 +328,14 @@ export function checkHreflangTargets(pages: Record<string, PageInfo>): Issue[] {
         severity: SEVERITY.MEDIUM,
       });
     }
+  }
+  for (const { url: target, sources } of noindexTargets.values()) {
+    const listed = sources.map((s) => `${link(s.from)} (hreflang="${escapeHtml(s.hreflang)}")`);
+    issues.push({
+      message: CRAWL_GRAPH_MESSAGES.hreflangToNoindex,
+      detail: `${link(target)} is marked noindex, but ${sources.length} indexable page(s) list it as an hreflang alternate: ${examples(listed)}. Remove it from their hreflang sets or make it indexable.`,
+      severity: SEVERITY.MEDIUM,
+    });
   }
   return issues;
 }

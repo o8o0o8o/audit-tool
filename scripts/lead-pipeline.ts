@@ -81,6 +81,7 @@ import {
   KEY_COLUMN,
   actionable,
   domainOf,
+  findProspect,
   originOf,
   type CompanyRecord,
   type RowUpdate,
@@ -522,8 +523,8 @@ async function scan() {
   const outcomes: string[] = [];
   for (const record of todo) {
     // The row may have been marked do_not_contact (or scanned by another run) since the list was read.
-    const fresh = readCompanies(csvPath).find((r) => r[KEY_COLUMN] === record[KEY_COLUMN]);
-    if (!fresh || !actionable([fresh]).length) continue;
+    const fresh = actionable(readCompanies(csvPath)).find((r) => r[KEY_COLUMN] === record[KEY_COLUMN]);
+    if (!fresh) continue;
 
     const website = record[KEY_COLUMN];
     const domain = domainOf(website);
@@ -741,17 +742,18 @@ async function writeTeaser(lead: LeadFile): Promise<boolean> {
 
 const positional = (n: number) => argv.filter((a) => !a.startsWith('--'))[n];
 
+/** The first row of a domain; exits when there is none or when any row of the domain is do_not_contact. */
 function findRow(domain: string | undefined): CompanyRecord {
-  const record = domain ? readCompanies(csvPath).find((r) => domainOf(r[KEY_COLUMN]) === domainOf(domain)) : undefined;
-  if (!record) {
-    console.error(domain ? `No row for ${domain} in ${csvPath}` : 'A domain is required.');
+  return findRowWithSiblings(domain).record;
+}
+
+function findRowWithSiblings(domain: string | undefined): { record: CompanyRecord; rows: CompanyRecord[] } {
+  const found = findProspect(readCompanies(csvPath), domain);
+  if ('error' in found) {
+    console.error(found.error.startsWith('No row') ? `${found.error} in ${csvPath}` : found.error);
     process.exit(1);
   }
-  if (!actionable([record]).length) {
-    console.error(`${domainOf(record[KEY_COLUMN])} is marked do_not_contact; nothing is done for it.`);
-    process.exit(1);
-  }
-  return record;
+  return found;
 }
 
 function leadOf(record: CompanyRecord): LeadFile {
@@ -907,7 +909,7 @@ async function recheck() {
 }
 
 function mark() {
-  const record = findRow(positional(1));
+  const { record, rows } = findRowWithSiblings(positional(1));
   const domain = domainOf(record[KEY_COLUMN]);
   const to = positional(2) ?? '';
   const allowed = ['sent', 'replied', 'no_reply', 'call_booked', 'full_audit', 'do_not_contact'];
@@ -929,7 +931,13 @@ function mark() {
       process.exit(1);
     }
   }
-  updateCompanies(csvPath, [{ website: record[KEY_COLUMN], values: stageValues(to, new Date()) }]);
+  // do_not_contact is about the company: every row of the domain gets it, whatever its spelling.
+  const targets = to === 'do_not_contact' ? rows : [record];
+  const now = new Date();
+  updateCompanies(
+    csvPath,
+    targets.map((r) => ({ website: r[KEY_COLUMN], values: stageValues(to, now) })),
+  );
   console.log(`${domain}: ${from} → ${to}${to === 'do_not_contact' ? ' (permanent)' : ''}`);
 }
 

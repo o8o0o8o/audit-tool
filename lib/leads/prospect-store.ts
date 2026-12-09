@@ -18,9 +18,9 @@ import { LEAD_RESULTS_DIR } from './paths';
 import {
   DO_NOT_CONTACT,
   KEY_COLUMN,
-  domainOf,
   isDoNotContact,
   readCompanies,
+  rowsOfDomain,
   updateCompanies,
   type CompanyRecord,
   type RowUpdate,
@@ -92,8 +92,8 @@ export class CsvProspectStore implements ProspectStore {
    * marked do_not_contact or suppressed there is refused even though the CSV does not say so.
    */
   async guard(domain: string): Promise<GuardAnswer> {
-    const row = this.records().find((r) => r[KEY_COLUMN]?.trim() && domainOf(r[KEY_COLUMN]) === domainOf(domain));
-    if (row && isDoNotContact(row)) return { allowed: false, reason: 'do_not_contact' };
+    // Any row of the domain counts: a second spelling of the website must not get past the mark.
+    if (rowsOfDomain(this.records(), domain).some(isDoNotContact)) return { allowed: false, reason: 'do_not_contact' };
     if (!apiConfigured(this.env)) return { allowed: true };
     return askPlatformGuard(this.env.AUDIT_API_URL!, this.env.AUDIT_API_KEY!, domain, this.fetchImpl);
   }

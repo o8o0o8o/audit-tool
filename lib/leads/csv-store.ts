@@ -114,9 +114,45 @@ export function originOf(website: string): string {
 
 export const isDoNotContact = (record: CompanyRecord): boolean => record.stage?.trim() === DO_NOT_CONTACT;
 
-/** Rows a pipeline command may act on: they have a website and are not marked do-not-contact. */
+/**
+ * Domains with at least one row marked do_not_contact. The mark belongs to the company, not to the
+ * row: a second row for the same domain (another spelling of the website) is off limits too.
+ */
+export function doNotContactDomains(records: CompanyRecord[]): Set<string> {
+  const out = new Set<string>();
+  for (const r of records) if (r[KEY_COLUMN]?.trim() && isDoNotContact(r)) out.add(domainOf(r[KEY_COLUMN]));
+  return out;
+}
+
+/** The rows whose website normalises to this domain, in file order. */
+export function rowsOfDomain(records: CompanyRecord[], domain: string): CompanyRecord[] {
+  const want = domainOf(domain);
+  return records.filter((r) => r[KEY_COLUMN]?.trim() && domainOf(r[KEY_COLUMN]) === want);
+}
+
+/**
+ * Rows a pipeline command may act on: they have a website, and no row of their domain is marked
+ * do-not-contact. Pass the whole list: a single row cannot show that another row of its domain is marked.
+ */
 export function actionable(records: CompanyRecord[]): CompanyRecord[] {
-  return records.filter((r) => r[KEY_COLUMN]?.trim() && !isDoNotContact(r));
+  const blocked = doNotContactDomains(records);
+  return records.filter((r) => r[KEY_COLUMN]?.trim() && !blocked.has(domainOf(r[KEY_COLUMN])));
+}
+
+/**
+ * The row a one-domain command (`approve`, `mark`, `disclosed`…) acts on: the first row of the
+ * domain, refused when any row of the domain is marked do-not-contact.
+ */
+export function findProspect(
+  records: CompanyRecord[],
+  domain: string | undefined,
+): { record: CompanyRecord; rows: CompanyRecord[] } | { error: string } {
+  if (!domain?.trim()) return { error: 'A domain is required.' };
+  const rows = rowsOfDomain(records, domain);
+  if (!rows.length) return { error: `No row for ${domain}` };
+  if (rows.some(isDoNotContact))
+    return { error: `${domainOf(domain)} is marked do_not_contact; nothing is done for it.` };
+  return { record: rows[0]!, rows };
 }
 
 export interface RowUpdate {

@@ -7,6 +7,7 @@ import {
   actionable,
   applyUpdates,
   domainOf,
+  findProspect,
   originOf,
   parseCsv,
   parseTable,
@@ -16,6 +17,7 @@ import {
   updateCompanies,
   withFileLock,
 } from '../lib/leads/csv-store';
+import { CsvProspectStore } from '../lib/leads/prospect-store';
 
 const SAMPLE = [
   'company,website,source,cms,languages,traffic,open_jobs,has_audit',
@@ -96,6 +98,42 @@ void describe('leads csv store', () => {
     const file = tempCsv(serializeCsv([second.header, ...second.rows]));
     const websites = actionable(readCompanies(file)).map((r) => r.website);
     assert.deepEqual(websites, ['acme.com', 'quote.co']);
+  });
+
+  void it('a do_not_contact row blocks every row of its domain, whatever the spelling', async () => {
+    const file = tempCsv(
+      [
+        'company,website,stage',
+        'Dup,https://www.dup.example/,selected',
+        'Dup again,dup.example,do_not_contact',
+        'Other,other.example,selected',
+        '',
+      ].join('\n'),
+    );
+    const records = readCompanies(file);
+    assert.deepEqual(
+      actionable(records).map((r) => r.website),
+      ['other.example'],
+    );
+    const found = findProspect(records, 'dup.example');
+    assert.ok('error' in found && /do_not_contact/.test(found.error));
+    const ok = findProspect(records, 'https://other.example/x');
+    assert.ok('record' in ok && ok.record.website === 'other.example');
+    assert.ok('error' in findProspect(records, 'missing.example'));
+
+    const store = new CsvProspectStore(file, {});
+    assert.deepEqual(await store.guard('www.dup.example'), { allowed: false, reason: 'do_not_contact' });
+    assert.deepEqual(await store.guard('other.example'), { allowed: true });
+  });
+
+  void it('findProspect returns every row of the domain, so a mark can reach them all', () => {
+    const records = [
+      { website: 'https://www.two.example', stage: 'sent' },
+      { website: 'two.example/', stage: 'sent' },
+    ];
+    const found = findProspect(records, 'two.example');
+    assert.ok('rows' in found);
+    assert.equal(found.rows.length, 2);
   });
 
   void it('leaves no lock or temp file behind, and takes over a lock left by a dead process', () => {

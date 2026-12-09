@@ -35,6 +35,7 @@ import type {
 
 import { SEVERITY, THRESHOLDS, VIEWPORT, CRAWL_SETTINGS, DEFAULT_USER_AGENT } from '../constants';
 import { analyzeUrlStructure, normalizeUrlForComparison, responseHeaderMap } from '../utils';
+import { orgDomain } from '../analyzers/site-checks/site-checks-types';
 import { computeContentHash } from '../utils/content-hash';
 import { escapeHtml } from '../reports/html-utils';
 import { loadConfig } from '../config-loader';
@@ -125,6 +126,15 @@ import { stopAtPageBudget, stopOnAbort } from './page-cap';
 import type { FindingKind, Issue } from '../types';
 
 /** Same host, ignoring a leading `www.`. */
+/** Same organisation (registrable domain): another subdomain of the site counts. */
+export function sameOrganisation(target: string, origin: string): boolean {
+  try {
+    return orgDomain(new URL(target).hostname) === orgDomain(new URL(origin).hostname);
+  } catch {
+    return true;
+  }
+}
+
 function isSameSite(target: string, origin: string): boolean {
   try {
     const strip = (h: string) => h.replace(/^www\./, '');
@@ -1506,6 +1516,17 @@ class CrawlerEngine {
         pagesToCrawl.push(finalUrl);
         if (!sitemapUrls[finalUrl]) discoveredLinksSource.set(finalUrl, url);
       }
+      results.pageData.processedPages.add(url);
+      return { isMultiLang: false, failed: false };
+    }
+
+    // A redirect that ends on another site: the page served there is not this site's, so it
+    // is recorded as a redirect and not analysed (its cookies, consent tool, analytics IDs and
+    // third-party payload would be reported as this site's).
+    if (redirectChain.length > 0 && !sameOrganisation(finalUrl, this.#options.origin)) {
+      pageData.redirectOnly = true;
+      pageData.finalUrl = finalUrl;
+      pageData.status = Number(redirectChain[0].status) || status;
       results.pageData.processedPages.add(url);
       return { isMultiLang: false, failed: false };
     }

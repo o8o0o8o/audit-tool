@@ -609,7 +609,13 @@ class PaginationAnalyzer {
 
           // aria-expanded marks a disclosure; aria-controls alone does not: an accessible
           // "Load more" points at the list it adds to (`aria-controls="results"`).
+          // A toggle that switches to "Show less" (`data-shrink-label="Show less"`) reveals and
+          // hides items already on the page.
+          const showLessLabel = Array.from(el.attributes).some((a) =>
+            /^\s*(?:show|see|view)\s+less\s*$/i.test(a.value),
+          );
           const disclosure =
+            showLessLabel ||
             el.hasAttribute('aria-expanded') ||
             !!el.closest('details, summary') ||
             !!el.closest(

@@ -1,5 +1,5 @@
 import { SEVERITY } from '../../constants';
-import { calcPercent, incrementCounter } from '../../utils';
+import { calcPercent, escapeHtml, incrementCounter } from '../../utils';
 import type { Issue, PageInfo } from '../../types';
 import { pageLinks, withPages } from '../../utils/page-links';
 import { isPlaceholderTagId } from '../analytics/analytics-tracking-analyzer';
@@ -246,16 +246,20 @@ class AnalyticsValidator {
       });
     }
 
-    // Report 7: Multiple consent tools detected
-    if (analyticsStats.consentTools.size > 1) {
-      const toolsList = Array.from(analyticsStats.consentTools.entries())
-        .map(([tool, count]) => `<li>${tool}: ${count} page(s)</li>`)
+    // Report 7: Multiple consent tools detected. Only named tools count: "Custom/Unknown" is a
+    // generic text match (it also fires on a page that merely mentions cookies), not a second tool.
+    const namedConsentTools = Array.from(analyticsStats.consentTools.entries()).filter(
+      ([tool]) => !/custom|unknown/i.test(tool),
+    );
+    if (namedConsentTools.length > 1) {
+      const toolsList = namedConsentTools
+        .map(([tool, count]) => `<li>${escapeHtml(tool)}: ${count} page(s)</li>`)
         .join('');
 
       issues.push({
         message: `Multiple cookie consent tools detected`,
-        detail: `Found ${analyticsStats.consentTools.size} different consent tools across your site. Use one consistent solution:<ul>${toolsList}</ul>`,
-        severity: SEVERITY.HIGH,
+        detail: `Found ${namedConsentTools.length} different consent tools across your site. Use one consistent solution:<ul>${toolsList}</ul>`,
+        severity: SEVERITY.MEDIUM,
       });
     }
 

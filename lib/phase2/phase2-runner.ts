@@ -889,7 +889,11 @@ function crawlCounts(artifacts: AuditArtifacts): PageCounts {
 function buildCover(artifacts: AuditArtifacts, preset?: string): string {
   const { manifest, metadata } = artifacts;
   const date = new Date(manifest.created).toISOString().slice(0, 10);
-  const sitemapCount = metadata.sitemaps?.total;
+  // The sitemaps' full size: under a page cap or --limit `sitemaps.total` is only the URLs
+  // the crawl took from them.
+  const sitemapsMeta = metadata.sitemaps as { total?: number; allUrls?: unknown[] } | undefined;
+  const capped = (metadata as { pageCap?: { sitemapUrls?: number } }).pageCap?.sitemapUrls;
+  const sitemapCount = capped ?? (sitemapsMeta?.allUrls?.length || sitemapsMeta?.total);
   const counts = crawlCounts(artifacts);
   const lines: string[] = [];
   lines.push(`# Website Technical Audit`);
@@ -1353,10 +1357,22 @@ function buildFindingBlock(
         // lead clause keeps the actual number; inlineExample preserves the page
         // anchor as a clickable markdown link. When the example is nothing but a
         // URL it yields a bare link too.
-        lines.push(`- ${inlineExample(ex)}`);
+        // A list without links ("Use one consistent solution: <ul><li>Tool A: 3 page(s)…")
+        // keeps its items as sub-bullets instead of losing them.
+        const listStart = ex.search(/<ul\b/i);
+        const items = listStart >= 0 ? [...ex.slice(listStart).matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/gi)] : [];
+        if (items.length > 0 && urls.length <= 1) {
+          lines.push(`- ${inlineExample(ex.slice(0, listStart))}`);
+          for (const m of items.slice(0, PAGES_PER_CLUSTER)) lines.push(`    - ${sanitizeProse(stripHtml(m[1]!))}`);
+        } else {
+          lines.push(`- ${inlineExample(ex)}`);
+        }
       }
     }
-    const remaining = Math.max(0, (detail.count ?? examples.length) - shown.length);
+    // One summary example that lists the pages ("5 page(s) are listed in sitemap but have
+    // noindex: …") shows those pages, not one; otherwise each example is one entry.
+    const listed = examples.length === 1 ? Math.min(extractAllUrls(examples[0]!).length, PAGES_PER_CLUSTER) : 0;
+    const remaining = Math.max(0, (detail.count ?? examples.length) - Math.max(listed, shown.length));
     if (remaining > 0) {
       lines.push(`- *…and ${remaining} more affected page${remaining === 1 ? '' : 's'}*`);
     }

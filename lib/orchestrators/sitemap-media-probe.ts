@@ -4,7 +4,7 @@
  * competitor crawl reuses parseSitemaps() and must never probe.
  */
 
-import { SEVERITY, THRESHOLDS } from '../constants';
+import { DEFAULT_USER_AGENT, SEVERITY, THRESHOLDS } from '../constants';
 import type { SitemapMediaTargets } from '../types';
 import { fetchWithTimeout } from '../utils';
 import { isFetchAllowed } from '../../validators';
@@ -13,7 +13,11 @@ export type SitemapMediaFetch = (url: string, timeout: number, options?: Request
 type SaveError = (message: string, detail: string, severity: string) => void;
 
 type MediaKind = 'image' | 'video';
-export type Outcome = { kind: 'ok' } | { kind: 'blocked' } | { kind: '4xx' | '5xx'; status: number } | { kind: 'unreachable' };
+export type Outcome =
+  | { kind: 'ok' }
+  | { kind: 'blocked' }
+  | { kind: '4xx' | '5xx'; status: number }
+  | { kind: 'unreachable' };
 type FailureBucket = '4xx' | '5xx' | 'unreachable';
 
 const MAX_REDIRECTS = 5;
@@ -41,7 +45,13 @@ export async function requestFollowing(
 ): Promise<number> {
   let current = url;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    const response = await fetchFn(current, THRESHOLDS.SITEMAP_MEDIA_PROBE_TIMEOUT, { method, redirect: 'manual' });
+    // A browser User-Agent, as the crawl and the link checks send: some servers answer a
+    // bare client ("node", curl) with 404 while visitors and Googlebot get the page.
+    const response = await fetchFn(current, THRESHOLDS.SITEMAP_MEDIA_PROBE_TIMEOUT, {
+      method,
+      redirect: 'manual',
+      headers: { 'User-Agent': DEFAULT_USER_AGENT, Accept: '*/*' },
+    });
     if (method === 'GET') await response.body?.cancel().catch(() => undefined);
     const location = response.headers.get('location');
     if (response.status < 300 || response.status >= 400 || !location) return response.status;
@@ -61,7 +71,11 @@ async function probeOnce(url: string, originHost: string | undefined, fetchFn: S
   return requestFollowing(url, 'GET', originHost, fetchFn);
 }
 
-export async function probeUrl(url: string, originHost: string | undefined, fetchFn: SitemapMediaFetch): Promise<Outcome> {
+export async function probeUrl(
+  url: string,
+  originHost: string | undefined,
+  fetchFn: SitemapMediaFetch,
+): Promise<Outcome> {
   let status: number | undefined;
   for (let attempt = 0; attempt < 2 && status === undefined; attempt++) {
     status = await probeOnce(url, originHost, fetchFn).catch(() => undefined);

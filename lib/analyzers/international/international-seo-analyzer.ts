@@ -1,6 +1,34 @@
 import { getHeader, normalizeUrlForComparison } from '../../utils';
 import type { ChromePage, ParsedPage } from '../../types';
 
+/** A control whose whole text is a language name or code, optionally with a region ("English (GB)", "DE"). */
+const LANGUAGE_NAME =
+  /^(?:english|deutsch|german|français|francais|french|español|espanol|spanish|italiano|italian|nederlands|dutch|português|portugues|portuguese|polski|polish|svenska|swedish|dansk|danish|norsk|norwegian|suomi|finnish|čeština|czech|türkçe|turkish|русский|日本語|中文|한국어|العربية|(?:en|de|fr|es|it|nl|pt|pl|sv|da|nb|fi|cs|tr|ru|ja|zh|ko|ar)(?:[-_][a-z]{2})?)(?:\s*[([][^)\]]{2,20}[)\]])?$/i;
+
+/** The page links to one of the URLs its own hreflang tags name (other than itself). */
+function linksToLanguageVersion(
+  parsedPage: { querySelectorAll(s: string): { getAttribute(n: string): string | undefined }[] },
+  url: string,
+): boolean {
+  const norm = (href: string) => {
+    try {
+      const u = new URL(href, url);
+      return `${u.host.toLowerCase()}${u.pathname.replace(/\/$/, '')}${u.search}`;
+    } catch {
+      return null;
+    }
+  };
+  const self = norm(url);
+  const versions = new Set(
+    parsedPage
+      .querySelectorAll('link[rel="alternate"][hreflang]')
+      .map((l) => norm(l.getAttribute('href') ?? ''))
+      .filter((h): h is string => !!h && h !== self),
+  );
+  if (versions.size === 0) return false;
+  return parsedPage.querySelectorAll('a[href]').some((a) => versions.has(norm(a.getAttribute('href') ?? '') ?? ''));
+}
+
 class InternationalSEOAnalyzer {
   static async analyzeInternationalSEO(
     chromePage: ChromePage,
@@ -181,9 +209,14 @@ class InternationalSEOAnalyzer {
     }
 
     // 6. Check for language switcher
-    const languageSwitcher = parsedPage.querySelector(
-      '[class*="lang"], [id*="lang"], [class*="language"], select[name*="lang"]',
-    );
+    const languageSwitcher =
+      parsedPage.querySelector('[class*="lang"], [id*="lang"], [class*="language"], select[name*="lang"]') ||
+      // A link to one of the page's own language versions, or a control named like a language
+      // ("English (GB)", "Deutsch", "EN / DE"), is a switcher whatever its class.
+      linksToLanguageVersion(parsedPage, url) ||
+      parsedPage
+        .querySelectorAll('a, button, [role="button"], summary, option')
+        .some((el) => LANGUAGE_NAME.test(el.textContent.replace(/\s+/g, ' ').trim()));
     if (!languageSwitcher && intlData.hasHreflang) {
       intlData.warnings.push('No visible language switcher found (user experience issue)');
     }

@@ -484,6 +484,24 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
       },
     ],
   },
+  'Sitemap contains URLs that return 4xx': {
+    effort: '30 minutes',
+    fix: 'Remove the listed URLs from the sitemap, or redirect each to the page that replaced it and list the new URL instead. Regenerate the sitemap from the pages that exist so removed pages drop out by themselves.',
+    resources: [
+      {
+        text: 'Build and submit a sitemap',
+        url: 'https://developers.google.com/search/docs/crawling-indexing/sitemaps/build-sitemap',
+      },
+    ],
+  },
+  'Some pages size is too big': {
+    effort: '2 hours',
+    fix: 'Find what makes the page heavy in the network list (usually images, video or large scripts). Serve images in WebP or AVIF at the size they are shown, load video and below-the-fold images lazily, and split or defer large scripts.',
+  },
+  'Server and rendered HTML disagree on SEO tags': {
+    effort: '1 hour',
+    fix: 'Render the title, description, canonical, robots and H1 on the server with the same values the browser ends up with. Search engines may read the served HTML before scripts run, so a value changed in the browser can be missed or contradict the served one.',
+  },
   'Sitemap contains non-absolute <loc> URLs': {
     effort: '15 minutes',
     fix: "Every <loc> in a sitemap must be a fully-qualified absolute URL, not a path. Usually caused by a misconfigured base-URL setting in the sitemap generator. Narrower impact than the same issue on a sitemap index — only this sitemap's URLs are affected.",

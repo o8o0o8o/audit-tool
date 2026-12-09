@@ -466,3 +466,69 @@ void describe('review round 8 fixes', () => {
     assert.deepStrictEqual(findTemplateTokens('Order total: NaN'), ['NaN']);
   });
 });
+
+void describe('findings review fixes', () => {
+  void it('a redirect to another organisation is off-site; another subdomain of the site is not', async () => {
+    const { sameOrganisation } = await import('../lib/crawler/crawler-engine');
+    assert.strictEqual(sameOrganisation('https://www.activehousing.co.uk/x/', 'https://www.plentific.com'), false);
+    assert.strictEqual(sameOrganisation('https://de.plentific.com/', 'https://www.plentific.com'), true);
+  });
+
+  void it('the sitemap probes send a browser User-Agent', async () => {
+    const { probeUrl } = await import('../lib/orchestrators/sitemap-media-probe');
+    const seen: string[] = [];
+    const fetchFn = async (_u: string, _t: number, init?: RequestInit) => {
+      seen.push(String((init?.headers as Record<string, string> | undefined)?.['User-Agent'] ?? ''));
+      return new Response('', { status: 200 });
+    };
+    await probeUrl('https://s.com/a', 's.com', fetchFn);
+    assert.ok(seen.length > 0 && seen.every((ua) => /Mozilla\/5\.0/.test(ua)), seen.join(' | '));
+  });
+});
+
+void describe('findings review fixes (2)', () => {
+  void it('a country <select> and a cookie dialog are not page words', async () => {
+    const { visibleText } = await import('../lib/analyzers/seo/javascript-rendering-analyzer');
+    assert.strictEqual(
+      visibleText(
+        '<body><p>Hi</p><select><option>Albania</option></select><div id="CybotCookiebotDialog">We use cookies</div></body>',
+      ),
+      'Hi',
+    );
+  });
+
+  void it('"Custom/Unknown" is not a second consent tool', async () => {
+    const { AnalyticsValidator } = await import('../lib/analyzers/site-wide/analytics-validator');
+    const page = (platform: string) =>
+      ({
+        status: 200,
+        analytics: { hasCookieConsent: true, consentTool: platform },
+        consentData: { hasConsentBanner: true, consentPlatform: platform, cookiesBeforeConsent: [] },
+      }) as unknown as PageInfo;
+    const r = AnalyticsValidator.validateAnalyticsImplementation({
+      'https://s.com/a': page('CookieYes'),
+      'https://s.com/b': page('Custom/Unknown'),
+    });
+    assert.ok(!r.issues.some((i) => i.message === 'Multiple cookie consent tools detected'));
+  });
+
+  void it('a link to a language version or a control named like a language is a switcher', async () => {
+    const { InternationalSEOAnalyzer } = await import('../lib/analyzers/international/international-seo-analyzer');
+    const { parse } = await import('node-html-parser');
+    const head =
+      '<head><link rel="alternate" hreflang="en-gb" href="https://s.com/"><link rel="alternate" hreflang="de-de" href="https://s.com/de-de/"></head>';
+    const noPage = new Proxy({}, { get: () => () => Promise.reject(new Error('no browser')) }) as never;
+    // The warning sits in the analyzer's per-page data; search the whole result for it.
+    const warn = async (body: string) => {
+      const r = await InternationalSEOAnalyzer.analyzeInternationalSEO(
+        noPage,
+        parse(`<html lang="en">${head}<body>${body}</body></html>`) as never,
+        'https://s.com/',
+      );
+      return JSON.stringify(r).includes('No visible language switcher found');
+    };
+    assert.strictEqual(await warn('<button>English (GB)</button>'), false);
+    assert.strictEqual(await warn('<a href="/de-de/">DE</a>'), false);
+    assert.strictEqual(await warn('<button>OK</button>'), true);
+  });
+});

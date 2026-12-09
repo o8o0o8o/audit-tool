@@ -14,7 +14,11 @@ import type { Issue, PageInfo } from '../../types';
 const JS_CONTENT_MIN_WORDS = 200;
 const JS_CONTENT_MIN_SHARE = 0.3;
 
-const NOT_VISIBLE = 'head, script, style, noscript, template, svg, iframe, object, [hidden], [aria-hidden="true"]';
+// Form option lists (a country <select> has ~240 names) and consent dialogs are not content.
+const NOT_VISIBLE =
+  'head, script, style, noscript, template, svg, iframe, object, select, datalist, [hidden], [aria-hidden="true"], ' +
+  '#CybotCookiebotDialog, #onetrust-consent-sdk, #usercentrics-root, .cky-consent-container, #cookie-law-info-bar, ' +
+  '[id*="cookie-banner" i], [class*="cookie-banner" i], [id*="consent-banner" i], [class*="consent-banner" i]';
 const HIDDEN_STYLE = /(^|;)\s*(display\s*:\s*none|visibility\s*:\s*hidden)\s*(!important)?\s*(;|$)/i;
 
 /**

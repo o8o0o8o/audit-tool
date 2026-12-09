@@ -12,6 +12,7 @@ import { formatBytes } from '../utils';
 import type { FileManager } from '../storage/file-manager';
 import type { SiteChecksData } from '../analyzers/site-checks/site-checks-types';
 import type { HomeRedirect, RefusedHomeRedirect } from '../crawler/home-redirect';
+import { unloadedLinkFrontier } from '../crawler/page-cap';
 
 interface BatchInfo {
   file: string;
@@ -23,6 +24,8 @@ interface BatchInfo {
 /** How far the crawl got (`CrawlResults.pageData`); a `--proceed` run cannot work it out again. */
 interface CrawlState {
   urlsLeftUnloaded?: number;
+  /** Links found and not loaded yet (`unloadedLinkFrontier`); seeds a resumed run's discovery. */
+  linkFrontier?: string[];
   crawlFinished?: boolean;
   frontierLost?: boolean;
 }
@@ -153,7 +156,8 @@ export interface ProgressResults {
   pageCap?: unknown;
   /** The run stopped with an error (`CrashRecord`); cleared by a resume. */
   crash?: CrashRecord;
-  pageData: CrawlState & {
+  pageData: Omit<CrawlState, 'linkFrontier'> & {
+    linkFrontier?: Set<string> | string[];
     pages: Record<string, PageInfo>;
     processedPages: Set<string> | string[];
     totalWithoutError: number;
@@ -316,6 +320,9 @@ class ProgressManager {
         attempts: manifestData.progress.attempts,
         incomingLinks: incomingLinksData.incomingLinks,
         urlsLeftUnloaded: manifestData.progress.urlsLeftUnloaded,
+        ...(Array.isArray(manifestData.progress.linkFrontier)
+          ? { linkFrontier: manifestData.progress.linkFrontier }
+          : {}),
         crawlFinished: manifestData.progress.crawlFinished,
         frontierLost: manifestData.progress.frontierLost,
       },
@@ -673,6 +680,7 @@ class ProgressManager {
         byError: results.pageData.byError,
         attempts: results.pageData.attempts,
         urlsLeftUnloaded: results.pageData.urlsLeftUnloaded,
+        linkFrontier: unloadedLinkFrontier(results.pageData.linkFrontier, results.pageData.processedPages),
         crawlFinished: results.pageData.crawlFinished,
         frontierLost: results.pageData.frontierLost,
       },

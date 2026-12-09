@@ -46,6 +46,7 @@ import {
 } from '../analyzers/seo/site-text-files-analyzer';
 import { isAgenticFinding } from '../analyzers/agentic/agentic-checks';
 import { isNeverRefuteCheckFinding } from '../analyzers/site-checks/site-checks-types';
+import { needsSri } from '../analyzers/security/sri-analyzer';
 import type { FindingKind } from '../types';
 
 // SSRF guard for the standalone --verify re-fetch: the report's example URLs are
@@ -729,16 +730,16 @@ async function captureOne(
         if (sensitive) selfPostGetForms++;
       }
 
-      let scriptsNoSri = 0;
+      // Script URLs without integrity; which of them need SRI is decided in Node by the
+      // analyzer's own `needsSri` (vendor loaders and the site's own hosts are exempt).
+      const scriptsWithoutIntegrity: string[] = [];
       for (const s of Array.from(document.querySelectorAll('script[src]'))) {
-        const src = s.getAttribute('src') ?? '';
-        let crossOrigin: boolean;
+        if (s.getAttribute('integrity')) continue;
         try {
-          crossOrigin = new URL(src, location.href).origin !== origin;
+          scriptsWithoutIntegrity.push(new URL(s.getAttribute('src') ?? '', location.href).href);
         } catch {
-          crossOrigin = false;
+          /* unparseable src */
         }
-        if (crossOrigin && !s.getAttribute('integrity')) scriptsNoSri++;
       }
 
       // Render-blocking head scripts (src, no async/defer) + classify third-party.
@@ -964,9 +965,7 @@ async function captureOne(
       // JSON-LD datePublished/dateModified.
       const hasFreshnessSignal =
         !!document.querySelector('time[datetime]') ||
-        !!document.querySelector(
-          'meta[property="article:published_time"], meta[property="article:modified_time"]',
-        ) ||
+        !!document.querySelector('meta[property="article:published_time"], meta[property="article:modified_time"]') ||
         ldBlocks.some((s) => /"date(Published|Modified)"\s*:/.test(s.textContent ?? ''));
 
       // Same-origin (internal) anchors — for the dead-end-page check. Also count
@@ -1016,7 +1015,7 @@ async function captureOne(
         emptyAnchorCount,
         inputsWithoutAutocomplete,
         selfPostGetForms,
-        scriptsNoSri,
+        scriptsWithoutIntegrity,
         maxChildren,
         jpgPngImages,
         modernImages,
@@ -1115,7 +1114,7 @@ async function captureOne(
       emptyAnchorCount: dom.emptyAnchorCount,
       inputsWithoutAutocomplete: dom.inputsWithoutAutocomplete,
       selfPostGetForms: dom.selfPostGetForms,
-      scriptsNoSri: dom.scriptsNoSri,
+      scriptsNoSri: dom.scriptsWithoutIntegrity.filter((src) => needsSri(src, url)).length,
       maxChildren: dom.maxChildren,
       jpgPngImages: dom.jpgPngImages,
       modernImages: dom.modernImages,
@@ -1254,9 +1253,7 @@ async function captureWithRetry(
     }
     if (n < LIVE_NAV_ATTEMPTS) {
       if (verbose)
-        console.log(
-          `  … retry ${n}/${LIVE_NAV_ATTEMPTS - 1} for ${url} (${liveFetchErrors.get(url) ?? 'unknown'})`,
-        );
+        console.log(`  … retry ${n}/${LIVE_NAV_ATTEMPTS - 1} for ${url} (${liveFetchErrors.get(url) ?? 'unknown'})`);
       await sleep(LIVE_NAV_BACKOFF_MS * n);
     }
   }
@@ -2270,9 +2267,7 @@ const CHECKERS: LiveChecker[] = [
     kind: 'noscript',
     match: (t) => /noscript fallback|no noscript/.test(t),
     check: (s) =>
-      s.hasNoscript
-        ? refuted('a <noscript> element is present')
-        : confirmed('no <noscript> fallback in the document'),
+      s.hasNoscript ? refuted('a <noscript> element is present') : confirmed('no <noscript> fallback in the document'),
   },
   {
     // "Videos without poster image" — confirm-only (videos can lazy-mount, so
@@ -2344,7 +2339,8 @@ const CHECKERS: LiveChecker[] = [
     // "Skipped heading level" / "incorrect h tags structure" — heading sequence is
     // server-rendered, so confirm AND refute.
     kind: 'skipped-heading',
-    match: (t) => /skipped heading|incorrect h tags? structure|heading.*level.*(skip|missing)|preceding tag h\d/.test(t),
+    match: (t) =>
+      /skipped heading|incorrect h tags? structure|heading.*level.*(skip|missing)|preceding tag h\d/.test(t),
     check: (s) =>
       s.hasHeadingSkip
         ? confirmed('a heading level is skipped (e.g. h1→h3)')
@@ -2625,10 +2621,7 @@ const CHECKERS: LiveChecker[] = [
         t,
       ),
     check: () =>
-      unverifiable(
-        'cross-page / site-wide aggregate — needs the whole crawl, not a single live page',
-        'site-level',
-      ),
+      unverifiable('cross-page / site-wide aggregate — needs the whole crawl, not a single live page', 'site-level'),
   },
 ];
 

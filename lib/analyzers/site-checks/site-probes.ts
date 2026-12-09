@@ -231,6 +231,17 @@ type Step = [string, () => Promise<SiteProbeResult>];
  * The probe steps for a run, in order. Exported so the passive policy can be tested without
  * running a probe: in passive mode the steps of `PASSIVE_SKIPPED_STEPS` are absent.
  */
+/** Domains of the first-party cookies the crawl saw (a credentialed CORS reflection matters only where the site sets cookies). */
+export function siteCookieDomains(pages: Record<string, PageInfo>): string[] {
+  const domains = new Set<string>();
+  for (const page of Object.values(pages)) {
+    for (const c of page.consentData?.cookies ?? []) {
+      if (!c.isThirdParty && c.domain) domains.add(c.domain.replace(/^\./, '').toLowerCase());
+    }
+  }
+  return [...domains];
+}
+
 export function siteProbeSteps(origin: string, pages: Record<string, PageInfo>, ctx: SiteProbeContext = {}): Step[] {
   const domain = siteDomain(origin);
   if (!domain) return [];
@@ -274,7 +285,7 @@ export function siteProbeSteps(origin: string, pages: Record<string, PageInfo>, 
       },
     ],
     ['open buckets', () => OpenBucketProbe.probe(allAssets)],
-    ['CORS', () => CorsProbe.probe(origin, selectApiUrls(origin, hints.api))],
+    ['CORS', () => CorsProbe.probe(origin, selectApiUrls(origin, hints.api), undefined, siteCookieDomains(pages))],
     // Passive: plugin versions come from asset URLs only; the unlinked readme files are not requested.
     [
       'WordPress plugins',

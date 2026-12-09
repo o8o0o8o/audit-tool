@@ -2124,7 +2124,7 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   },
   'Low GA4 coverage across site': {
     effort: '30 minutes',
-    fix: 'GA4 snippet missing on many pages. Move it into the root layout or _app/_document.',
+    fix: 'GA4 does not run on many pages. Load the GA4 tag (or the Google Tag Manager container that loads it) from the shared site template so every page sends it.',
     resources: [],
   },
   'Inconsistent GA4 measurement IDs across pages': {

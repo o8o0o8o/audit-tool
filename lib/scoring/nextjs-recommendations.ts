@@ -86,6 +86,10 @@ export const NEXTJS_FIX_OVERRIDES: Record<string, Partial<FixRecommendation>> = 
     example: "import Script from 'next/script';\n\n<Script src=\"https://cdn.example.com/analytics.js\" strategy=\"lazyOnload\" />",
     resources: [NEXT_DOCS.script],
   },
+  'Low GA4 coverage across site': {
+    fix: 'Load the GA4 tag once in the root layout (app/layout.tsx, or pages/_app with the Pages Router) with next/script or @next/third-parties, so every route sends it.',
+    resources: [NEXT_DOCS.script],
+  },
 
   // ── Resource hints / preconnect ─────────────────────────────────────────────
   'Most pages lack resource hints': {

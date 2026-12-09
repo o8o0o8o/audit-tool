@@ -3,6 +3,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { ReportDataProcessor } from './lib/reports/data-processor';
 import { getLetterGrade } from './lib/utils';
+import { csvCell, csvText } from './lib/utils/csv';
+import { getRealSitemapTotal } from './lib/reports/sections/executive-summary';
 import type {
   PageInfo,
   AnalysisDetail,
@@ -29,19 +31,8 @@ interface AuditJsonData {
   isMultiLang?: boolean;
 }
 
-function escapeCSV(value: string | number | boolean | null | undefined) {
-  if (value === null || value === undefined) return '';
-  let str = String(value);
-  // Prevent CSV formula injection (Excel/Sheets interpret =, +, -, @ as formulas)
-  if (/^[=+\-@]/.test(str)) {
-    str = "'" + str;
-  }
-  // Escape quotes and wrap in quotes if contains comma, quote, or newline
-  if (str.includes(',') || str.includes('"') || str.includes('\n')) {
-    return `"${str.replace(/"/g, '""')}"`;
-  }
-  return str;
-}
+/** One CSV cell (formula guard, quoting): the shared rule of every export, see `lib/utils/csv.ts`. */
+const escapeCSV = csvCell;
 
 function generatePagesCSV(jsonData: AuditJsonData) {
   const pages = jsonData.pageData?.pages ?? {};
@@ -175,8 +166,8 @@ function generateIssuesCSV(jsonData: AuditJsonData) {
 
   Object.entries(details).forEach(([issue, _data]) => {
     const data = _data as AnalysisDetail;
-    const examples = (data.examples || []).slice(0, 5).join('; ');
-    rows.push([issue, data.severity || '', data.count || data.examples?.length || 0, examples].map(escapeCSV));
+    const examples = (data.examples || []).slice(0, 5).map(csvText).join('; ');
+    rows.push([issue, data.severity || '', data.count ?? data.examples?.length ?? 0, examples].map(escapeCSV));
   });
 
   return rows.map((row) => row.join(',')).join('\n');
@@ -235,7 +226,7 @@ function generateQuickWinsCSV(jsonData: AuditJsonData) {
   const rows = [['Priority', 'Issue', 'Severity', 'Impact', 'Effort', 'Affected Pages', 'How to Fix', 'Example URLs']];
 
   quickWins.forEach((win: QuickWinFull, index: number) => {
-    const examples = (win.examples ?? []).slice(0, 3).join('; ');
+    const examples = (win.examples ?? []).slice(0, 3).map(csvText).join('; ');
     rows.push(
       [
         index + 1,
@@ -259,7 +250,7 @@ function generateSummaryCSV(jsonData: AuditJsonData) {
   const grade = getLetterGrade(score);
   const rows = [
     ['Metric', 'Value'],
-    ['Overall SEO Score', score],
+    ['Overall score', score],
     ['Grade', grade],
     ['Total Issues', summary.totalIssues ?? 0],
     ['Critical Issues', summary.criticalCount ?? 0],
@@ -267,7 +258,8 @@ function generateSummaryCSV(jsonData: AuditJsonData) {
     ['Medium Issues', summary.mediumCount ?? 0],
     ['Low Issues', summary.lowCount ?? 0],
     ['Pass Rate (%)', summary.passRate ?? 0],
-    ['Total URLs in Sitemap', jsonData.sitemaps?.total ?? 0],
+    // The whole sitemap, not the part `--limit` or the page cap left in `sitemaps.total`.
+    ['Total URLs in Sitemap', getRealSitemapTotal((jsonData.sitemaps ?? {}) as Record<string, unknown>)],
     ['Pages Crawled', jsonData.pageData?.totalWithoutError ?? 0],
     ['Pages with Errors', jsonData.pageData?.totalWithError ?? 0],
     ['Multilanguage', jsonData.isMultiLang ? 'Yes' : 'No'],
@@ -316,7 +308,7 @@ function generateAllCSVs(jsonFile: string, domainName: string) {
   console.log(`   You can now open these files in Excel, Google Sheets, or any CSV tool.\n`);
 }
 
-export { generateAllCSVs, generatePagesCSV, generateIssuesCSV, escapeCSV };
+export { generateAllCSVs, generatePagesCSV, generateIssuesCSV, generateSummaryCSV, escapeCSV };
 // CLI entry point
 if (require.main === module) {
   const args = process.argv.slice(2);

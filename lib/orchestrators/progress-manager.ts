@@ -105,6 +105,10 @@ export function buildCheckpointMetadata(results: ProgressResults) {
     ...(results.homeRedirectRefused ? { homeRedirectRefused: results.homeRedirectRefused } : {}),
     // Only when the page cap stopped the crawl (`PageCapInfo`).
     ...(results.pageCap ? { pageCap: results.pageCap } : {}),
+    // Run settings that are not on by default, for the history's settings check
+    // (`lib/scoring/run-settings.ts`): absent means agentic checks on and no --limit.
+    ...(results.agentic === false ? { agentic: false } : {}),
+    ...(results.limit ? { limit: results.limit } : {}),
   };
 }
 
@@ -132,6 +136,10 @@ export interface ProgressResults {
   homeRedirectRefused?: RefusedHomeRedirect;
   /** The page cap stopped the crawl (`PageCapInfo`). */
   pageCap?: unknown;
+  /** `--no-agentic`: false when the agentic browsing checks were off. */
+  agentic?: boolean;
+  /** `--limit`: the sitemap page limit of the run. */
+  limit?: number | null;
   pageData: CrawlState & {
     pages: Record<string, PageInfo>;
     processedPages: Set<string> | string[];

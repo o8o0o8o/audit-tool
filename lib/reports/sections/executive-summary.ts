@@ -36,7 +36,7 @@ export function isSitemapEntry(sitemaps: Record<string, unknown>, key: string): 
 }
 
 /** Real sitemap URL count: sums per-sitemap totals, since `sitemaps.total` can be `--limit`-truncated. */
-function getRealSitemapTotal(sitemaps: Record<string, unknown>): number {
+export function getRealSitemapTotal(sitemaps: Record<string, unknown>): number {
   const summed = Object.keys(sitemaps)
     .filter((key) => isSitemapEntry(sitemaps, key))
     .reduce(
@@ -460,14 +460,15 @@ function getDualCategoryBars(
   _originLabel: string,
   _compareLabel: string,
 ) {
-  const keys = CATEGORY_KEYS.filter(
-    (key) => key !== 'agentic' || (originScores.agentic !== undefined && compareScores.agentic !== undefined),
-  );
+  // A category either side did not score (Performance with no measurement, Agentic turned off)
+  // gets no bars: a missing score is not a 0, and a delta against it would be made up.
+  const scored = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+  const keys = CATEGORY_KEYS.filter((key) => scored(originScores[key]) && scored(compareScores[key]));
   return keys
     .map((key) => {
       const name = CATEGORY_NAMES[key];
-      const originScore = originScores[key] || 0;
-      const compareScore = compareScores[key] || 0;
+      const originScore = originScores[key];
+      const compareScore = compareScores[key];
       const delta = compareScore - originScore;
       const config = (CATEGORY_CONFIG as Record<string, { name: string; icon: string; color: string }>)[key] || {};
       const icon = config.icon || '';

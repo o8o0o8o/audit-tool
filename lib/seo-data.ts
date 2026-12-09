@@ -193,6 +193,8 @@ class SEOData {
       ...(this.#passive ? { passive: true } : {}),
       ...(this.#publicProfile ? { publicProfile: true } : {}),
       ...(this.#page ? { singlePage: { url: this.#page } } : {}),
+      // Recorded for the history's settings check (`lib/scoring/run-settings.ts`).
+      ...(this.#limit ? { limit: this.#limit } : {}),
       pageData: {
         pages: {},
         processedPages: new Set(),
@@ -428,6 +430,7 @@ class SEOData {
       if (this.#crawlerEngine) this.#crawlerEngine.agentic = agentic;
       if (this.#passive) this.#results.passive = true;
       if (this.#publicProfile) this.#results.publicProfile = true;
+      if (this.#limit) this.#results.limit = this.#limit;
       if (this.#page) this.#results.singlePage ??= { url: this.#page };
       const pageData = this.#results.pageData;
       if (

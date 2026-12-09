@@ -22,9 +22,25 @@ import { sanitizeDomainName } from './validators';
 import { statAvg, statPercentile } from './lib/utils';
 import { slugifyFinding, isVolatileFinding } from './lib/utils/finding-id';
 import { SCORES_NOT_COMPARABLE_NOTE, SCORING_VERSION, scoresComparable } from './lib/scoring/scoring-version';
+import {
+  SETTINGS_UNKNOWN_NOTE,
+  compareRunSettings,
+  differentSettingsNote,
+  runSettingsOf,
+  settingsComparable,
+} from './lib/scoring/run-settings';
 
-/** A comparison that also says whether the two audits' scores may be compared at all. */
-export type ScoredComparison = AuditComparison & { scoresComparable: boolean; scoresNote?: string };
+/**
+ * A comparison that also says whether the two audits may be compared at all: `scoresComparable`
+ * (same scoring rules and same settings) and `settingsComparable` (same run settings).
+ * `settingsNote` says when settings differ, or when one audit did not record them.
+ */
+export type ScoredComparison = AuditComparison & {
+  scoresComparable: boolean;
+  scoresNote?: string;
+  settingsComparable: boolean;
+  settingsNote?: string;
+};
 
 /**
  * Audit History Manager
@@ -168,15 +184,21 @@ class HistoryManager {
     }
   }
 
+  /**
+   * Saves the run's snapshot. One run has one snapshot: a run that is saved again (a restart
+   * with `--proceed` after the history was written) replaces its snapshot instead of adding one.
+   */
   addAuditSnapshot(auditData: Partial<AuditResults>, runTimestamp: string | null = null) {
     const history = this.loadHistory();
 
-    const snapshot = {
+    const snapshot: AuditSnapshot = {
       timestamp: new Date().toISOString(),
       date: new Date().toLocaleDateString(),
       runTimestamp: runTimestamp ?? null, // Link to run directory
       // Scores from different scoring rules are never subtracted (see compareAudits).
       scoringVersion: SCORING_VERSION,
+      // Runs with different settings are never compared (see compareAudits, generateTrendData).
+      settings: runSettingsOf(auditData),
       summary: {
         overallScore: auditData.analysis?.summary?.overallScore ?? 0,
         totalIssues: auditData.analysis?.summary?.totalIssues ?? 0,
@@ -202,10 +224,16 @@ class HistoryManager {
       pageHashes: this.#extractPageHashes(auditData),
     };
 
-    history.audits.push(snapshot);
+    const existing = runTimestamp ? history.audits.findIndex((a) => a.runTimestamp === runTimestamp) : -1;
+    if (existing >= 0) history.audits[existing] = snapshot;
+    else history.audits.push(snapshot);
     this.saveHistory(history);
 
-    console.log(`\n📊 Saved audit snapshot to history (${history.audits.length} audit(s) total)`);
+    console.log(
+      existing >= 0
+        ? `\n📊 Updated this run's snapshot in history (${history.audits.length} audit(s) total)`
+        : `\n📊 Saved audit snapshot to history (${history.audits.length} audit(s) total)`,
+    );
 
     return snapshot;
   }
@@ -215,9 +243,11 @@ class HistoryManager {
     const summary: Record<string, IssueSummary> = {};
 
     Object.entries(details).forEach(([issue, data]) => {
+      // `count` is the number of affected pages; the stored examples are capped
+      // (MAX_EXAMPLES_PER_ISSUE), so their length is only a fallback for old data.
       summary[issue] = {
         severity: data.severity,
-        count: data.examples?.length ?? 0,
+        count: data.count ?? data.examples?.length ?? 0,
       };
     });
 
@@ -300,8 +330,17 @@ class HistoryManager {
    * When the two snapshots were scored by different rules (or one has no scoring version),
    * `scoresComparable` is false, `scoresNote` says why, and no score delta is given: `scoreChange`
    * is 0 and `categoryDeltas` is empty. Issue counts and metrics are compared as usual.
+   *
+   * When the two runs used different settings (`lib/scoring/run-settings.ts`), nothing is
+   * compared: `settingsComparable` is false, `settingsNote` (also `scoresNote`) names the
+   * settings, every delta is 0 or absent and there are no fixed, new, improved or regressed
+   * issues. A snapshot saved before settings were recorded is compared, with `settingsNote`
+   * saying so.
    */
   compareAudits(oldAudit: AuditSnapshot, newAudit: AuditSnapshot): ScoredComparison {
+    const settings = compareRunSettings(oldAudit, newAudit);
+    if (settings.status === 'different') return HistoryManager.#differentSettings(oldAudit, newAudit, settings.differences);
+
     const comparable = scoresComparable(oldAudit, newAudit);
     const comparison: ScoredComparison = {
       timestamp: new Date().toISOString(),
@@ -309,6 +348,8 @@ class HistoryManager {
       newDate: newAudit.date,
       scoresComparable: comparable,
       ...(comparable ? {} : { scoresNote: SCORES_NOT_COMPARABLE_NOTE }),
+      settingsComparable: true,
+      ...(settings.status === 'unknown' ? { settingsNote: SETTINGS_UNKNOWN_NOTE } : {}),
       scoreChange: comparable ? newAudit.summary.overallScore - oldAudit.summary.overallScore : 0,
       improvements: [],
       regressions: [],
@@ -406,6 +447,27 @@ class HistoryManager {
     comparison.classified = HistoryManager.#classifyDiff(oldAudit, newAudit);
 
     return comparison;
+  }
+
+  /** The comparison of two runs with different settings: the note, and no change of any kind. */
+  static #differentSettings(oldAudit: AuditSnapshot, newAudit: AuditSnapshot, differences: string[]): ScoredComparison {
+    const note = differentSettingsNote(differences);
+    return {
+      timestamp: new Date().toISOString(),
+      oldDate: oldAudit.date,
+      newDate: newAudit.date,
+      scoresComparable: false,
+      scoresNote: note,
+      settingsComparable: false,
+      settingsNote: note,
+      scoreChange: 0,
+      improvements: [],
+      regressions: [],
+      fixed: [],
+      newIssues: [],
+      deltaMetrics: { totalIssues: 0, critical: 0, high: 0, medium: 0, low: 0, passRate: 0 },
+      categoryDeltas: {},
+    };
   }
 
   /**
@@ -526,12 +588,17 @@ class HistoryManager {
     return n > 0 ? out : undefined;
   }
 
+  /**
+   * Trend data of the audits that ran with the same settings as the latest one (a snapshot that
+   * recorded no settings is kept), so a trend never mixes a `--limit=50` run with a full one.
+   */
   generateTrendData() {
     const history = this.loadHistory();
 
     if (history.audits.length === 0) {
       return null;
     }
+    history.audits = HistoryManager.sameSettingsAs(history.audits[history.audits.length - 1], history.audits);
 
     // Generate per-issue trends
     const issueTrends = this.generateIssueTrends(history.audits);
@@ -563,6 +630,11 @@ class HistoryManager {
         avgJsUnused: history.audits.map((a) => a.insights?.avgJsUnused ?? null),
       },
     };
+  }
+
+  /** The audits whose settings match the reference snapshot's (unknown settings match). */
+  static sameSettingsAs(reference: AuditSnapshot, audits: AuditSnapshot[]): AuditSnapshot[] {
+    return audits.filter((a) => a === reference || settingsComparable(reference, a));
   }
 
   /**
@@ -690,13 +762,17 @@ if (require.main === module) {
 
     const comparison = manager.compareAudits(oldAudit, newAudit);
     console.log(`\n📊 Comparison: ${comparison.oldDate} → ${comparison.newDate}\n`);
+    // Different settings: the note comes with the score line below (it is also `scoresNote`).
+    if (comparison.settingsComparable && comparison.settingsNote) console.log(`${comparison.settingsNote}\n`);
     console.log(
       comparison.scoresComparable
         ? `Overall Score: ${oldAudit.summary.overallScore} → ${newAudit.summary.overallScore} (${comparison.scoreChange > 0 ? '+' : ''}${comparison.scoreChange})`
         : `Overall Score: ${oldAudit.summary.overallScore} → ${newAudit.summary.overallScore}\n${comparison.scoresNote}`,
     );
     console.log(
-      `Total Issues: ${oldAudit.summary.totalIssues} → ${newAudit.summary.totalIssues} (${comparison.deltaMetrics.totalIssues > 0 ? '+' : ''}${comparison.deltaMetrics.totalIssues})`,
+      comparison.settingsComparable
+        ? `Total Issues: ${oldAudit.summary.totalIssues} → ${newAudit.summary.totalIssues} (${comparison.deltaMetrics.totalIssues > 0 ? '+' : ''}${comparison.deltaMetrics.totalIssues})`
+        : `Total Issues: ${oldAudit.summary.totalIssues} → ${newAudit.summary.totalIssues}`,
     );
 
     if (comparison.improvements.length > 0) {

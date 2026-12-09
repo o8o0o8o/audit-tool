@@ -7,7 +7,10 @@ import { escapeHtml, getSeverityBadge } from '../html-utils';
 import { truncateText } from '../../utils';
 import { extractAnalysis, extractSummary } from '../data-processor';
 import { getDeltaCssColor } from '../comparison-helpers';
+import * as path from 'path';
 import { SCORES_NOT_COMPARABLE_NOTE } from '../../scoring/scoring-version';
+import { differentSettingsNote, runSettingsOf, settingsDifferences, snapshotSettings } from '../../scoring/run-settings';
+import { FileManager } from '../../storage/file-manager';
 import type { ReportSectionData, TrendDataCompat, AuditSnapshot, IssueTrend } from '../../types';
 
 const SCORE_RULES_LINK = '<a href="#score-rules" class="score-rules-link" title="How is this score calculated?">ⓘ</a>';
@@ -37,8 +40,12 @@ function getHistoricalProgress(data: ReportSectionData) {
   // No earlier audit: no History section (and no tab) at all.
   if (!previousAudit || !trendData || auditCount < 2) return '';
 
+  // A previous audit that ran with other settings (--limit, --perf, --passive, …) is not
+  // compared at all: its differences come from the settings, not from the site.
+  const settingsDiffs = settingsDifferences(snapshotSettings(previousAudit), currentRunSettings(data));
+  const sameSettings = settingsDiffs.length === 0;
   // Scores from different scoring rules are never subtracted: the change may not be the site's.
-  const comparable = data.scoresComparable !== false;
+  const comparable = data.scoresComparable !== false && sameSettings;
   const scoreDelta = currentScore - previousAudit.summary.overallScore;
   const issuesDelta = currentIssues - previousAudit.summary.totalIssues;
 
@@ -49,12 +56,18 @@ function getHistoricalProgress(data: ReportSectionData) {
 
       <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 20px; margin-bottom: 30px;">
         ${noScore || !comparable ? '' : getDeltaCard(`Score Change ${SCORE_RULES_LINK}`, scoreDelta, scoreDelta >= 0, 'Since last audit')}
-        ${getDeltaCard('Issues Change', issuesDelta, issuesDelta <= 0, 'Since last audit', true)}
+        ${sameSettings ? getDeltaCard('Issues Change', issuesDelta, issuesDelta <= 0, 'Since last audit', true) : ''}
         ${getInfoCard('Total Audits', auditCount, 'var(--color-info)', 'var(--color-link)', 'Tracked over time')}
         ${noScore ? '' : getInfoCard(`Current Score ${SCORE_RULES_LINK}`, currentScore, 'var(--purple-500)', 'var(--purple-600)', 'Out of 100')}
       </div>
 
-      ${noScore || comparable ? '' : `<p style="text-align: center; color: var(--color-text-muted); margin-bottom: 25px;">${escapeHtml(SCORES_NOT_COMPARABLE_NOTE)}</p>`}
+      ${
+        !sameSettings
+          ? `<p style="text-align: center; color: var(--color-text-muted); margin-bottom: 25px;">${escapeHtml(`The previous audit: ${differentSettingsNote(settingsDiffs)}`)}</p>`
+          : noScore || comparable
+            ? ''
+            : `<p style="text-align: center; color: var(--color-text-muted); margin-bottom: 25px;">${escapeHtml(SCORES_NOT_COMPARABLE_NOTE)}</p>`
+      }
       ${noScore || !comparable ? '' : getCategoryDeltaCards(jsonData, previousAudit)}
 
       <div class="charts-grid">
@@ -82,6 +95,22 @@ function getHistoricalProgress(data: ReportSectionData) {
       ${getInsightTrends(trendData)}
     </div>
   `;
+}
+
+/**
+ * Settings of the run this report shows, from its `metadata.json.gz` (the keys
+ * `runSettingsOf` reads), else from the loaded audit data (single-file runs).
+ */
+function currentRunSettings(data: ReportSectionData) {
+  if (data.runDir) {
+    try {
+      const metadata = FileManager.readJsonFile(path.join(data.runDir, 'metadata.json.gz')) as object | null;
+      if (metadata && typeof metadata === 'object') return runSettingsOf(metadata);
+    } catch {
+      // No metadata file (legacy single-file run): fall back to the loaded data.
+    }
+  }
+  return runSettingsOf(data.jsonData);
 }
 
 /**

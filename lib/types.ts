@@ -3,6 +3,7 @@
  * Shared interfaces used across all modules
  */
 
+import type { RunSettings } from './scoring/run-settings';
 import type { SiteHints } from './analyzers/site-checks/crawl-hints';
 import type { TagRuntimeInfo } from './analyzers/analytics/tag-runtime-analyzer';
 
@@ -1901,6 +1902,10 @@ export interface AuditSnapshot {
   quickWins: Array<{ issue: string; affectedPages: number; severity: SeverityLevel }>;
   /** url → contentHash, for the diff classifier's "site changed" signal. */
   pageHashes?: Record<string, string>;
+  /** Version of the scoring rules (`lib/scoring/scoring-version.ts`); absent on the oldest snapshots. */
+  scoringVersion?: number;
+  /** Settings the run used (`lib/scoring/run-settings.ts`); absent on snapshots saved before they were recorded. */
+  settings?: RunSettings;
 }
 
 export interface AuditHistory {

@@ -151,8 +151,8 @@ Score calculation system:
 
 Historical audit tracking:
 
-- Saves audit snapshots over time
-- Comparison between audits
+- Saves audit snapshots over time (one per run: a restarted run replaces its snapshot)
+- Comparison between audits; runs with different settings (`lib/scoring/run-settings.ts`) are not compared — see `docs/report-rules.md` §8
 - Trend data generation
 - Detects improvements and regressions
 

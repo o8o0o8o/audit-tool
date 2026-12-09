@@ -84,8 +84,36 @@ export function sitemapUrlsLoaded(
   pages: Record<string, StoredPage> | null | undefined,
 ): number {
   const pageMap = pages ?? {};
-  const ok = (p: StoredPage) => !!p && !p.redirectOnly && !p.nonHtml && Number(pageStatus(p)) === 200;
+  const ok = isLoadedHtmlPage;
   const listed = Object.keys(sitemapUrls ?? {});
   if (listed.length > 0) return listed.filter((u) => ok(pageMap[u])).length;
   return Object.values(pageMap).filter((p) => p?.foundIn === 'sitemap' && ok(p)).length;
+}
+
+/**
+ * A page that loaded as HTML: status 200, not a redirect stub, not a file. Page averages, page
+ * sizes and word-count buckets read only these, so a redirect or a 404 is never a "0" in them.
+ */
+export function isLoadedHtmlPage(p: StoredPage): boolean {
+  return !!p && !p.redirectOnly && !p.nonHtml && Number(pageStatus(p)) === 200;
+}
+
+/**
+ * One metric over the loaded HTML pages, sorted ascending. A page without a finite value is left
+ * out (a missing value is never counted as 0); `allowZero` keeps a measured 0 (CLS), otherwise
+ * only values above 0 count (a 0 ms timing or a 0-byte page is not a measurement).
+ */
+export function loadedPageMetric<P extends NonNullable<StoredPage>>(
+  pages: readonly P[],
+  get: (p: P) => unknown,
+  allowZero = false,
+): number[] {
+  const values: number[] = [];
+  for (const p of pages) {
+    if (!isLoadedHtmlPage(p)) continue;
+    const v = get(p);
+    if (typeof v !== 'number' || !Number.isFinite(v)) continue;
+    if (allowZero ? v >= 0 : v > 0) values.push(v);
+  }
+  return values.sort((a, b) => a - b);
 }

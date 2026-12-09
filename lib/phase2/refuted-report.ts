@@ -6,6 +6,7 @@
  *     `llmDropped`, so Phase 3 keeps them when it rewrites the file);
  *   • Phase 3 (`--verify`) — findings the live or disk pass refuted and dropped
  *     from `audit-report.verified.md`.
+ * A Phase 2 run starts the file over ({@link writePhase2DropReport}).
  */
 
 import * as fs from 'fs';
@@ -51,8 +52,10 @@ function entryLines(e: RefutedEntry, heading: string, urlLabel: string): string[
 /**
  * Write the dropped findings to `audit-report.refuted.md`. `entries` are the
  * findings the `mode` verification pass refuted; `llmDropped` the ones the AI
- * review removed in Phase 2. Returns the path, or null when both are empty (no
- * empty file is written). A recurring refute is a candidate analyzer bug.
+ * review removed in Phase 2. Returns the path, or null when both are empty: then
+ * no file is written and one left by an earlier run is deleted, so the file never
+ * lists drops the current reports did not make. A recurring refute is a
+ * candidate analyzer bug.
  */
 export function writeRefutedReport(
   runDir: string,
@@ -61,7 +64,11 @@ export function writeRefutedReport(
   entries: RefutedEntry[],
   llmDropped: RefutedEntry[] = [],
 ): string | null {
-  if (entries.length === 0 && llmDropped.length === 0) return null;
+  const mdPath = path.join(runDir, 'audit-report.refuted.md');
+  if (entries.length === 0 && llmDropped.length === 0) {
+    fs.rmSync(mdPath, { force: true });
+    return null;
+  }
   const stamp = `${new Date().toISOString().replace('T', ' ').slice(0, 16)} UTC`;
   const intro =
     mode === 'live'
@@ -92,7 +99,21 @@ export function writeRefutedReport(
     );
     for (const e of llmDropped) lines.push(...entryLines(e, '###', 'Example'));
   }
-  const mdPath = path.join(runDir, 'audit-report.refuted.md');
   fs.writeFileSync(mdPath, lines.join('\n'));
   return mdPath;
+}
+
+/** Phase 3 outputs of an earlier run; stale once Phase 2 writes the report again. */
+const VERIFICATION_OUTPUTS = ['audit-report.verified.md', 'audit-report.verified.pdf'];
+
+/**
+ * Phase 2's part of `audit-report.refuted.md`. A verified report and its refutes
+ * from an earlier Phase 3 describe the report this run replaced, so they are
+ * removed; the file then lists only the AI review's drops (deleted when there
+ * are none). Phase 3 (`--verify`) rebuilds all three from `phase2-state.json`,
+ * keeping the AI review section. Returns the path written, or null.
+ */
+export function writePhase2DropReport(runDir: string, domain: string, llmDropped: RefutedEntry[]): string | null {
+  for (const name of VERIFICATION_OUTPUTS) fs.rmSync(path.join(runDir, name), { force: true });
+  return writeRefutedReport(runDir, domain, 'live', [], llmDropped);
 }

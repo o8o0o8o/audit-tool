@@ -3258,9 +3258,11 @@ void describe('parseVerifyResult', () => {
     assert.strictEqual(out[0].kind, 'duplicate');
   });
 
-  void it('normalizes an unknown kind to duplicate and supplies a default reason', () => {
-    const out = parseVerifyResult('{"drop":[{"index":2,"kind":"weird"}]}', VALID);
+  void it('skips an unknown or missing kind and supplies a default reason', () => {
+    assert.deepStrictEqual(parseVerifyResult('{"drop":[{"index":2,"kind":"weird"},{"index":1}]}', VALID), []);
+    const out = parseVerifyResult('{"drop":[{"index":2,"kind":"duplicate","duplicateOf":0}]}', VALID);
     assert.strictEqual(out[0].kind, 'duplicate');
+    assert.strictEqual(out[0].duplicateOf, 0);
     assert.ok(out[0].reason.length > 0);
   });
 

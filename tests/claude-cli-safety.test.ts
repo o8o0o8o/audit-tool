@@ -59,13 +59,22 @@ void describe('claude CLI — runs as a plain text model', () => {
       '',
       '--strict-mcp-config',
       '--no-session-persistence',
+      '--setting-sources',
+      'user',
     ]);
     assert.deepStrictEqual(cli.buildClaudeCliArgs('sonnet').slice(-2), ['--model', 'sonnet']);
     assert.ok(!cli.buildClaudeCliArgs().includes('--bare'), '--bare skips the OAuth login the keyless path needs');
   });
 
-  void it('runs in the system temp folder, not the repo', () => {
-    assert.strictEqual(cli.claudeCliSpawnOptions().cwd, os.tmpdir());
+  void it('runs in a private empty folder, not the repo or the shared temp folder', () => {
+    const { cwd } = cli.claudeCliSpawnOptions();
+    assert.notStrictEqual(cwd, os.tmpdir());
+    assert.strictEqual(path.dirname(cwd), os.tmpdir());
+    assert.match(path.basename(cwd), /^seo-audit-llm-/);
+    assert.deepStrictEqual(fs.readdirSync(cwd), []);
+    if (process.platform !== 'win32')
+      assert.strictEqual(fs.statSync(cwd).mode & 0o077, 0, 'only this user can write it');
+    assert.strictEqual(cli.claudeCliSpawnOptions().cwd, cwd, 'made once per process');
   });
 
   void it('spawns the CLI with that argv and cwd and feeds the prompt on stdin', async () => {
@@ -73,14 +82,16 @@ void describe('claude CLI — runs as a plain text model', () => {
     assert.ok(reply);
     const echo = JSON.parse(reply) as { args: string[]; cwd: string; input: string };
     assert.deepStrictEqual(echo.args, cli.buildClaudeCliArgs());
-    assert.strictEqual(fs.realpathSync(echo.cwd), fs.realpathSync(os.tmpdir()));
+    assert.strictEqual(fs.realpathSync(echo.cwd), fs.realpathSync(cli.claudeCliSpawnOptions().cwd));
     assert.strictEqual(echo.input, 'hello');
   });
 
   void it('treats an is_error envelope or a reply cut off at max_tokens as failed', async () => {
     assert.match(cli.cliEnvelopeError('{"is_error":true,"subtype":"error_max_turns"}') ?? '', /error_max_turns/);
     assert.match(cli.cliEnvelopeError('{"is_error":false,"stop_reason":"max_tokens"}') ?? '', /max_tokens/);
+    assert.match(cli.cliEnvelopeError('{"is_error":false,"stop_reason":"refusal"}') ?? '', /refusal/);
     assert.strictEqual(cli.cliEnvelopeError('{"is_error":false,"stop_reason":"end_turn","result":"x"}'), null);
+    assert.strictEqual(cli.cliEnvelopeError('{"is_error":false,"result":"x"}'), null, 'no stop_reason: older CLI');
     assert.strictEqual(cli.cliEnvelopeError('plain text reply'), null);
 
     process.env.FAKE_CLAUDE_MODE = 'is-error';

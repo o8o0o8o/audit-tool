@@ -11,16 +11,21 @@
  *
  * Prompts carry crawled page text, which a site can fill with instructions, so
  * the CLI runs as a plain text model ({@link buildClaudeCliArgs}): lowest
- * effort, no tools, no MCP servers, no saved session, and in the system temp
- * folder so no project settings or CLAUDE.md are loaded. A CLI too old for
- * those flags is reported once and then treated as unavailable.
+ * effort, no tools, no MCP servers, no saved session, user settings only
+ * (no project or local settings), in a private empty folder made once per
+ * process so no CLAUDE.md or `.claude/` of a shared folder is picked up. The
+ * user's own settings (`~/.claude`, including its hooks) and managed settings
+ * still apply. A CLI too old for those flags is reported once and then treated
+ * as unavailable.
  *
  * Disabled entirely by `SEO_AUDIT_SKIP_CLAUDE_CLI=1`; binary overridable via
  * `SEO_AUDIT_CLAUDE_CLI_BIN`.
  */
 
 import { spawn, spawnSync } from 'child_process';
+import * as fs from 'fs';
 import * as os from 'os';
+import * as path from 'path';
 import { recordCliUsage, type ApiUsage, type LlmCategory } from '../utils/llm-usage-tracker';
 
 /** The CLI binary to spawn; overridable for tests / non-standard installs. */
@@ -46,14 +51,47 @@ export function buildClaudeCliArgs(model?: string): string[] {
     '',
     '--strict-mcp-config',
     '--no-session-persistence',
+    '--setting-sources',
+    'user',
   ];
   if (model) argv.push('--model', model);
   return argv;
 }
 
-/** Spawn options of one call: the system temp folder, so no project settings, CLAUDE.md or repo files are in reach. */
+let privateCwd: string | null = null;
+
+/**
+ * An empty folder only this user can write (`mkdtemp`, mode 0700), made once per
+ * process and removed at exit. Not the shared temp folder itself: on Linux that
+ * is world-writable, and the CLI reads CLAUDE.md and `.claude/` from its working
+ * folder and the folders above it.
+ */
+function claudeCliCwd(): string {
+  if (privateCwd && fs.existsSync(privateCwd)) return privateCwd;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'seo-audit-llm-'));
+  privateCwd = dir;
+  process.once('exit', () => {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      /* ignore */
+    }
+  });
+  return dir;
+}
+
+/** Spawn options of one call: a private empty folder, so no repo files, project settings or CLAUDE.md are in reach. */
 export function claudeCliSpawnOptions(): { cwd: string; stdio: ['pipe', 'pipe', 'pipe'] } {
-  return { cwd: os.tmpdir(), stdio: ['pipe', 'pipe', 'pipe'] };
+  return { cwd: claudeCliCwd(), stdio: ['pipe', 'pipe', 'pipe'] };
+}
+
+/**
+ * Stop reasons of a complete reply, shared by the API and CLI paths. Anything
+ * else (max_tokens, refusal, pause_turn…) is a failed reply: not used, not cached.
+ * An absent reason (an older CLI envelope) counts as complete.
+ */
+export function isCompleteStopReason(reason: unknown): boolean {
+  return reason === undefined || reason === null || reason === 'end_turn' || reason === 'stop_sequence';
 }
 
 /** True when the CLI refused an argument we passed (an older CLI without one of our flags). */
@@ -64,7 +102,8 @@ export function isUnknownOptionError(stderr: string): boolean {
 /**
  * Why the `--output-format json` envelope reports a failed reply, or null when
  * it does not (or is not an envelope). A failed reply must not be used or cached:
- * `is_error`, or a reply cut off at the output limit. Pure; exported for tests.
+ * `is_error`, or a stop reason other than a normal end ({@link isCompleteStopReason}).
+ * Pure; exported for tests.
  */
 export function cliEnvelopeError(stdout: string): string | null {
   const s = (stdout ?? '').trim();
@@ -73,7 +112,7 @@ export function cliEnvelopeError(stdout: string): string | null {
   try {
     const env = JSON.parse(s.slice(brace)) as { is_error?: unknown; stop_reason?: unknown; subtype?: unknown };
     if (env.is_error === true) return `is_error (${typeof env.subtype === 'string' ? env.subtype : 'error'})`;
-    if (env.stop_reason === 'max_tokens') return 'reply cut off at max_tokens';
+    if (!isCompleteStopReason(env.stop_reason)) return `stop_reason ${String(env.stop_reason)}`;
     return null;
   } catch {
     return null;

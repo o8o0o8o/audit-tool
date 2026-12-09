@@ -19,7 +19,7 @@
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import { callClaudeCli, isClaudeCliAvailable } from '../phase2/claude-cli';
+import { callClaudeCli, isClaudeCliAvailable, isCompleteStopReason } from '../phase2/claude-cli';
 import { recordApiUsage, recordCacheHit, type ApiUsage, type LlmCategory } from '../utils/llm-usage-tracker';
 
 const ANTHROPIC_ENDPOINT = 'https://api.anthropic.com/v1/messages';
@@ -32,8 +32,6 @@ export const LLM_MAX_CONCURRENT = 4;
 export const LLM_MAX_ATTEMPTS = 3;
 const RETRY_BASE_MS = 2_000;
 const RETRY_MAX_MS = 30_000;
-/** Stop reasons of a complete reply; anything else (max_tokens, refusal, pause_turn…) is not used. */
-const COMPLETE_STOP_REASONS = new Set(['end_turn', 'stop_sequence']);
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -89,24 +87,33 @@ function cacheKey(parts: string[]): string {
 }
 
 /** One API attempt: the text, or a failure that may be worth retrying. */
-type ApiAttempt = { text: string | null; retryAfterMs?: number };
+type ApiAttempt = { text: string | null; retryAfterMs?: number | null };
 
 /** HTTP statuses worth another attempt: rate limited, overloaded. */
 function isRetryableStatus(status: number): boolean {
   return status === 429 || status === 529;
 }
 
-/** The wait before attempt `attempt + 1`: the server's `retry-after` when given, else exponential. Exported for tests. */
-export function retryDelayMs(attempt: number, retryAfter: string | null): number {
+/**
+ * The wait before attempt `attempt + 1`: the server's `retry-after` when given,
+ * else exponential (capped). Null when the server asks for a longer wait than
+ * {@link RETRY_MAX_MS}: retrying earlier would only be refused again. Exported for tests.
+ */
+export function retryDelayMs(attempt: number, retryAfter: string | null): number | null {
   const seconds = retryAfter !== null ? Number(retryAfter) : NaN;
-  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(seconds * 1000, RETRY_MAX_MS);
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000 > RETRY_MAX_MS ? null : seconds * 1000;
   return Math.min(RETRY_BASE_MS * 2 ** (attempt - 1), RETRY_MAX_MS);
 }
 
+/** Each attempt takes its own slot, so a call waiting to retry does not hold one. */
 async function callAnthropicApi(req: LlmJsonRequest, apiKey: string, model: string): Promise<string | null> {
   for (let attempt = 1; ; attempt++) {
-    const { text, retryAfterMs } = await callAnthropicApiOnce(req, apiKey, model, attempt);
+    const { text, retryAfterMs } = await withLlmSlot(() => callAnthropicApiOnce(req, apiKey, model, attempt));
     if (retryAfterMs === undefined || attempt >= LLM_MAX_ATTEMPTS) return text;
+    if (retryAfterMs === null) {
+      if (req.verbose) console.warn(`${req.category} LLM busy for longer than ${RETRY_MAX_MS / 1000}s, giving up`);
+      return text;
+    }
     if (req.verbose) console.warn(`${req.category} LLM busy, retrying in ${Math.round(retryAfterMs / 1000)}s`);
     await llmClientDeps.sleep(retryAfterMs);
   }
@@ -158,7 +165,7 @@ async function callAnthropicApiOnce(
       stop_reason?: string | null;
     };
     recordApiUsage(req.category, json.model ?? model, json.usage);
-    if (json.stop_reason && !COMPLETE_STOP_REASONS.has(json.stop_reason)) {
+    if (!isCompleteStopReason(json.stop_reason)) {
       if (req.verbose) console.warn(`${req.category} LLM reply not used: stop_reason ${json.stop_reason}`);
       return { text: null };
     }
@@ -232,12 +239,14 @@ async function withLlmSlot<T>(fn: () => Promise<T>): Promise<T> {
 
 function callTransport(req: LlmJsonRequest, transport: LlmTransportChoice): Promise<string | null> {
   if (transport.useCli) {
-    return llmClientDeps.callClaudeCli(
-      `${req.system}\n\n${req.user}`,
-      req.model,
-      req.verbose ?? false,
-      undefined,
-      req.category,
+    return withLlmSlot(() =>
+      llmClientDeps.callClaudeCli(
+        `${req.system}\n\n${req.user}`,
+        req.model,
+        req.verbose ?? false,
+        undefined,
+        req.category,
+      ),
     );
   }
   return callAnthropicApi(req, transport.apiKey, req.model ?? DEFAULT_MODEL);
@@ -259,7 +268,7 @@ export async function callLlmText(req: LlmJsonRequest): Promise<string | null> {
     return cached;
   }
 
-  const text = await withLlmSlot(() => callTransport(req, transport));
+  const text = await callTransport(req, transport);
   if (!text) return null;
   if (cacheFile) writeCache(cacheFile, text);
   return text;

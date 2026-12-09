@@ -52,7 +52,7 @@ import type { AgenticCoverage } from '../types';
 import { generateSectionAnalysis } from './llm-narrative';
 import { selectLlmDrops, verifyFindings } from './llm-verify';
 import { stripHtml } from './strip-html';
-import { firstExampleUrl, writeRefutedReport, type RefutedEntry } from './refuted-report';
+import { firstExampleUrl, writePhase2DropReport, type RefutedEntry } from './refuted-report';
 import { isClaudeCliAvailable } from './claude-cli';
 import { PhaseProgress, timedStep } from '../utils/phase-progress';
 import { computePageCounts, pageCountsLine, type PageCounts } from '../utils/page-counts';
@@ -2980,20 +2980,20 @@ async function prepareSuppression(artifacts: AuditArtifacts, options: Phase2Opti
   const { applied, refused } = selectLlmDrops(drops, entries);
   const suppressed = new Set<string>();
   const dropped: RefutedEntry[] = [];
-  for (const { message, detail, drop } of applied) {
+  for (const { message, detail, drop, keptMessage } of applied) {
     suppressed.add(message);
     dropped.push({
       title: message,
       severity: detail.severity,
       kind: drop.kind,
       exampleUrl: firstExampleUrl(detail.examples),
-      reason: drop.reason,
+      reason: keptMessage ? `${drop.reason} (kept: ${stripHtml(keptMessage)})` : drop.reason,
     });
     console.log(`  ⊘ verify dropped (${drop.kind}): ${stripHtml(message)}${drop.reason ? ` — ${drop.reason}` : ''}`);
   }
-  for (const { message, detail } of refused) {
+  for (const { message, detail, drop, why } of refused) {
     console.log(
-      `  ↺ verify kept (${(detail.severity ?? 'medium').toUpperCase()}, AI called it a false positive): ${stripHtml(message)}`,
+      `  ↺ verify kept (${(detail.severity ?? 'medium').toUpperCase()}, AI ${drop.kind} refused: ${why}): ${stripHtml(message)}`,
     );
   }
   if (suppressed.size > 0) {
@@ -3115,10 +3115,10 @@ export async function runPhase2(runDir: string, options: Phase2Options = {}): Pr
   } catch (e: unknown) {
     console.warn('⚠️  Could not write phase2-state.json:', (e as Error).message);
   }
-  // What the AI review removed stays readable next to the report; Phase 3
-  // rewrites the file from phase2-state.json with its own refutes added.
+  // What the AI review removed stays readable next to the report; an earlier
+  // Phase 3's verified report and refutes are removed (writePhase2DropReport).
   try {
-    const refutedPath = writeRefutedReport(runDir, artifacts.manifest.domain, 'live', [], suppression.dropped);
+    const refutedPath = writePhase2DropReport(runDir, artifacts.manifest.domain, suppression.dropped);
     if (refutedPath) console.log(`📄 Findings removed by the AI review: ${refutedPath}`);
   } catch (e: unknown) {
     console.warn('⚠️  Could not write audit-report.refuted.md:', (e as Error).message);

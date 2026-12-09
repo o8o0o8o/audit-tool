@@ -222,6 +222,50 @@ void describe('llm client — failed replies, retries and concurrency', () => {
     assert.deepStrictEqual(sleeps, [3000, retryDelayMs(2, null)]);
   });
 
+  void it('does not use a refused reply and gives up when retry-after is beyond the cap', async () => {
+    scriptedFetch([ok('no', 'refusal')]);
+    assert.strictEqual(await callLlmText(request({ apiKey: 'k' })), null);
+    fetchCalls = [];
+    scriptedFetch([{ status: 429, body: {}, headers: { 'retry-after': '600' } }, ok('late')]);
+    assert.strictEqual(await callLlmText(request({ apiKey: 'k' })), null);
+    assert.strictEqual(fetchCalls.length, 1);
+    assert.deepStrictEqual(sleeps, []);
+  });
+
+  void it('frees the slot while a call waits to retry', async () => {
+    let releaseSleep: () => void = () => undefined;
+    let sleeping = 0;
+    llmClientDeps.sleep = () =>
+      new Promise<void>((resolve) => {
+        sleeping++;
+        releaseSleep = resolve;
+      });
+    let calls = 0;
+    let active = 0;
+    let peak = 0;
+    globalThis.fetch = (async () => {
+      calls++;
+      // The first call is rate limited once; every other call answers after a moment.
+      if (calls === 1) return new Response('{}', { status: 429 });
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise((r) => setTimeout(r, 5));
+      active--;
+      return new Response(JSON.stringify(ok('x').body), { status: 200 });
+    }) as typeof fetch;
+    const first = callLlmText(request({ apiKey: 'k', user: 'first' }));
+    await new Promise((r) => setTimeout(r, 5));
+    assert.strictEqual(sleeping, 1);
+    // With the first call asleep, a full set of other calls still runs.
+    const others = await Promise.all(
+      Array.from({ length: LLM_MAX_CONCURRENT }, (_, i) => callLlmText(request({ apiKey: 'k', user: `o${i}` }))),
+    );
+    assert.deepStrictEqual(others, Array(LLM_MAX_CONCURRENT).fill('x'));
+    assert.strictEqual(peak, LLM_MAX_CONCURRENT, 'the sleeping call held no slot');
+    releaseSleep();
+    assert.strictEqual(await first, 'x');
+  });
+
   void it(`gives up after ${LLM_MAX_ATTEMPTS} attempts and never retries other errors`, async () => {
     scriptedFetch([{ status: 529, body: {} }]);
     assert.strictEqual(await callLlmText(request({ apiKey: 'k' })), null);
@@ -237,7 +281,8 @@ void describe('llm client — failed replies, retries and concurrency', () => {
     assert.strictEqual(retryDelayMs(2, null), 4000);
     assert.strictEqual(retryDelayMs(10, null), 30_000);
     assert.strictEqual(retryDelayMs(1, '5'), 5000);
-    assert.strictEqual(retryDelayMs(1, '999'), 30_000);
+    assert.strictEqual(retryDelayMs(1, '30'), 30_000);
+    assert.strictEqual(retryDelayMs(1, '999'), null, 'a longer wait than the cap gives up');
     assert.strictEqual(retryDelayMs(1, 'soon'), 2000);
   });
 

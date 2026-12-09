@@ -26,15 +26,16 @@
  *   • A "false-positive" call is judged from the finding text alone, so it may
  *     drop only a MEDIUM or LOW finding outside the probe-based families
  *     (Domain & Exposure, Analytics & Tags, visual, agentic) that Phase 3 never
- *     refutes either ({@link mayDropAsFalsePositive}). Duplicates may go at any
- *     severity: the finding they repeat stays.
+ *     refutes either ({@link mayDropAsFalsePositive}). A duplicate goes only
+ *     when the finding it repeats stays and, for a CRITICAL / HIGH or probe-based
+ *     one, is of the same family and at least the same severity ({@link selectLlmDrops}).
  *
  * Cost: one call per audit over ≤80 findings → ~$0.01–$0.03 at Sonnet pricing.
  */
 
 import { callLlmText } from '../phase4/llm-client';
 import { isAgenticFinding } from '../analyzers/agentic/agentic-checks';
-import { isNeverRefuteCheckFinding } from '../analyzers/site-checks/site-checks-types';
+import { isAnalyticsFinding, isNeverRefuteCheckFinding } from '../analyzers/site-checks/site-checks-types';
 import { isVisualFinding } from './categorize';
 import type { IssueDetail } from './types';
 
@@ -53,6 +54,8 @@ export type VerifyDropKind = 'duplicate' | 'false-positive';
 export interface VerifyDrop {
   index: number;
   kind: VerifyDropKind;
+  /** For a duplicate: the index of the finding it repeats, which stays. */
+  duplicateOf?: number;
   reason: string;
 }
 
@@ -77,10 +80,12 @@ Your ONLY job is to identify findings that should be REMOVED from the report bec
 
 Be conservative. The deterministic analyzers are usually right. When in doubt, KEEP the finding. Do NOT drop a finding merely because it is low severity, niche, or you personally disagree with its importance — only drop genuine duplicates and genuine false positives.
 
-Never drop BOTH members of a duplicate pair — keep exactly one.
+Never drop BOTH members of a duplicate pair — keep exactly one. For a duplicate, give the index of the finding that stays in "duplicateOf"; keep the one with the higher severity.
+
+Only MEDIUM or LOW findings can be removed as false positives.
 
 Respond with ONLY a JSON object, no prose, in this exact shape:
-{"drop":[{"index":<number>,"kind":"duplicate"|"false-positive","reason":"<short reason, name the finding it duplicates when kind=duplicate>"}]}
+{"drop":[{"index":<number>,"kind":"duplicate","duplicateOf":<index of the finding that stays>,"reason":"<short reason>"},{"index":<number>,"kind":"false-positive","reason":"<short reason>"}]}
 If nothing should be dropped, respond with {"drop":[]}.`;
 
 function buildUserPrompt(req: VerifyRequest): string {
@@ -96,9 +101,11 @@ function buildUserPrompt(req: VerifyRequest): string {
  * Parse the model's reply into validated drop decisions. Pure and defensive:
  *   • tolerates prose / code fences around the JSON object,
  *   • keeps only entries whose index is in `validIndices`,
- *   • normalizes an unknown `kind` to "duplicate",
+ *   • skips an entry whose `kind` is missing or unknown (never guessed),
+ *   • keeps `duplicateOf` only when it is another valid index,
  *   • de-duplicates repeated indices,
  *   • returns [] on any structural problem.
+ * Whether a drop is applied is decided by {@link selectLlmDrops}.
  * Exported for unit testing.
  */
 export function parseVerifyResult(raw: string, validIndices: number[]): VerifyDrop[] {
@@ -115,19 +122,23 @@ export function parseVerifyResult(raw: string, validIndices: number[]): VerifyDr
   const drops = (parsed as { drop?: unknown })?.drop;
   if (!Array.isArray(drops)) return [];
   const valid = new Set(validIndices);
+  const isIndex = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && valid.has(v);
   const seen = new Set<number>();
   const out: VerifyDrop[] = [];
   for (const d of drops) {
-    const idx = (d as { index?: unknown })?.index;
-    if (typeof idx !== 'number' || !Number.isInteger(idx) || !valid.has(idx) || seen.has(idx)) continue;
-    const rawKind = (d as { kind?: unknown })?.kind;
-    const kind: VerifyDropKind = rawKind === 'false-positive' ? 'false-positive' : 'duplicate';
-    const reason =
-      typeof (d as { reason?: unknown })?.reason === 'string' ? (d as { reason: string }).reason.trim() : '';
+    const entry = (d ?? {}) as { index?: unknown; kind?: unknown; duplicateOf?: unknown; reason?: unknown };
+    const idx = entry.index;
+    if (!isIndex(idx) || seen.has(idx)) continue;
+    if (entry.kind !== 'duplicate' && entry.kind !== 'false-positive') continue;
+    const kind: VerifyDropKind = entry.kind;
+    const reason = typeof entry.reason === 'string' ? entry.reason.trim() : '';
     seen.add(idx);
     out.push({
       index: idx,
       kind,
+      ...(kind === 'duplicate' && isIndex(entry.duplicateOf) && entry.duplicateOf !== idx
+        ? { duplicateOf: entry.duplicateOf }
+        : {}),
       reason: reason || (kind === 'duplicate' ? 'duplicate of another finding' : 'likely false positive'),
     });
   }
@@ -163,6 +174,24 @@ export async function verifyFindings(req: VerifyRequest): Promise<VerifyDrop[]> 
   );
 }
 
+const SEVERITY_RANK: Record<string, number> = { critical: 4, high: 3, medium: 2, low: 1 };
+const severityRank = (severity: string | undefined) => SEVERITY_RANK[(severity ?? 'medium').toLowerCase()] ?? 2;
+const HIGH_RANK = 3;
+
+/** The check family a finding belongs to, for matching a duplicate with the finding it repeats. */
+function findingFamily(message: string, detail: Pick<IssueDetail, 'kind'>): string {
+  if (isVisualFinding(message, detail.kind)) return 'visual';
+  if (isAgenticFinding(message, detail.kind)) return 'agentic';
+  if (isAnalyticsFinding(message)) return 'analytics';
+  if (isNeverRefuteCheckFinding(message)) return 'site-checks';
+  return 'other';
+}
+
+/** CRITICAL / HIGH findings and the probe-based families Phase 3 never refutes. */
+function isProtectedFinding(message: string, detail: Pick<IssueDetail, 'severity' | 'kind'>): boolean {
+  return severityRank(detail.severity) >= HIGH_RANK || findingFamily(message, detail) !== 'other';
+}
+
 /**
  * May the AI review drop this finding as a false positive? Only a MEDIUM or LOW
  * finding from a check Phase 3 could re-check: never a CRITICAL / HIGH one, and
@@ -170,30 +199,65 @@ export async function verifyFindings(req: VerifyRequest): Promise<VerifyDrop[]> 
  * visual, agentic) — their evidence is not in the finding text the model sees.
  */
 export function mayDropAsFalsePositive(message: string, detail: Pick<IssueDetail, 'severity' | 'kind'>): boolean {
-  const severity = (detail.severity ?? 'medium').toLowerCase();
-  if (severity !== 'medium' && severity !== 'low') return false;
-  return (
-    !isVisualFinding(message, detail.kind) &&
-    !isAgenticFinding(message, detail.kind) &&
-    !isNeverRefuteCheckFinding(message)
-  );
+  return !isProtectedFinding(message, detail);
 }
 
-/** The verifier's drops split into the ones applied and the ones refused by {@link mayDropAsFalsePositive}. */
+type DropRow = { message: string; detail: IssueDetail; drop: VerifyDrop };
+
+/** The verifier's drops split into the ones applied and the ones refused, each refusal with its cause. */
 export interface LlmDropSelection {
-  applied: Array<{ message: string; detail: IssueDetail; drop: VerifyDrop }>;
-  refused: Array<{ message: string; detail: IssueDetail; drop: VerifyDrop }>;
+  applied: Array<DropRow & { keptMessage?: string }>;
+  refused: Array<DropRow & { why: string }>;
 }
 
-/** Map each drop back to its finding (`entries[drop.index]`) and keep only the allowed ones. Pure. */
+/**
+ * Map each drop back to its finding (`entries[drop.index]`) and keep only the
+ * allowed ones. Pure.
+ *   • false positive: only when {@link mayDropAsFalsePositive};
+ *   • duplicate: only with a `duplicateOf` naming another finding that stays —
+ *     not itself dropped — and, when the dropped one is CRITICAL / HIGH or from a
+ *     probe-based family, a kept finding of the same family and at least the same
+ *     severity. A finding kept for one duplicate is never dropped later, so of a
+ *     pair naming each other only the first drop is applied.
+ */
 export function selectLlmDrops(drops: VerifyDrop[], entries: ReadonlyArray<[string, IssueDetail]>): LlmDropSelection {
   const out: LlmDropSelection = { applied: [], refused: [] };
-  for (const drop of drops) {
+  const dropped = new Set<number>();
+  const keepers = new Set<number>();
+  const rows = drops.flatMap((drop) => {
     const entry = entries[drop.index];
-    if (!entry) continue;
-    const [message, detail] = entry;
-    const allowed = drop.kind === 'duplicate' || mayDropAsFalsePositive(message, detail);
-    (allowed ? out.applied : out.refused).push({ message, detail, drop });
+    return entry ? [{ message: entry[0], detail: entry[1], drop }] : [];
+  });
+  // False positives first: a duplicate whose kept finding is removed as a false positive is refused.
+  for (const row of rows.filter((r) => r.drop.kind === 'false-positive')) {
+    if (mayDropAsFalsePositive(row.message, row.detail)) {
+      dropped.add(row.drop.index);
+      out.applied.push(row);
+    } else out.refused.push({ ...row, why: 'AI called a CRITICAL / HIGH or probe-based finding a false positive' });
+  }
+  for (const row of rows.filter((r) => r.drop.kind === 'duplicate')) {
+    const { index, duplicateOf } = row.drop;
+    const kept = duplicateOf !== undefined ? entries[duplicateOf] : undefined;
+    if (duplicateOf === undefined || !kept || duplicateOf === index) {
+      out.refused.push({ ...row, why: 'duplicate without the finding it repeats' });
+      continue;
+    }
+    let why: string | null = null;
+    if (dropped.has(duplicateOf)) why = 'the finding it repeats is removed too';
+    else if (keepers.has(index)) why = 'another removed duplicate repeats this finding';
+    else if (
+      isProtectedFinding(row.message, row.detail) &&
+      (findingFamily(kept[0], kept[1]) !== findingFamily(row.message, row.detail) ||
+        severityRank(kept[1].severity) < severityRank(row.detail.severity))
+    )
+      why = 'the finding it repeats is a different check family or lower severity';
+    if (why) {
+      out.refused.push({ ...row, why });
+      continue;
+    }
+    dropped.add(index);
+    keepers.add(duplicateOf);
+    out.applied.push({ ...row, keptMessage: kept[0] });
   }
   return out;
 }

@@ -4,13 +4,15 @@
  */
 
 import { SEVERITY } from '../../constants';
+import { blockedResponseReason, isChallengeBody } from '../../utils/blocked-fetch';
 import type { Issue, SiteTextFileInfo } from '../../types';
 
 const FETCH_TIMEOUT_MS = 10000;
 const ONE_YEAR_MS = 365 * 24 * 60 * 60 * 1000;
 
 export interface TextFileFetch {
-  /** true = served, false = absent (non-2xx, HTML soft-404, cross-host redirect), undefined = network error */
+  /** true = served, false = absent (non-2xx, HTML soft-404, cross-host redirect), undefined = network
+   *  error, or a refusal / bot challenge (a blocked request says nothing about the file) */
   found: boolean | undefined;
   body: string;
   contentType: string;
@@ -35,6 +37,7 @@ export async function fetchTextFile(url: string): Promise<TextFileFetch> {
     return { found: undefined, body: '', contentType: '' };
   }
   const contentType = response.headers.get('content-type') ?? '';
+  if (blockedResponseReason(response.status, response.headers)) return { found: undefined, body: '', contentType };
   if (!response.ok) return { found: false, body: '', contentType };
   if (response.url) {
     try {
@@ -51,6 +54,7 @@ export async function fetchTextFile(url: string): Promise<TextFileFetch> {
   } catch {
     return { found: undefined, body: '', contentType };
   }
+  if (isChallengeBody(body)) return { found: undefined, body: '', contentType };
   if (looksLikeHtml(body, contentType)) return { found: false, body: '', contentType };
   return { found: true, body, contentType };
 }

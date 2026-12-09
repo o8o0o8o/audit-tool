@@ -5,6 +5,7 @@
  */
 
 import { THRESHOLDS } from '../constants';
+import { isBlockedStatus } from '../model/scan-quality';
 
 /** Minimal header accessor shared by fetch `Headers` and Playwright `response.headers()`. */
 export type HeaderSource = { get(name: string): string | null } | Record<string, string | undefined>;
@@ -62,6 +63,32 @@ export function isChallengeResponse(status: number | null | undefined, headers: 
   const server = header(headers, 'server')?.toLowerCase() ?? '';
   const blockingStatus = status === 403 || status === 429 || status === 503;
   return blockingStatus && (server.includes('cloudflare') || server.includes('vercel'));
+}
+
+/** Text that only a bot-protection page shows. Checked on small pages only: real pages mention these services too. */
+const CHALLENGE_BODY =
+  /just a moment\.\.\.|attention required! \| cloudflare|<title>client challenge<\/title>|\/_fs-ch-[a-z0-9]+\/|enable javascript to proceed|cf-browser-verification|_cf_chl_opt|px-captcha|perimeterx|captcha-delivery\.com|incapsula incident id|request unsuccessful\. incapsula|ddos-guard|sucuri website firewall|access denied[\s\S]{0,400}reference(?:&#32;|\s)(?:&#35;|#)|verifying you are human|checking your browser before|enable javascript and cookies to continue|pardon our interruption|are you a robot|bot verification/i;
+const CHALLENGE_MAX_BODY = 20_000;
+
+/** True when a (small) response body is a bot-protection page rather than the page asked for. */
+export function isChallengeBody(body: string | null | undefined): boolean {
+  return !!body && body.length < CHALLENGE_MAX_BODY && CHALLENGE_BODY.test(body);
+}
+
+/**
+ * Why a response says nothing about the page asked for, or null when it can be used as evidence.
+ * The site refused us (401/403/429, LinkedIn's 999), was briefly unavailable (503), or answered
+ * with a bot challenge (by its headers or, for a small body, by its text).
+ */
+export function blockedResponseReason(
+  status: number | null | undefined,
+  headers: HeaderSource | null | undefined,
+  body?: string | null,
+): string | null {
+  if (isChallengeResponse(status, headers)) return `bot challenge (HTTP ${status})`;
+  if (isBlockedStatus(status) || status === 503 || status === 999) return `the site refused the request (HTTP ${status})`;
+  if (isChallengeBody(body)) return `bot challenge page (HTTP ${status ?? 'unknown'})`;
+  return null;
 }
 
 export interface RetryableResponse {

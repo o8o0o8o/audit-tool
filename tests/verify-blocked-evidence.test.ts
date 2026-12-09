@@ -1,0 +1,274 @@
+/**
+ * A blocked request is never evidence: Phase 3 live verification and the Phase 4 competitor
+ * crawl treat a refusal (401/403/429/503/999) or a bot challenge as "not the page".
+ */
+import { describe, it, before, after, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+
+import { blockedResponseReason, isChallengeBody } from '../lib/utils/blocked-fetch';
+import {
+  brokenOutboundVerdict,
+  checkFindingSignals,
+  fetchText,
+  paginationFarPageVerdict,
+  verifyFindings,
+  type LiveSignals,
+  type ReportFinding,
+} from '../lib/phase3/live-verifier';
+import { SiteTextFilesAnalyzer } from '../lib/analyzers/seo/site-text-files-analyzer';
+import {
+  competitorHostKey,
+  competitorPageSkipReason,
+  uniqueCompetitorOrigins,
+} from '../lib/phase4/competitor-crawl';
+import { filterValidCompetitors } from '../lib/phase4/competitor-discovery';
+
+const CHALLENGE_HTML = '<html><head><title>Just a moment...</title></head><body>Checking your browser</body></html>';
+const realFetch = globalThis.fetch;
+
+void describe('blockedResponseReason', () => {
+  void it('refusal statuses, challenge headers and small challenge bodies are blocked', () => {
+    for (const status of [401, 403, 429, 503, 999]) assert.ok(blockedResponseReason(status, {}), String(status));
+    assert.match(blockedResponseReason(403, { server: 'cloudflare' }) ?? '', /bot challenge/);
+    assert.match(blockedResponseReason(200, { 'cf-mitigated': 'challenge' }) ?? '', /bot challenge/);
+    assert.match(blockedResponseReason(200, {}, CHALLENGE_HTML) ?? '', /bot challenge page/);
+  });
+
+  void it('a normal page, a 404 and a 500 are not blocked', () => {
+    assert.equal(blockedResponseReason(200, {}, '<html><title>Home</title></html>'), null);
+    assert.equal(blockedResponseReason(404, {}, 'Not found'), null);
+    assert.equal(blockedResponseReason(500, {}, 'oops'), null);
+  });
+
+  void it('a large real page that mentions a challenge phrase is not a challenge page', () => {
+    const big = `<html><body>${'word '.repeat(5000)} are you a robot? </body></html>`;
+    assert.equal(isChallengeBody(big), false);
+    assert.equal(isChallengeBody(CHALLENGE_HTML), true);
+  });
+});
+
+void describe('live verify: per-page checks on a blocked load', () => {
+  const challenge = {
+    url: 'https://x.com/a',
+    finalUrl: 'https://x.com/a',
+    status: 403,
+    blocked: 'bot challenge (HTTP 403)',
+    title: 'Just a moment...',
+    headers: { server: 'cloudflare' },
+  } as unknown as LiveSignals;
+
+  void it('a "Just a moment..." 403 does not refute "Title too long"', () => {
+    const r = checkFindingSignals('Title too long', challenge);
+    assert.equal(r.status, 'unverified');
+    assert.equal(r.code, 'blocked');
+  });
+
+  void it('nor confirms "Title too short"', () => {
+    const r = checkFindingSignals('Title too short', challenge);
+    assert.equal(r.status, 'unverified');
+    assert.equal(r.code, 'blocked');
+  });
+});
+
+void describe('live verify: broken outbound links', () => {
+  void it('confirms only 404/410 and 5xx; refusals and challenges stay unverified', () => {
+    for (const s of [404, 410, 500, 502]) assert.equal(brokenOutboundVerdict(s).status, 'confirmed', String(s));
+    for (const s of [401, 403, 405, 429, 999]) {
+      const r = brokenOutboundVerdict(s);
+      assert.equal(r.status, 'unverified', String(s));
+      assert.equal(r.code, 'blocked', String(s));
+    }
+    assert.equal(brokenOutboundVerdict(503, true).code, 'blocked');
+    assert.equal(brokenOutboundVerdict(200).status, 'unverified');
+  });
+});
+
+void describe('live verify: pagination far page', () => {
+  void it('refutes only on 404/410', () => {
+    assert.equal(paginationFarPageVerdict(404, 0).status, 'refuted');
+    assert.equal(paginationFarPageVerdict(410, 0).status, 'refuted');
+    for (const s of [400, 500, 502]) assert.equal(paginationFarPageVerdict(s, 0).status, 'unverified', String(s));
+    assert.equal(paginationFarPageVerdict(200, 10).status, 'confirmed');
+  });
+});
+
+void describe('live verify: fetchText', () => {
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+  });
+
+  const stub =
+    (routes: Record<string, () => Response>): typeof fetch =>
+    async (input) => {
+      const url = String(input instanceof Request ? input.url : input);
+      const make = routes[url];
+      return make ? make() : new Response('nope', { status: 404 });
+    };
+
+  void it('checks every redirect hop with the SSRF guard', async () => {
+    const f = stub({
+      'https://example.com/robots.txt': () =>
+        new Response(null, { status: 301, headers: { location: 'http://169.254.169.254/latest/meta-data' } }),
+      'http://169.254.169.254/latest/meta-data': () => new Response('secret'),
+    });
+    assert.equal(await fetchText('https://example.com/robots.txt', 5000, 1000, f), null);
+  });
+
+  void it('follows a redirect to a public host', async () => {
+    const f = stub({
+      'https://example.com/robots.txt': () =>
+        new Response(null, { status: 301, headers: { location: 'https://www.example.com/robots.txt' } }),
+      'https://www.example.com/robots.txt': () => new Response('Sitemap: https://www.example.com/s.xml'),
+    });
+    assert.equal(await fetchText('https://example.com/robots.txt', 5000, 1000, f), 'Sitemap: https://www.example.com/s.xml');
+  });
+
+  void it('caps the body read', async () => {
+    const f = stub({ 'https://example.com/robots.txt': () => new Response('a'.repeat(10_000)) });
+    assert.equal((await fetchText('https://example.com/robots.txt', 5000, 100, f))?.length, 100);
+  });
+
+  void it('a refusal or a challenge page is no robots.txt', async () => {
+    const f = stub({
+      'https://example.com/robots.txt': () => new Response(CHALLENGE_HTML, { status: 200 }),
+      'https://example.com/r2': () => new Response('User-agent: *', { status: 429 }),
+    });
+    assert.equal(await fetchText('https://example.com/robots.txt', 5000, 1000, f), null);
+    assert.equal(await fetchText('https://example.com/r2', 5000, 1000, f), null);
+  });
+});
+
+void describe('site text files: a blocked fetch is not a missing file', () => {
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+  });
+
+  void it('a 403 or a challenge page gives no "security.txt missing"', async () => {
+    for (const make of [
+      () => new Response('Forbidden', { status: 403 }),
+      () => new Response(CHALLENGE_HTML, { status: 200, headers: { 'content-type': 'text/html' } }),
+    ]) {
+      globalThis.fetch = (async () => make()) as typeof fetch;
+      const r = await SiteTextFilesAnalyzer.analyzeSecurityTxt('https://example.com');
+      assert.deepEqual(r.issues, []);
+      assert.equal(r.info.found, undefined);
+    }
+  });
+});
+
+void describe('Phase 4 competitors', () => {
+  void it('dedupes apex and www., trailing dots and case, and drops our own site', () => {
+    assert.equal(competitorHostKey('https://WWW.Example.com./blog'), 'example.com');
+    assert.deepEqual(
+      uniqueCompetitorOrigins(
+        ['www.rival.com', 'https://rival.com/blog', 'Rival.com.', 'https://www.oursite.com', 'other.io', 'ftp://bad'],
+        'https://oursite.com',
+        5,
+      ),
+      ['https://www.rival.com', 'https://other.io'],
+    );
+  });
+
+  void it('LLM discovery dedupes the same way', () => {
+    assert.deepEqual(filterValidCompetitors(['https://www.a.com', 'https://a.com', 'https://www.us.com'], 'us.com'), [
+      'https://www.a.com',
+    ]);
+  });
+
+  void it('skips non-2xx and challenge pages', () => {
+    assert.equal(competitorPageSkipReason(200, {}, '<html><title>Guide</title></html>'), null);
+    assert.equal(competitorPageSkipReason(404, {}, 'Not found'), 'HTTP 404');
+    assert.ok(competitorPageSkipReason(403, { server: 'cloudflare' }, CHALLENGE_HTML));
+    assert.ok(competitorPageSkipReason(200, {}, CHALLENGE_HTML));
+  });
+});
+
+void describe('live verify against a local site (browser)', () => {
+  let server: http.Server;
+  let base = '';
+  let flakyHits = 0;
+
+  before(async () => {
+    const html = (title: string) =>
+      `<html><head><title>${title}</title></head><body><main>content</main></body></html>`;
+    // path → [status, body, extra headers]
+    const route = (url: string): [number, string, Record<string, string>] => {
+      if (url === '/challenge-200') return [200, CHALLENGE_HTML, {}];
+      if (url.startsWith('/challenge')) return [403, CHALLENGE_HTML, { server: 'cloudflare' }];
+      if (url === '/long')
+        return [200, html('A very long page title that goes on and on well past the sixty character limit'), {}];
+      if (url === '/list/page/9999') return [500, html('Error'), {}];
+      if (url === '/blog/page/9999') return [404, html('Not found'), {}];
+      if (url === '/flaky') return [++flakyHits === 1 ? 500 : 200, html('Flaky'), {}];
+      if (url === '/down') return [500, html('Down'), {}];
+      if (url === '/linkedin') return [999, html('Refused'), {}];
+      return [200, html('Home page of the local test site'), {}];
+    };
+    server = http.createServer((req, res) => {
+      const [status, body, headers] = route(req.url ?? '/');
+      res.writeHead(status, { 'content-type': 'text/html', ...headers });
+      res.end(body);
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+
+  after(() => new Promise<void>((r) => server.close(() => r())));
+
+  const finding = (title: string, urls: string[], count = urls.length || 1): ReportFinding => ({
+    title,
+    severity: 'MEDIUM',
+    count,
+    exampleUrl: urls[0],
+    exampleUrls: urls,
+  });
+
+  void it('keeps findings on challenge pages unverified, never refuted or confirmed', async () => {
+    const { verdicts } = await verifyFindings(
+      [
+        finding('Title too long', [`${base}/challenge`]),
+        finding('Title too long', [`${base}/challenge-200`]),
+        finding('Duplicate title', [`${base}/challenge`, `${base}/challenge-b`], 2),
+        finding('Title too long', [`${base}/long`]),
+      ],
+      { timeoutMs: 10_000 },
+    );
+    const [blocked403, blocked200, dup, ok] = verdicts;
+    assert.equal(blocked403.status, 'unverified');
+    assert.equal(blocked403.reasonCode, 'blocked');
+    assert.equal(blocked200.status, 'unverified');
+    assert.equal(blocked200.reasonCode, 'blocked');
+    assert.equal(dup.status, 'unverified');
+    assert.equal(dup.reasonCode, 'blocked');
+    assert.equal(ok.status, 'confirmed');
+  });
+
+  void it('pagination refutes on 404 only; outbound links confirm only a dead or persistently failing link', async () => {
+    const { verdicts } = await verifyFindings(
+      [
+        finding(`Broken pagination: ${base}/list/page/{N}`, [`${base}/list`]),
+        finding(`Broken pagination: ${base}/blog/page/{N}`, [`${base}/blog`]),
+        finding(`Broken pagination: ${base}/challenge/page/{N}`, [`${base}/x`]),
+        finding('Broken outbound link', [`${base}/flaky`]),
+        finding('Broken outbound link', [`${base}/down`]),
+        finding('Broken outbound link', [`${base}/linkedin`]),
+        finding('Broken "next" pagination wastes crawl budget', [`${base}/challenge-list`]),
+      ],
+      { timeoutMs: 10_000 },
+    );
+    const [p500, p404, pBlocked, flaky, down, refused, nextProbe] = verdicts;
+    assert.equal(p500.status, 'unverified');
+    assert.equal(p404.status, 'refuted');
+    assert.equal(pBlocked.status, 'unverified');
+    assert.equal(pBlocked.reasonCode, 'blocked');
+    assert.equal(flaky.status, 'unverified');
+    assert.equal(down.status, 'confirmed');
+    assert.equal(refused.status, 'unverified');
+    assert.equal(refused.reasonCode, 'blocked');
+    // A challenge page has no "next" control; that must not read as healthy pagination.
+    assert.equal(nextProbe.status, 'unverified');
+    assert.equal(nextProbe.reasonCode, 'blocked');
+  });
+});

@@ -381,6 +381,7 @@ const REASON_LABELS: Record<VerdictReason, string> = {
   volatile: 'volatile signal',
   'site-level': 'site-level / cross-page',
   'plural-undersampled': 'plural finding undersampled',
+  blocked: 'site refused the re-fetch (blocked / bot challenge)',
   'llm-unsure': 'LLM could not decide',
   inconclusive: 'inconclusive',
 };
@@ -524,7 +525,9 @@ async function runLiveLlmStage(
     const message = titleToMessage.get(v.title) ?? titleToMessage.get(sanitizeProse(v.title));
     if (!message || decided.has(message)) continue;
     const signals = signalsByUrl.get(v.exampleUrl);
-    if (!signals) continue; // page wasn't fetched / didn't load → no evidence to send
+    // Page wasn't fetched / didn't load, or the site refused it / served a bot challenge → no
+    // evidence to send (a blocked request is never evidence, for the LLM either).
+    if (!signals || signals.blocked) continue;
     if (keyByIndex.includes(message)) continue; // one item per message
     const index = items.length;
     items.push({ index, message, example: v.exampleUrl, pageUrl: v.exampleUrl, signals: liveSignalsSnapshot(signals) });
@@ -611,6 +614,8 @@ async function verifyAnomaliesLive(
     return { status: e?.status ?? 0, finalUrl: e?.finalUrl ?? a.url, section: a.section, originalEvidence: a.evidence };
   };
   const titleByIndex = withUrl.map((a) => a.title);
+  // A page the site refused or answered with a bot challenge is not evidence: not sent to the LLM.
+  const notBlocked = (item: { index: number }): boolean => !evidence.get(withUrl[item.index].url)?.blocked;
 
   const injected = loadInjectedVerdicts(runDir);
   const verdictByIndex = new Map<number, { verdict: string; reason: string }>();
@@ -633,7 +638,7 @@ async function verifyAnomaliesLive(
         signals: signalsFor(a),
         image: shot ? { data: shot, mediaType: 'image/png' } : null,
       };
-    });
+    }).filter(notBlocked);
     console.log(`  … vision-verifying ${items.length} AI-discovered finding(s) via the API`);
     for (const lv of await llmVerifyFindingsVision(items, {
       cacheDir: path.join(runDir, 'cache', 'llm-anomaly-verify'),
@@ -649,7 +654,7 @@ async function verifyAnomaliesLive(
       example: `${a.evidence} — ${a.url}`,
       pageUrl: a.url,
       signals: signalsFor(a),
-    }));
+    })).filter(notBlocked);
     console.log(`  … verifying ${items.length} AI-discovered finding(s) via Claude CLI (signals-only, no screenshot)`);
     for (const lv of await claudeCliVerifyFindings(items, {
       cacheDir: path.join(runDir, 'cache', 'llm-anomaly-verify'),

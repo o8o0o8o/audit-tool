@@ -23,6 +23,8 @@ import { withSitemapMembership } from '../lib/orchestrators/audit-orchestrator';
 import { fullSitemapUrlList } from '../lib/seo-data';
 import { getIncomingLinkCount } from '../lib/utils';
 import { pickLoadMoreControl } from '../lib/analyzers/seo/pagination-analyzer';
+import { Soft404Analyzer, soft404HeadSignals, ERROR_TOKEN } from '../lib/analyzers/seo/soft-404-analyzer';
+import { parse } from 'node-html-parser';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -407,5 +409,38 @@ void describe('load-more control', () => {
   void it('the first real control wins over an earlier accordion "Show more"', () => {
     const accordion = { ...real, disclosure: true, hiddenHrefs: ['/faq'] };
     assert.equal(pickLoadMoreControl([accordion, real]), real);
+  });
+});
+
+// ─── 11. Soft 404: title and robots come from the served page ───────────────────
+
+void describe('soft 404 signals in a real crawl', () => {
+  const html =
+    '<html><head><title>Page not found | Site</title><meta name="robots" content="noindex"></head><body><h1>Sorry</h1></body></html>';
+
+  void it('reads the title and meta robots from the parsed page, not the still-empty page record', () => {
+    assert.deepEqual(soft404HeadSignals(parse(html) as never, { url: 'https://s.test/x' } as PageInfo), {
+      title: 'Page not found | Site',
+      robots: 'noindex',
+    });
+  });
+
+  void it('a fresh page record (as the crawler passes it) still gets the title and noindex signals', async () => {
+    const chromePage = { evaluate: async (_fn: unknown, arg?: unknown) => (arg !== undefined ? false : 'Sorry.') };
+    const r = await Soft404Analyzer.analyze(chromePage as never, parse(html) as never, 'https://s.test/x', {
+      url: 'https://s.test/x',
+      status: 200,
+      contentQuality: { wordCount: 2 },
+    } as unknown as PageInfo);
+    assert.equal(r.soft404Data.isSoft404, true);
+    assert.ok(r.soft404Data.signals.some((s) => s.startsWith('Title contains 404 indicator')));
+    assert.ok(r.soft404Data.signals.includes('Page has noindex combined with error signals'));
+  });
+
+  void it('error blocks match whole class tokens, not hashes or form-error spans', () => {
+    for (const t of ['error-404', 'page-404', 'error404', 'not-found', 'notfound', 'page-not-found', 'error-page'])
+      assert.ok(ERROR_TOKEN.test(t), t);
+    for (const t of ['css-1a404b', 'x404', 'error-message', 'not-found-icon', 'sc-404abc'])
+      assert.ok(!ERROR_TOKEN.test(t), t);
   });
 });

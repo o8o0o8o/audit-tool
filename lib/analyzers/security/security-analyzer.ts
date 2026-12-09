@@ -8,6 +8,13 @@ interface InsecureCookieDetail {
   sameSite?: string;
 }
 
+/** A cookie that likely holds a session or credential, so it should be HttpOnly. CSRF tokens are not. */
+export function isSensitiveCookieName(name: string): boolean {
+  const n = name.toLowerCase();
+  if (/csrf|xsrf/.test(n)) return false;
+  return n.includes('session') || n.includes('auth') || n.includes('token');
+}
+
 class SecurityAnalyzer {
   static async analyzeSecurity(
     chromePage: ChromePage,
@@ -56,7 +63,17 @@ class SecurityAnalyzer {
     // 2. Check cookies for security attributes
     // Use a Set to track unique insecure cookies (by name+domain) to avoid double-counting
     const insecureCookieSet = new Set();
-    const cookies = await chromePage.context().cookies();
+    // Only cookies the browser sends to this page's own URL. The crawl shares one browser
+    // context, so the whole jar also holds every third-party domain's cookies and those of
+    // other hosts visited earlier, which this page's server neither set nor controls.
+    let pageUrl = url;
+    try {
+      const current = chromePage.url();
+      if (/^https?:/.test(current)) pageUrl = current;
+    } catch {
+      /* keep the crawled URL */
+    }
+    const cookies = await chromePage.context().cookies([pageUrl]);
 
     for (const cookie of cookies) {
       const cookieKey = `${cookie.name}@${cookie.domain}`;
@@ -67,11 +84,9 @@ class SecurityAnalyzer {
         issues.push('missing Secure flag');
       }
 
-      // Check HttpOnly for session/auth cookies
-      const isSensitiveCookie =
-        cookie.name.toLowerCase().includes('session') ||
-        cookie.name.toLowerCase().includes('auth') ||
-        cookie.name.toLowerCase().includes('token');
+      // Check HttpOnly for session/auth cookies. A CSRF token cookie (XSRF-TOKEN, csrftoken)
+      // is read by the page's JavaScript by design (double-submit pattern), so it is not one.
+      const isSensitiveCookie = isSensitiveCookieName(cookie.name);
       if (!cookie.httpOnly && isSensitiveCookie) {
         issues.push('missing HttpOnly flag on sensitive cookie');
       }

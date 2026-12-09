@@ -31,7 +31,10 @@ export interface ReportHeaderOptions {
   scope: string[];
 }
 
-/** Crawl count tiles: Successful + With Errors always sum to Pages Crawled; load failures are listed apart. */
+/**
+ * Crawl count tiles: Successful + With Errors always sum to Pages Crawled; load failures and
+ * redirect/file records (not pages) are listed apart. Same numbers as `pageCountsLine`.
+ */
 export function pageCountStats(counts: PageCounts): HeaderStat[] {
   return [
     { label: 'Pages Crawled', value: counts.crawled },
@@ -40,6 +43,7 @@ export function pageCountStats(counts: PageCounts): HeaderStat[] {
     ...(counts.failedToLoad > 0
       ? [{ label: 'Failed to load', value: counts.failedToLoad, tone: '--color-warning' }]
       : []),
+    ...(counts.redirectsOrFiles > 0 ? [{ label: 'Redirects/files', value: counts.redirectsOrFiles }] : []),
   ];
 }
 

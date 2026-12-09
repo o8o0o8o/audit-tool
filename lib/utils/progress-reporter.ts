@@ -252,12 +252,12 @@ class ProgressReporter {
     console.log('CRAWL COMPLETE');
     console.log('═'.repeat(50));
     console.log(`Total URLs:      ${stats.total}`);
-    console.log(`Processed:       ${stats.processed}`);
+    console.log(`URLs processed:  ${stats.processed}`);
     console.log(`  ✓ Succeeded:   ${stats.succeeded} (${successRate}%)`);
     console.log(`  ✗ Failed:      ${stats.failed}`);
     console.log(`  ⊘ Skipped:     ${stats.skipped}`);
     console.log(`Duration:        ${stats.elapsedFormatted}`);
-    console.log(`Avg Rate:        ${stats.rate} pages/sec${speedRating}`);
+    console.log(`Avg Rate:        ${stats.rate} URLs/sec${speedRating}`);
     if (memInfo) console.log(memInfo);
     console.log('═'.repeat(50) + '\n');
 

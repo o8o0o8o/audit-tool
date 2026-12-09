@@ -7,7 +7,13 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { parse } from 'node-html-parser';
 import { CRAWL_SETTINGS, SEVERITY } from '../../constants';
-import { removeTrailingSlash, hasRobotsDirective, getPaginationSeriesKey, shortenUrl, createSafeFilename } from '../../utils';
+import {
+  removeTrailingSlash,
+  hasRobotsDirective,
+  getPaginationSeriesKey,
+  shortenUrl,
+  createSafeFilename,
+} from '../../utils';
 import type { ChromePage, ParsedPage, Issue, PageInfo, PaginationProbeResult } from '../../types';
 
 /** Query parameters (lowercased) that carry the page number or offset of a paginated list. */
@@ -86,6 +92,33 @@ export function isRevealOnly(hiddenHrefs: string[], servedHtml: string): boolean
       .map((a) => a.getAttribute('href') ?? ''),
   );
   return hiddenHrefs.every((h) => served.has(h));
+}
+
+/** What the page says about one "Load more"-like control. */
+export interface LoadMoreCandidate {
+  visible: boolean;
+  /** A link to a different URL (a listing page, page 2): navigation that crawlers can follow. */
+  navigatesAway: boolean;
+  /** aria-expanded, inside details/summary, or in an accordion/FAQ/collapse block. */
+  disclosure: boolean;
+  /** Largest number of repeated sibling items (same tag and first class) near the control. */
+  listItems: number;
+  hiddenHrefs: string[];
+}
+
+/** Repeated items a list needs next to the control before it counts as load-more. */
+export const LOAD_MORE_MIN_LIST_ITEMS = 3;
+
+/**
+ * The first candidate that is a real load-more control: shown on the page, not
+ * a link to another URL, not a disclosure toggle ("Show more" in an accordion or
+ * a text expander), and next to a list of repeated items. Null when none is.
+ */
+export function pickLoadMoreControl(candidates: LoadMoreCandidate[]): LoadMoreCandidate | null {
+  return (
+    candidates.find((c) => c.visible && !c.navigatesAway && !c.disclosure && c.listItems >= LOAD_MORE_MIN_LIST_ITEMS) ??
+    null
+  );
 }
 
 /** Only small numbers, to avoid false positives on product/article IDs. */
@@ -526,57 +559,104 @@ class PaginationAnalyzer {
   }
 
   /**
-   * Detect "Load More" buttons
+   * Detect a "Load More" control: collects facts about each candidate in the
+   * page, then `pickLoadMoreControl` decides.
    * @private
    */
-  static async #detectLoadMore(chromePage: ChromePage) {
+  static async #detectLoadMore(chromePage: ChromePage): Promise<{ detected: boolean; hiddenHrefs: string[] }> {
     try {
-      return await chromePage.evaluate(() => {
-        const loadMoreSelectors = [
-          'button:contains("Load More")',
-          'button:contains("Show More")',
-          'a:contains("Load More")',
-          '.load-more',
-          '.show-more',
-          '[data-load-more]',
-          '[class*="load-more"]',
-          '[class*="show-more"]',
-        ];
+      const candidates = await chromePage.evaluate(() => {
+        const TEXT = /\b(load|show|view|see)\s+more\b/i;
+        const CLASS = /(^|[-_ ])(load|show)[-_]?more($|[-_ ])/i;
+        const pageUrl = location.href.split('#')[0];
+        const nodes = Array.from(
+          document.querySelectorAll(
+            'button, a, [role="button"], [data-load-more], [class*="load-more"], [class*="show-more"]',
+          ),
+        ).filter((el) => {
+          const text = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
+          return (
+            (text.length <= 40 && TEXT.test(text)) ||
+            el.hasAttribute('data-load-more') ||
+            CLASS.test(typeof el.className === 'string' ? el.className : '')
+          );
+        });
 
-        // Custom contains selector since :contains isn't standard
-        const buttons = document.querySelectorAll('button, a.btn, a.button');
-        for (const btn of buttons) {
-          const text = btn.textContent.toLowerCase();
-          if (
-            text.includes('load more') ||
-            text.includes('show more') ||
-            text.includes('view more') ||
-            text.includes('see more')
-          ) {
-            return { detected: true, text: btn.textContent.trim(), hiddenHrefs: hiddenSiblingLinks(btn) };
+        return nodes.slice(0, 20).map((el) => {
+          const html = el as HTMLElement;
+          const style = getComputedStyle(html);
+          const rect = html.getBoundingClientRect();
+          const visible =
+            rect.width > 0 &&
+            rect.height > 0 &&
+            style.visibility !== 'hidden' &&
+            style.display !== 'none' &&
+            style.opacity !== '0';
+
+          // A link to another URL (a listing page, the next page) is navigation, not load-more.
+          let navigatesAway = false;
+          const anchor = el.closest('a[href]');
+          if (anchor) {
+            const raw = (anchor.getAttribute('href') ?? '').trim();
+            if (raw && !raw.startsWith('#') && !/^javascript:/i.test(raw)) {
+              try {
+                navigatesAway = new URL(raw, pageUrl).href.split('#')[0] !== pageUrl;
+              } catch {
+                navigatesAway = false;
+              }
+            }
           }
-        }
 
-        // Check class-based selectors
-        for (const selector of loadMoreSelectors.slice(4)) {
-          const el = document.querySelector(selector);
-          if (el) {
-            return { detected: true, hiddenHrefs: hiddenSiblingLinks(el) };
+          // aria-expanded marks a disclosure; aria-controls alone does not: an accessible
+          // "Load more" points at the list it adds to (`aria-controls="results"`).
+          // A toggle that switches to "Show less" (`data-shrink-label="Show less"`) reveals and
+          // hides items already on the page.
+          const showLessLabel = Array.from(el.attributes).some((a) =>
+            /^\s*(?:show|see|view)\s+less\s*$/i.test(a.value),
+          );
+          const disclosure =
+            showLessLabel ||
+            el.hasAttribute('aria-expanded') ||
+            !!el.closest('details, summary') ||
+            !!el.closest(
+              '[class*="accordion" i], [class*="faq" i], [class*="collapse" i], [class*="read-more" i], [class*="readmore" i]',
+            );
+
+          // Repeated sibling items near the control: a list of cards or posts.
+          let listItems = 0;
+          let node: Element | null = el;
+          for (let depth = 0; depth < 4 && node?.parentElement; depth++) {
+            const parent: Element = node.parentElement;
+            for (const box of [parent, ...Array.from(parent.children)]) {
+              if (box === node) continue;
+              const counts = new Map<string, number>();
+              for (const child of Array.from(box.children)) {
+                const cls = typeof child.className === 'string' ? child.className.trim().split(/\s+/)[0] : '';
+                // Layout wrappers without a class are not list items; list items and articles are.
+                if (!cls && child.tagName !== 'LI' && child.tagName !== 'ARTICLE') continue;
+                const key = `${child.tagName}.${cls}`;
+                counts.set(key, (counts.get(key) ?? 0) + 1);
+              }
+              for (const n of counts.values()) listItems = Math.max(listItems, n);
+            }
+            if (listItems >= 3) break;
+            node = parent;
           }
-        }
 
-        return { detected: false, hiddenHrefs: [] as string[] };
+          // Links in the control's section that are in the DOM but not shown yet (a "reveal" control).
+          const section = el.closest('section, main, [class*="list"], [class*="grid"]') ?? el.parentElement;
+          const hiddenHrefs = section
+            ? Array.from(section.querySelectorAll('a[href]'))
+                .filter((x) => (x as HTMLElement).offsetParent === null && x.getAttribute('href') !== '#')
+                .map((x) => x.getAttribute('href') ?? '')
+                .filter(Boolean)
+            : [];
 
-        /** Links in the button's section that are in the DOM but not shown yet (a "reveal" button). */
-        function hiddenSiblingLinks(btn: Element): string[] {
-          const section = btn.closest('section, main, [class*="list"], [class*="grid"]') ?? btn.parentElement;
-          if (!section) return [];
-          return Array.from(section.querySelectorAll('a[href]'))
-            .filter((a) => (a as HTMLElement).offsetParent === null && a.getAttribute('href') !== '#')
-            .map((a) => a.getAttribute('href') ?? '')
-            .filter(Boolean);
-        }
+          return { visible, navigatesAway, disclosure, listItems, hiddenHrefs };
+        });
       });
+      const picked = pickLoadMoreControl(candidates);
+      return picked ? { detected: true, hiddenHrefs: picked.hiddenHrefs } : { detected: false, hiddenHrefs: [] };
     } catch {
       return { detected: false, hiddenHrefs: [] as string[] };
     }
@@ -588,9 +668,7 @@ class PaginationAnalyzer {
    * static URL, or null for JS-driven controls like buttons / `href="#"`).
    * @private
    */
-  static async #detectNextControl(
-    chromePage: ChromePage,
-  ): Promise<{ found: boolean; href: string | null }> {
+  static async #detectNextControl(chromePage: ChromePage): Promise<{ found: boolean; href: string | null }> {
     try {
       return await chromePage.evaluate(() => {
         // Ordered by specificity. rel=next is handled separately by the caller.
@@ -741,7 +819,13 @@ class PaginationAnalyzer {
 
       const nextEnabled = async () =>
         probePage!.evaluate(() => {
-          const sels = ['a[rel="next"]', 'a.next', '[class*="pagination"] a.next', 'a[aria-label*="next" i]', 'button[aria-label*="next" i]'];
+          const sels = [
+            'a[rel="next"]',
+            'a.next',
+            '[class*="pagination"] a.next',
+            'a[aria-label*="next" i]',
+            'button[aria-label*="next" i]',
+          ];
           for (const s of sels) {
             try {
               const el = document.querySelector(s) as HTMLElement | null;
@@ -766,7 +850,13 @@ class PaginationAnalyzer {
 
       const clickNext = async () =>
         probePage!.evaluate(() => {
-          const sels = ['a[rel="next"]', 'a.next', '[class*="pagination"] a.next', 'a[aria-label*="next" i]', 'button[aria-label*="next" i]'];
+          const sels = [
+            'a[rel="next"]',
+            'a.next',
+            '[class*="pagination"] a.next',
+            'a[aria-label*="next" i]',
+            'button[aria-label*="next" i]',
+          ];
           let el: HTMLElement | null = null;
           for (const s of sels) {
             try {
@@ -839,7 +929,14 @@ class PaginationAnalyzer {
       }
 
       const controlPersists = await nextEnabled();
-      const suspectedInfinite = isSuspectedInfinitePagination({ clicks, controlPersists, urlAdvanced, emptyAfterClick, contentChanged, duplicateStreak });
+      const suspectedInfinite = isSuspectedInfinitePagination({
+        clicks,
+        controlPersists,
+        urlAdvanced,
+        emptyAfterClick,
+        contentChanged,
+        duplicateStreak,
+      });
 
       if (clicks > 1) await snap(`step-2-after-${clicks}-clicks`);
 
@@ -909,7 +1006,6 @@ class PaginationAnalyzer {
         ) {
           infiniteScrollUrls.push(url);
         }
-
       }
     }
 

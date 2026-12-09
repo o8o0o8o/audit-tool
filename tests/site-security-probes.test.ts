@@ -221,6 +221,7 @@ void test('CorsProbe: credentialed reflection => HIGH; plain reflection => LOW',
       'https://api.example.com/me': reflect(true),
       'https://api.example.com/public': reflect(false),
     }),
+    ['.example.com'], // the crawl saw cookies on the site
   );
   const high = r.issues.find((i) => i.message === 'CORS reflects arbitrary origins with credentials');
   const low = r.issues.find((i) => i.message === 'CORS reflects arbitrary origins');

@@ -32,6 +32,7 @@ import { escapeHtml } from '../../reports/html-utils';
 import type { Issue } from '../../types';
 import { defaultHttpFetcher, plural, type HttpProbeFetcher } from '../site-checks/http-probe';
 import type { SiteCheckResult } from '../site-checks/site-checks-types';
+import { isPlaceholderTagId } from './analytics-tracking-analyzer';
 
 export const GTM_MAX_CONTAINERS = 3;
 export const GTM_FETCH_TIMEOUT_MS = 15_000;
@@ -314,11 +315,12 @@ export function isEmptyStub(body: string): boolean {
   }
 }
 
+/** Valid container IDs, deduped; placeholders from snippets (GTM-XXXXXXX) are dropped, so they never "fail to load". */
 export function normalizeGtmIds(ids: string[]): string[] {
   const out = new Set<string>();
   for (const raw of ids) {
     const id = raw.trim().toUpperCase();
-    if (/^GTM-[A-Z0-9]{4,12}$/.test(id)) out.add(id);
+    if (/^GTM-[A-Z0-9]{4,12}$/.test(id) && !isPlaceholderTagId(id)) out.add(id);
   }
   return [...out];
 }

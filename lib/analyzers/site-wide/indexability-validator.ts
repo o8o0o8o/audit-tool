@@ -152,6 +152,7 @@ class IndexabilityValidator {
         message: `Pages in sitemap are marked noindex`,
         detail: `${noindexInSitemap.length} page(s) are listed in sitemap but have noindex directive${moreCount}:<ul>${urlList}</ul>`,
         severity: SEVERITY.CRITICAL,
+        pages: noindexInSitemap.length,
       });
     }
 
@@ -173,6 +174,7 @@ class IndexabilityValidator {
         message: `Indexable pages missing from sitemap`,
         detail: `${indexableNotInSitemap} indexable page(s) are not listed in the sitemap`,
         severity: SEVERITY.HIGH,
+        pages: indexableNotInSitemap,
       });
     }
 
@@ -190,6 +192,7 @@ class IndexabilityValidator {
           message: `Pages with HTTP ${statusCode} errors`,
           detail: `${urls.length} page(s) return HTTP ${statusCode}${moreCount}.${patternNote}<ul>${urlList}</ul>`,
           severity: statusCode >= 500 ? SEVERITY.CRITICAL : SEVERITY.HIGH,
+          pages: urls.length,
         });
       }
     }
@@ -200,6 +203,7 @@ class IndexabilityValidator {
         message: `Many pages with non-self-referencing canonicals`,
         detail: `${stats.canonicalConflicts.length} page(s) have canonical tags pointing to different URLs. This may indicate duplicate content issues.`,
         severity: SEVERITY.MEDIUM,
+        pages: stats.canonicalConflicts.length,
       });
     }
 
@@ -212,6 +216,7 @@ class IndexabilityValidator {
         message: `Pages have nofollow directive`,
         detail: `${stats.nofollowPages.length} page(s) have nofollow in meta robots${moreCount}:<ul>${urlList}</ul>`,
         severity: SEVERITY.MEDIUM,
+        pages: stats.nofollowPages.length,
       });
     }
 
@@ -222,6 +227,7 @@ class IndexabilityValidator {
         message: `Pages require authentication`,
         detail: `${stats.authRequired.length} page(s) require authentication and cannot be crawled:<ul>${urlList}</ul>`,
         severity: SEVERITY.CRITICAL,
+        pages: stats.authRequired.length,
       });
     }
 

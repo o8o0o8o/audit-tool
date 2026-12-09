@@ -5,7 +5,9 @@
 
 import { stripIssueSeverity } from '../../utils';
 import { escapeHtml, makeUrlClickable } from '../html-utils';
+import { computePageCounts, pageCountsLine, sitemapUrlsLoaded } from '../../utils/page-counts';
 import { extractAnalysis, extractBySeverity } from '../data-processor';
+import { isSitemapEntry } from './executive-summary';
 import type { PageInfo, ReportSectionData } from '../../types';
 
 /**
@@ -25,7 +27,7 @@ function getConfigInfo(data: ReportSectionData) {
         ${getRobotsCard(jsonData)}
         ${getSitemapsCard(jsonData)}
         ${getIssuesCard(jsonData)}
-        ${getCoverageCard(jsonData, pages)}
+        ${getCoverageCard(jsonData, pages, data.pageData?.pages, data.pageData?.byError)}
       </div>
       ${getAuditConfigCard(jsonData)}
       ${getAnalysisConfigCard(jsonData)}
@@ -104,9 +106,7 @@ function getSitemapsCard(jsonData: Record<string, unknown>) {
   const totalUrls = (sitemaps.total ?? 0) as number;
 
   // Get list of individual sitemaps (not the aggregated data)
-  const individualSitemaps = Object.keys(sitemaps).filter(
-    (key) => key !== 'urls' && key !== 'total' && typeof sitemaps[key] === 'object',
-  );
+  const individualSitemaps = Object.keys(sitemaps).filter((key) => isSitemapEntry(sitemaps, key));
 
   const analysisData = extractAnalysis(jsonData);
   const overallIssues = (analysisData.overall ?? []) as unknown[];
@@ -231,32 +231,42 @@ function getIssuesCard(jsonData: Record<string, unknown>) {
 }
 
 /**
- * Generate the crawl coverage card
+ * Generate the crawl coverage card: how many sitemap URLs loaded as a page
+ * (a 200 page record under that URL), and the page counts every report shows.
  */
-function getCoverageCard(jsonData: Record<string, unknown>, pages: PageInfo[]) {
+function getCoverageCard(
+  jsonData: Record<string, unknown>,
+  pages: PageInfo[],
+  pageMap: Record<string, PageInfo> | undefined,
+  byError: Record<string, unknown> | undefined,
+) {
   const sitemapData = (jsonData.sitemaps ?? {}) as Record<string, unknown>;
   const sitemapTotal = (sitemapData.total ?? 0) as number;
-  const pagesCrawled = pages.length;
-  const notCrawled = sitemapTotal - pagesCrawled;
+  const records = pageMap ?? Object.fromEntries(pages.map((p) => [p.url, p]));
+  const counts = computePageCounts(records, byError ?? {});
+  const sitemapLoaded = sitemapUrlsLoaded(sitemapData.urls as Record<string, unknown> | undefined, records);
+  const notLoaded = Math.max(0, sitemapTotal - sitemapLoaded);
 
-  if (notCrawled <= 0) {
+  if (notLoaded === 0) {
     return `
       <div class="info-card success">
         <h3>Crawl Coverage</h3>
-        <p style="color: var(--color-success);">All URLs from sitemap were successfully crawled</p>
-        <p><span class="label">Sitemap URLs:</span> ${sitemapTotal}</p>
-        <p><span class="label">Pages Crawled:</span> ${pagesCrawled}</p>
+        <p style="color: var(--color-success);">${sitemapTotal > 0 ? 'Every sitemap URL loaded as a page' : 'No sitemap URLs to check'}</p>
+        <p><span class="label">Sitemap URLs:</span> ${sitemapTotal.toLocaleString()}</p>
+        <p><span class="label">Pages:</span> ${escapeHtml(pageCountsLine(counts))}</p>
       </div>
     `;
   }
 
-  const coveragePercent = ((pagesCrawled / sitemapTotal) * 100).toFixed(1);
-  const cardClass = notCrawled > sitemapTotal * 0.1 ? 'error' : 'warning';
+  const coveragePercent = sitemapTotal > 0 ? ((sitemapLoaded / sitemapTotal) * 100).toFixed(1) : '0.0';
+  const cardClass = notLoaded > sitemapTotal * 0.1 ? 'error' : 'warning';
 
-  // Find URLs in sitemap but not in crawled pages
-  const sitemapUrls = new Set(Object.keys((sitemapData.urls ?? {}) as Record<string, unknown>));
-  const crawledUrls = new Set(pages.map((p) => p.url));
-  const missingUrls = Array.from(sitemapUrls).filter((url) => !crawledUrls.has(url));
+  // Sitemap URLs with no 200 page record: never crawled, an error response, or a redirect.
+  const ok = (url: string) => {
+    const p = records[url];
+    return !!p && !p.redirectOnly && !p.nonHtml && Number(p.status ?? p.statusCode) === 200;
+  };
+  const missingUrls = Object.keys((sitemapData.urls ?? {}) as Record<string, unknown>).filter((url) => !ok(url));
   const showUrls = missingUrls.slice(0, 10);
 
   const missingUrlsHtml =
@@ -264,7 +274,7 @@ function getCoverageCard(jsonData: Record<string, unknown>, pages: PageInfo[]) {
       ? `
     <details style="margin-top: 8px;">
       <summary style="cursor: pointer; color: var(--color-info); font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold);">
-        Show ${missingUrls.length} missing URL(s)
+        Show ${missingUrls.length} sitemap URL(s) that did not load
       </summary>
       <ul style="margin-top: 8px; font-size: var(--font-size-xs); max-height: 200px; overflow-y: auto;">
         ${showUrls.map((url) => `<li style="word-break: break-all; margin: 4px 0;">${makeUrlClickable(url)}</li>`).join('')}
@@ -277,13 +287,12 @@ function getCoverageCard(jsonData: Record<string, unknown>, pages: PageInfo[]) {
   return `
     <div class="info-card ${cardClass}">
       <h3>Crawl Coverage</h3>
-      <p><span class="label">Coverage:</span> ${coveragePercent}%</p>
+      <p><span class="label">Coverage:</span> ${coveragePercent}% of sitemap URLs loaded</p>
       <p><span class="label">Sitemap URLs:</span> ${sitemapTotal.toLocaleString()}</p>
-      <p><span class="label">Pages Crawled:</span> ${pagesCrawled.toLocaleString()}</p>
-      <p><span class="label" style="color: var(--color-warning);">Not Crawled:</span> ${notCrawled.toLocaleString()}</p>
+      <p><span class="label">Pages:</span> ${escapeHtml(pageCountsLine(counts))}</p>
+      <p><span class="label" style="color: var(--color-warning);">Sitemap URLs not loaded:</span> ${notLoaded.toLocaleString()}</p>
       <p style="margin-top: 8px; font-size: var(--font-size-xs); color: var(--color-text-muted);">
-        ${notCrawled} URL(s) from the sitemap were not successfully crawled.
-        This may be due to errors, timeouts, or redirects.
+        ${notLoaded} URL(s) from the sitemap did not load as a page: they returned an error, redirected, or were not crawled.
       </p>
       ${missingUrlsHtml}
     </div>

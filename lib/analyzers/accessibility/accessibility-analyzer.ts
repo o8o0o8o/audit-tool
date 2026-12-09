@@ -125,6 +125,69 @@ class AccessibilityAnalyzer {
         'treeitem',
       ];
 
+      // Accessible-name rules, the in-page copy of the agentic check's (`agentic-checks.ts`
+      // hasAccessibleName / formFieldNameSource); keep the two in step. A name comes from
+      // aria-labelledby, aria-label, the element's text, a named image or icon inside it
+      // (<img alt>, <svg role="img" aria-label>, an <svg><title>), or title.
+      const filled = (v: string | null | undefined) => !!v && v.trim() !== '';
+      const labelledBy = (el: Element) =>
+        (el.getAttribute('aria-labelledby') ?? '')
+          .trim()
+          .split(/\s+/)
+          .filter(Boolean)
+          .some((id) => {
+            const ref = document.getElementById(id);
+            if (!ref) return false;
+            if (filled(ref.textContent) || filled(ref.getAttribute('aria-label'))) return true;
+            return Array.from(ref.querySelectorAll('img[alt]')).some((img) => filled(img.getAttribute('alt')));
+          });
+      const namedGraphic = (g: Element) => {
+        if (g.tagName === 'IMG') return filled(g.getAttribute('alt')) || filled(g.getAttribute('aria-label'));
+        if (filled(g.getAttribute('aria-label')) || filled(g.getAttribute('title')) || labelledBy(g)) return true;
+        return Array.from(g.children).some((c) => c.tagName.toLowerCase() === 'title' && filled(c.textContent));
+      };
+      // Text that names a control: aria-hidden subtrees and SVG content left out (screen
+      // readers skip the first; an icon's <title> names it only as a graphic).
+      const nameText = (el: Element): string =>
+        Array.from(el.childNodes)
+          .map((c) => {
+            if (c.nodeType === Node.TEXT_NODE) return c.textContent ?? '';
+            const e = c as Element;
+            if (e.getAttribute?.('aria-hidden') === 'true' || e.tagName?.toLowerCase() === 'svg') return '';
+            return e.nodeType === Node.ELEMENT_NODE ? nameText(e) : '';
+          })
+          .join('');
+      const ariaHiddenWithin = (g: Element, control: Element) => {
+        for (let n: Element | null = g; n && n !== control; n = n.parentElement) {
+          if (n.getAttribute('aria-hidden') === 'true') return true;
+        }
+        return false;
+      };
+      const hasName = (el: Element) =>
+        filled(el.getAttribute('aria-label')) ||
+        labelledBy(el) ||
+        filled(nameText(el)) ||
+        Array.from(el.querySelectorAll('img, svg, [role="img"]')).some(
+          (g) => !ariaHiddenWithin(g, el) && namedGraphic(g),
+        ) ||
+        filled(el.getAttribute('title'));
+      const HONEYPOT_NAME =
+        /(^|[\s_-])(hp|honeypot|honey[-_]?pot|bot[-_]?field|_?gotcha|ohnohoney|leave[-_]?blank)([\s_-]|$)/i;
+      /** A field no visitor meets: not rendered, aria-hidden, in a <template>, or a spam trap. */
+      const unseenField = (input: Element) => {
+        if (input.closest('[aria-hidden="true"], template, [inert]')) return true;
+        if (input.getClientRects().length === 0) return true; // display:none, or inside a hidden ancestor
+        if (getComputedStyle(input).visibility === 'hidden') return true;
+        if (HONEYPOT_NAME.test(`${input.getAttribute('name') ?? ''} ${input.id}`)) return true;
+        if (input.getAttribute('tabindex') === '-1') {
+          const r = input.getBoundingClientRect();
+          if (r.right <= 0 || r.bottom <= 0 || r.left >= window.innerWidth + 1000) return true;
+        }
+        return false;
+      };
+      /** Input types named by their value or alt text, not a <label>. */
+      const BUTTON_INPUTS = ['submit', 'button', 'reset', 'image'];
+
       // Check language attribute
       const htmlEl = document.documentElement;
       analysis.language.hasLangAttribute = htmlEl.hasAttribute('lang');
@@ -154,9 +217,7 @@ class AccessibilityAnalyzer {
       for (const el of roleElements) {
         const role = el.getAttribute('role');
         if (interactiveRoles.includes(role!)) {
-          const hasLabel =
-            el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby') || el.textContent.trim() !== '';
-          if (!hasLabel) {
+          if (!hasName(el)) {
             analysis.aria.missingLabels++;
             analysis.aria.issues.push(`Element with role="${role}" missing accessible label`);
             analysis.a11yScore -= 3;
@@ -178,15 +239,31 @@ class AccessibilityAnalyzer {
         }
       }
 
-      // Check all form inputs for labels
+      // Check all form inputs for an accessible name: a <label> (for= anywhere in the document, or
+      // wrapping the field), aria-label, aria-labelledby, title or placeholder. Button-like inputs are
+      // named by their value or alt; fields no visitor meets (hidden, honeypots) are skipped.
       const inputs = document.querySelectorAll('input:not([type="hidden"]), select, textarea');
       for (const input of inputs) {
-        const id = input.id;
-        const hasLabel = id && document.querySelector(`label[for="${id}"]`);
-        const hasAriaLabel = input.hasAttribute('aria-label') || input.hasAttribute('aria-labelledby');
-        const hasTitle = input.hasAttribute('title');
+        if (unseenField(input)) continue;
+        const type = (input as HTMLInputElement).type;
+        const buttonLike = input.tagName === 'INPUT' && BUTTON_INPUTS.includes(type);
+        const labels = Array.from((input as HTMLInputElement).labels ?? []);
+        // A button-like input is named by its own text: `value` (submit/reset have a
+        // default label), or `alt` for an image button.
+        const ownText =
+          buttonLike &&
+          (type === 'image'
+            ? filled(input.getAttribute('alt'))
+            : type === 'submit' || type === 'reset' || filled(input.getAttribute('value')));
+        const named =
+          ownText ||
+          labels.some((l) => hasName(l)) ||
+          filled(input.getAttribute('aria-label')) ||
+          labelledBy(input) ||
+          filled(input.getAttribute('title')) ||
+          filled(input.getAttribute('placeholder'));
 
-        if (hasLabel || hasAriaLabel || hasTitle) {
+        if (named) {
           analysis.forms.inputsWithLabels++;
         } else {
           analysis.forms.inputsWithoutLabels++;
@@ -276,9 +353,7 @@ class AccessibilityAnalyzer {
       // Interactive elements
       const links = document.querySelectorAll('a[href]');
       for (const link of links) {
-        const text = link.textContent.trim();
-        const ariaLabel = link.getAttribute('aria-label');
-        if (!text && !ariaLabel) {
+        if (!hasName(link)) {
           analysis.interactive.linksWithoutText++;
           analysis.interactive.issues.push('Link without text content');
           analysis.a11yScore -= 2;
@@ -297,9 +372,7 @@ class AccessibilityAnalyzer {
 
       const buttons = document.querySelectorAll('button, [role="button"]');
       for (const button of buttons) {
-        const text = button.textContent.trim();
-        const ariaLabel = button.getAttribute('aria-label');
-        if (!text && !ariaLabel) {
+        if (!hasName(button)) {
           analysis.interactive.buttonsWithoutText++;
           analysis.interactive.issues.push('Button without text content');
           analysis.a11yScore -= 3;

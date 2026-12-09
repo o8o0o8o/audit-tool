@@ -35,6 +35,7 @@ import type {
 
 import { SEVERITY, THRESHOLDS, VIEWPORT, CRAWL_SETTINGS, DEFAULT_USER_AGENT } from '../constants';
 import { analyzeUrlStructure, normalizeUrlForComparison, responseHeaderMap } from '../utils';
+import { orgDomain } from '../analyzers/site-checks/site-checks-types';
 import { computeContentHash } from '../utils/content-hash';
 import { escapeHtml } from '../reports/html-utils';
 import { loadConfig } from '../config-loader';
@@ -125,13 +126,85 @@ import { stopAtPageBudget, stopOnAbort } from './page-cap';
 import type { FindingKind, Issue } from '../types';
 
 /** Same host, ignoring a leading `www.`. */
-function isSameSite(target: string, origin: string): boolean {
+/** Same organisation (registrable domain): another subdomain of the site, or of a domain the homepage moved to, counts. */
+export function sameOrganisation(target: string, origin: string, aliases: readonly string[] = []): boolean {
+  try {
+    const org = orgDomain(new URL(target).hostname);
+    return [origin, ...aliases].some((site) => orgDomain(new URL(site).hostname) === org);
+  } catch {
+    return true;
+  }
+}
+
+function isSameSite(target: string, origin: string, aliases: readonly string[] = []): boolean {
   try {
     const strip = (h: string) => h.replace(/^www\./, '');
-    return strip(new URL(target).hostname) === strip(new URL(origin).hostname);
+    const host = strip(new URL(target).hostname);
+    return [origin, ...aliases].some((site) => strip(new URL(site).hostname) === host);
   } catch {
     return false;
   }
+}
+
+/**
+ * The origin a page's links and link tags are judged against: a page on the domain the homepage
+ * moved to (an alias) has its own origin, so its absolute links count as internal.
+ */
+export function pageLinkOrigin(url: string, origin: string, aliases: readonly string[]): string {
+  if (isSameSite(url, origin) || !isSameSite(url, origin, aliases)) return origin;
+  return new URL(url).origin;
+}
+
+/**
+ * How the crawl treats a page whose redirect ends on `finalUrl`: `same-site` is recorded and the
+ * final URL crawled as its own page, `off-site` is recorded and not analysed, `null` is analysed.
+ */
+export function redirectKind(
+  url: string,
+  finalUrl: string,
+  origin: string,
+  aliases: readonly string[] = [],
+): 'same-site' | 'off-site' | null {
+  if (isSameSite(finalUrl, origin, aliases) && sameResource(finalUrl, url) === false) return 'same-site';
+  if (!sameOrganisation(finalUrl, origin, aliases)) return 'off-site';
+  return null;
+}
+
+/**
+ * Records a page whose load redirected. A same-site redirect is recorded under the requested URL
+ * and its final URL queued to be crawled as its own page (analysing the target here too counted it
+ * twice whenever it was also linked or in the sitemap). A redirect that ends on another site is
+ * recorded and not analysed: its cookies, consent tool and analytics would be reported as this
+ * site's. Returns false when the page is to be analysed.
+ */
+export function recordRedirect(
+  pageData: PageInfo,
+  redirectChain: readonly RedirectEntry[],
+  status: PageInfo['status'],
+  origin: string,
+  aliases: readonly string[],
+  frontier: Pick<
+    ProcessPageDataParams,
+    'sitemapUrls' | 'collectedURLs' | 'uniquePages' | 'crawlFrontierKeys' | 'pagesToCrawl' | 'discoveredLinksSource'
+  >,
+): boolean {
+  if (redirectChain.length === 0) return false;
+  const url = pageData.url;
+  const finalUrl = redirectChain[redirectChain.length - 1].url;
+  const kind = redirectKind(url, finalUrl, origin, aliases);
+  if (!kind) return false;
+  pageData.redirectOnly = true;
+  pageData.finalUrl = finalUrl;
+  pageData.status = Number(redirectChain[0].status) || status;
+  const finalKey = normalizeUrlForComparison(finalUrl);
+  if (kind === 'same-site' && !frontier.crawlFrontierKeys.has(finalKey)) {
+    frontier.crawlFrontierKeys.add(finalKey);
+    frontier.collectedURLs.add(finalUrl);
+    frontier.uniquePages.add(finalUrl);
+    frontier.pagesToCrawl.push(finalUrl);
+    if (!frontier.sitemapUrls[finalUrl]) frontier.discoveredLinksSource.set(finalUrl, url);
+  }
+  return true;
 }
 
 /** True when two URLs are the same resource (trailing slash / hash ignored); null when unparseable. */
@@ -154,6 +227,19 @@ export function isMaskedUrl(url: string, mark = process.env.AUDIT_SKIP_URL_MARK)
 
 class CrawlerEngine {
   #options: CrawlerInternalOptions;
+  /** Origins the homepage redirects to (`resolveHomeDomainMove`); their pages are the site's own. */
+  siteAliases: readonly string[] = [];
+  #fullSitemapCache: { list: readonly string[]; set: Set<string> } | null = null;
+
+  /** The full sitemap as a set of normalised URLs, rebuilt only when the list changes. */
+  #fullSitemapSet(): ReadonlySet<string> | undefined {
+    const list = this.#options.fullSitemapUrls?.();
+    if (!list?.length) return undefined;
+    if (this.#fullSitemapCache?.list !== list) {
+      this.#fullSitemapCache = { list, set: new Set(list.map((u) => normalizeUrlForComparison(u))) };
+    }
+    return this.#fullSitemapCache.set;
+  }
   #visual: boolean;
   #agentic: boolean;
   #callbacks: CrawlerCallbacks;
@@ -293,6 +379,7 @@ class CrawlerEngine {
       lead: options.lead === true,
       maxPages: options.maxPages ?? null,
       requestObserver: options.requestObserver,
+      fullSitemapUrls: options.fullSitemapUrls,
       queryParams: options.queryParams ??
         (config.queryParams as unknown as QueryParamConfig | undefined) ?? {
           mode: 'strip_tracking',
@@ -1474,26 +1561,16 @@ class CrawlerEngine {
       pageData.discoveredOn = discoveredLinksSource.get(url);
     }
 
-    // A same-site redirect: record it under the requested URL, then crawl the final URL as its
-    // own page. Analysing the target here too counted it twice (duplicate titles, descriptions,
-    // non-self canonicals…) whenever the final URL was also linked or in the sitemap.
-    const finalUrl = redirectChain.length > 0 ? redirectChain[redirectChain.length - 1].url : url;
     if (
-      redirectChain.length > 0 &&
-      isSameSite(finalUrl, this.#options.origin) &&
-      sameResource(finalUrl, url) === false
+      recordRedirect(pageData, redirectChain, status, this.#options.origin, this.siteAliases, {
+        sitemapUrls,
+        collectedURLs,
+        uniquePages,
+        crawlFrontierKeys,
+        pagesToCrawl,
+        discoveredLinksSource,
+      })
     ) {
-      pageData.redirectOnly = true;
-      pageData.finalUrl = finalUrl;
-      pageData.status = Number(redirectChain[0].status) || status;
-      const finalKey = normalizeUrlForComparison(finalUrl);
-      if (!crawlFrontierKeys.has(finalKey)) {
-        crawlFrontierKeys.add(finalKey);
-        collectedURLs.add(finalUrl);
-        uniquePages.add(finalUrl);
-        pagesToCrawl.push(finalUrl);
-        if (!sitemapUrls[finalUrl]) discoveredLinksSource.set(finalUrl, url);
-      }
       results.pageData.processedPages.add(url);
       return { isMultiLang: false, failed: false };
     }
@@ -1671,7 +1748,7 @@ class CrawlerEngine {
         sitemapUrls,
         paginationSeriesCounts,
       },
-      this.#options.origin,
+      pageLinkOrigin(url, this.#options.origin, this.siteAliases),
       this.#options.queryParams,
       this.#reportIssue,
     );
@@ -1781,11 +1858,20 @@ class CrawlerEngine {
     const linkTags = await chromePage.evaluate(() =>
       Array.from(document.querySelectorAll('link')).map((link) => ({
         rel: link.rel,
-        hrefLang: (link as unknown as { hrefLang: string }).hrefLang,
+        // The DOM property is `hreflang` (lower case); `hrefLang` is always undefined.
+        hrefLang: link.getAttribute('hreflang') ?? '',
         href: link.href,
       })),
     );
-    const linkResult = processLinkTags(linkTags, pageData, url, sitemapUrls, this.#options.origin, this.#reportIssue);
+    const linkResult = processLinkTags(
+      linkTags,
+      pageData,
+      url,
+      sitemapUrls,
+      pageLinkOrigin(url, this.#options.origin, this.siteAliases),
+      this.#reportIssue,
+      this.#fullSitemapSet(),
+    );
     const isMultiLang = linkResult.isMultiLang;
 
     // Click probes and the desktop layout pass (--visual). Last of all: they resize the window and

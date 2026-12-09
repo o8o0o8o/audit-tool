@@ -334,7 +334,7 @@ export async function runAnalyzers(
       DeprecatedHTMLAnalyzer.analyze(chromePage, parsedPage, url),
       InterstitialAnalyzer.analyze(chromePage, url),
       AdDensityAnalyzer.analyze(chromePage, url),
-      SRIAnalyzer.analyze(parsedPage, url),
+      SRIAnalyzer.analyze(parsedPage, url, servedHtml),
       InformationDisclosureAnalyzer.analyze(pageData, parsedPage, url),
       OpenRedirectAnalyzer.analyze(pageData, parsedPage, url),
       SpellingGrammarAnalyzer.analyze(chromePage, url),
@@ -598,7 +598,7 @@ export async function runAnalyzers(
   ];
 
   // ResourceHintsAnalyzer reads pageData.resourceHints; nothing else fills it.
-  pageData.resourceHints ??= collectResourceHints(parsedPage, url);
+  pageData.resourceHints ??= collectResourceHints(parsedPage, url, servedHtml);
   const syncResultsSettled = await withTimeout(
     Promise.allSettled([
       UrlArchitectureAnalyzer.analyze(url, pageData, options.origin, parsedPage),

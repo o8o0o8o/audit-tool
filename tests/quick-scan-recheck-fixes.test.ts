@@ -106,15 +106,17 @@ void describe('form labels and accessible names', () => {
     assert.deepStrictEqual(checkFormLabels(root).offenders, []);
   });
 
-  void it('visible unlabelled fields are still reported, a placeholder alone included', () => {
+  // A placeholder names the field (axe-core passes it); the form analyzer reports a placeholder-only
+  // field once, as "Placeholder used instead of label" (tests/a11y-perf-accuracy.test.ts).
+  void it('visible unlabelled fields are still reported; a placeholder alone names the field', () => {
     const root = page(`<input type="text" name="q"><select name="s"><option>a</option></select>
       <input type="search" name="name" placeholder="Start typing to search">`);
-    assert.deepStrictEqual(checkFormLabels(root).offenders, ['<input>', '<select>', '<input>']);
+    assert.deepStrictEqual(checkFormLabels(root).offenders, ['<input>', '<select>']);
   });
 
-  void it('a placeholder-only field with tabindex is reported once per check, by the label rule', () => {
+  void it('a placeholder-only field with tabindex is not an unnamed interactive element', () => {
     const root = page('<input type="text" class="multiselect__input" placeholder="Sector" tabindex="0">');
-    assert.deepStrictEqual(checkInteractiveNames(root).offenders, ['<input.multiselect__input>']);
+    assert.deepStrictEqual(checkInteractiveNames(root).offenders, []);
   });
 
   void it('an empty visible link is still reported; one inside aria-hidden is not', () => {
@@ -404,11 +406,15 @@ void describe('X-Robots-Tag per bot: live verify', () => {
 
 const o = 'https://x.com';
 const notMasked = () => false;
+// Orphan pages are reported once, by LinkDepthAnalyzer.
 const orphanFindings = (sampledCrawl: boolean) => {
-  const found: string[] = [];
-  const pages = { [`${o}/b/`]: { foundIn: 'sitemap', hasIncomingLinks: false } } as unknown as Record<string, PageInfo>;
-  AuditOrchestrator.reportOrphanedPages(pages, (message) => void found.push(message), { sampledCrawl });
-  return found;
+  const pages = { [`${o}/`]: { status: 200 }, [`${o}/b/`]: { status: 200, foundIn: 'sitemap' } } as unknown as Record<
+    string,
+    PageInfo
+  >;
+  return LinkDepthAnalyzer.analyze(pages, { [`${o}/`]: [`${o}/`] }, o, { sampledCrawl })
+    .issues.map((i) => i.message ?? '')
+    .filter((m) => m.startsWith('Orphan page'));
 };
 const fullCrawl = { lead: false, sitemapUrlsHeld: 0, urlsLeftUnloaded: 0, frontierLost: false };
 
@@ -452,9 +458,7 @@ void describe('partial crawl stopped at its page budget', () => {
   });
   void it('no orphan claims when URLs were left; still made on a full crawl that used its budget', () => {
     assert.deepStrictEqual(orphanFindings(isPartialCrawl({ ...fullCrawl, urlsLeftUnloaded: 3 })), []);
-    assert.deepStrictEqual(orphanFindings(isPartialCrawl(fullCrawl)), [
-      'Some pages have no incoming links from other pages',
-    ]);
+    assert.deepStrictEqual(orphanFindings(isPartialCrawl(fullCrawl)), ['Orphan page (no internal links point to it)']);
 
     const pages = { [`${o}/`]: { status: 200 }, [`${o}/b/`]: { status: 200 } } as unknown as Record<string, PageInfo>;
     const orphans = (urlsLeftUnloaded: number) => {
@@ -554,6 +558,6 @@ void describe('partial crawl after a resume', () => {
     assert.strictEqual(isPartialCrawl({ ...fullCrawl, urlsLeftUnloaded: 3, frontierLost }), true);
     const sampled = isPartialCrawl({ ...fullCrawl, frontierLost });
     assert.strictEqual(sampled, false);
-    assert.deepStrictEqual(orphanFindings(sampled), ['Some pages have no incoming links from other pages']);
+    assert.deepStrictEqual(orphanFindings(sampled), ['Orphan page (no internal links point to it)']);
   });
 });

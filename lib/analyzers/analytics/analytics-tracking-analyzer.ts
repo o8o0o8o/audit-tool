@@ -2,6 +2,72 @@ import { detectImportantPageLinks } from '../../utils';
 import type { ChromePage, ParsedPage } from '../../types';
 import { consentMarkupIdentifiers } from '../security/cookie-consent-analyzer';
 
+const GA4_ID = /^G-[A-Z0-9]{10,12}$/;
+const GTM_ID = /^GTM-[A-Z0-9]{4,12}$/;
+const UA_ID = /^UA-\d{4,10}-\d{1,4}$/;
+/** An ID written in quotes (gtag('config', 'G-…'), the GTM loader's 'GTM-…', "gtmId":"GTM-…"). */
+const QUOTED_ID = /["'`](G-[A-Z0-9]{10,12}|GTM-[A-Z0-9]{4,12}|UA-\d{4,10}-\d{1,4})["'`]/g;
+/** An ID in a tag URL written inside a script ('…/gtag/js?id=G-…'). */
+const URL_PARAM_ID = /[?&]id=(G-[A-Z0-9]{10,12}|GTM-[A-Z0-9]{4,12}|UA-\d{4,10}-\d{1,4})\b/g;
+
+/**
+ * Placeholder IDs from snippets and docs (GTM-XXXXXXX, G-XXXXXXXXXX, G-1234567890): never a
+ * real property or container.
+ */
+export function isPlaceholderTagId(id: string): boolean {
+  const body = id.replace(/^(?:G|GTM|UA)-/i, '').replace(/-\d+$/, '');
+  return (
+    /X{4,}/i.test(body) ||
+    /^(.)\1+$/.test(body) ||
+    /^(?:0123456789|1234567890|ABCDEFGH)/i.test(body) ||
+    /^(?:YOUR|EXAMPLE|PLACEHOLDER)/i.test(body)
+  );
+}
+
+export interface TagIds {
+  ga4: string[];
+  ua: string[];
+  gtm: string[];
+}
+
+/**
+ * GA4, Universal Analytics and GTM IDs where tags put them: the `id` of a gtag.js / gtm.js / ns.html
+ * URL (also on a server-side tagging domain), and quoted IDs or tag URLs inside scripts (gtag
+ * config, the GTM loader, dataLayer or app config). Text, image names (`/img/G-ABCDEFGHIJ.png`),
+ * JSON-LD and placeholders do not count.
+ */
+export function extractTagIds(parsedPage: ParsedPage): TagIds {
+  const ga4 = new Set<string>();
+  const ua = new Set<string>();
+  const gtm = new Set<string>();
+  const add = (raw: string) => {
+    const id = raw.trim().toUpperCase();
+    if (isPlaceholderTagId(id)) return;
+    if (GA4_ID.test(id)) ga4.add(id);
+    else if (GTM_ID.test(id)) gtm.add(id);
+    else if (UA_ID.test(id)) ua.add(id);
+  };
+  for (const el of parsedPage.querySelectorAll('script[src], iframe[src]')) {
+    const src = el.getAttribute('src') ?? '';
+    try {
+      const u = new URL(src, 'https://page.invalid');
+      if (!/\/(?:gtag\/js|gtm\.js|ns\.html)$/.test(u.pathname)) continue;
+      const id = u.searchParams.get('id');
+      if (id) add(id);
+    } catch {
+      /* not a URL */
+    }
+  }
+  for (const el of parsedPage.querySelectorAll('script:not([src])')) {
+    if (/ld\+json/i.test(el.getAttribute('type') ?? '')) continue;
+    const text = el.textContent || '';
+    if (!/G-|GTM-|UA-/.test(text)) continue;
+    for (const m of text.matchAll(QUOTED_ID)) add(m[1]);
+    for (const m of text.matchAll(URL_PARAM_ID)) add(m[1]);
+  }
+  return { ga4: [...ga4], ua: [...ua], gtm: [...gtm] };
+}
+
 class AnalyticsTrackingAnalyzer {
   static async analyzeAnalyticsTracking(chromePage: ChromePage, parsedPage: ParsedPage, _url: string) {
     const analyticsData = {
@@ -37,11 +103,11 @@ class AnalyticsTrackingAnalyzer {
     // Get page HTML content
     const htmlContent = parsedPage.toString();
 
-    // 1. Check for Google Analytics 4 (GA4)
-    const ga4Matches = htmlContent.match(/\bG-[A-Z0-9]{10,12}\b/g);
-    if (ga4Matches) {
+    // 1. Check for Google Analytics 4 (GA4). IDs come only from tag contexts (see extractTagIds).
+    const tagIds = extractTagIds(parsedPage);
+    if (tagIds.ga4.length) {
       analyticsData.hasGA4 = true;
-      analyticsData.trackingIds.ga4 = [...new Set(ga4Matches)];
+      analyticsData.trackingIds.ga4 = tagIds.ga4;
 
       if (analyticsData.trackingIds.ga4.length > 1) {
         analyticsData.warnings.push(`Multiple GA4 measurement IDs found: ${analyticsData.trackingIds.ga4.join(', ')}`);
@@ -55,10 +121,9 @@ class AnalyticsTrackingAnalyzer {
     }
 
     // 2. Check for Universal Analytics (legacy)
-    const uaMatches = htmlContent.match(/UA-\d{4,10}-\d{1,4}/g);
-    if (uaMatches) {
+    if (tagIds.ua.length) {
       analyticsData.hasUniversalAnalytics = true;
-      analyticsData.trackingIds.ua = [...new Set(uaMatches)];
+      analyticsData.trackingIds.ua = tagIds.ua;
       analyticsData.warnings.push(
         'Using legacy Universal Analytics (UA). UA was sunset in July 2024 — migrate to GA4 immediately',
       );
@@ -77,10 +142,9 @@ class AnalyticsTrackingAnalyzer {
     }
 
     // 3. Check for Google Tag Manager
-    const gtmMatches = htmlContent.match(/GTM-[A-Z0-9]{6,}/g);
-    if (gtmMatches) {
+    if (tagIds.gtm.length) {
       analyticsData.hasGTM = true;
-      analyticsData.trackingIds.gtm = [...new Set(gtmMatches)];
+      analyticsData.trackingIds.gtm = tagIds.gtm;
 
       if (analyticsData.trackingIds.gtm.length > 1) {
         analyticsData.warnings.push(`Multiple GTM containers found: ${analyticsData.trackingIds.gtm.join(', ')}`);
@@ -173,6 +237,21 @@ class AnalyticsTrackingAnalyzer {
       { name: 'TrustArc', patterns: ['consent.trustarc.com'] },
       { name: 'Didomi', patterns: ['sdk.privacy-center.org'] },
       { name: 'Termly', patterns: ['app.termly.io/embed'] },
+      { name: 'Usercentrics', patterns: ['usercentrics.eu', 'usercentrics'] },
+      { name: 'CookieYes', patterns: ['cdn-cookieyes.com', 'cookieyes', 'cky-consent'] },
+      // Sourcepoint renders its prompt in an iframe from privacy-mgmt.com (id sp_message_iframe_…).
+      { name: 'Sourcepoint', patterns: ['privacy-mgmt.com', 'sourcepoint', 'sp_message'] },
+      { name: 'Quantcast Choice', patterns: ['cmp.quantcast.com', 'quantcast.mgr.consensu.org', 'qc-cmp2'] },
+      { name: 'consentmanager', patterns: ['consentmanager.net', 'cmpbox'] },
+      { name: 'Complianz', patterns: ['cmplz-'] },
+      { name: 'Borlabs Cookie', patterns: ['borlabs-cookie', 'borlabscookie'] },
+      { name: 'CookieHub', patterns: ['cookiehub'] },
+      { name: 'Cookie Script', patterns: ['cookie-script.com'] },
+      { name: 'Ketch', patterns: ['ketchcdn.com', 'ketch-tag'] },
+      { name: 'Axeptio', patterns: ['axeptio'] },
+      { name: 'tarteaucitron', patterns: ['tarteaucitron'] },
+      { name: 'Klaro', patterns: ['klaro'] },
+      { name: 'Cookie Information', patterns: ['cookieinformation.com', 'coiconsent'] },
     ];
 
     // Script URLs, ids and classes only: an article about cookie consent (or quoting a CMP's
@@ -219,7 +298,7 @@ class AnalyticsTrackingAnalyzer {
 
     if (hasAnyTracking && !analyticsData.hasCookieConsent) {
       analyticsData.issues.push(
-        'Tracking scripts detected but no cookie consent mechanism found (GDPR/CCPA compliance issue)',
+        'Tracking scripts detected but no cookie consent mechanism found (possible GDPR/ePrivacy issue)',
       );
     }
 

@@ -168,7 +168,7 @@ class ScoreCalculator {
     field: FieldMetrics | null = null,
   ): CategoryScores {
     const pageArray = Object.values(pages || {}) as PageInfo[];
-    const totalPages = Math.max(pageArray.length, 1);
+    const totalPages = scoredPageCount(pages);
     const issues = enrichIssues(analysisData);
 
     const performance = scorePerformance(pageArray, field);
@@ -332,15 +332,60 @@ function enrichIssues(analysisData: {
 function scoreFromUrlPass(issues: EnrichedIssue[], category: IssueCategory, totalPages: number): number {
   let score = 1;
   for (const issue of issues) {
-    if (issue.category !== category || issue.tier !== 'error') continue;
-    // Page URLs when the finding names them (examples may be capped, so the count can be higher).
-    const reach = issue.siteLevel
-      ? totalPages
-      : Math.max(new Set(issue.urls).size, Math.min(issue.affected, totalPages));
-    const share = Math.min(1, reach / totalPages);
-    score *= 1 - SCORING.ERROR_ISSUE_WEIGHT * share;
+    const factor = issueFactor(issue, totalPages);
+    if (issue.category === category && factor !== null) score *= factor;
   }
   return score * 100;
+}
+
+/** The factor an Error-tier issue multiplies its category's score by; null for any other tier. */
+function issueFactor(issue: EnrichedIssue, totalPages: number): number | null {
+  if (issue.tier !== 'error') return null;
+  // Page URLs when the finding names them (examples may be capped, so the count can be higher).
+  const reach = issue.siteLevel ? totalPages : Math.max(new Set(issue.urls).size, Math.min(issue.affected, totalPages));
+  const share = Math.min(1, reach / totalPages);
+  return 1 - SCORING.ERROR_ISSUE_WEIGHT * share;
+}
+
+/**
+ * Pages the SEO and Technical shares are taken over: every page the crawl
+ * loaded, error responses (404, 500…) included, since findings about those
+ * errors name them. A redirect source and a non-HTML file (image, PDF) are
+ * records of a URL, not pages, so they are left out. At least 1.
+ */
+export function scoredPageCount(pages: Record<string, PageInfo> | undefined | null): number {
+  const real = Object.values(pages ?? {}).filter((p) => p && !p.redirectOnly && !p.nonHtml).length;
+  return Math.max(real, 1);
+}
+
+/** One finding's place in the SEO or Technical formula. */
+export interface ScoredFinding {
+  /** Finding title (the `details` key, or the severity-stripped `bySeverity` entry). */
+  title: string;
+  category: 'seo' | 'technical';
+  /** What the finding multiplies its category's score by (1 − weight × share). */
+  factor: number;
+}
+
+/**
+ * The findings the SEO and Technical scores are built from, each with its
+ * factor: the category score is 100 × the product of its findings' factors.
+ * Warnings, notices and findings of other categories are not listed: they are
+ * not scored. Lets a report work out what fixing a finding is worth by
+ * re-running the formula without it.
+ */
+export function scoredFindings(
+  analysisData: { bySeverity?: Record<string, string[]>; details: Record<string, AnalysisDetail> },
+  totalPages: number,
+): ScoredFinding[] {
+  const out: ScoredFinding[] = [];
+  const pagesTotal = Math.max(1, totalPages);
+  for (const issue of enrichIssues({ bySeverity: analysisData.bySeverity ?? {}, details: analysisData.details })) {
+    if (issue.category !== 'seo' && issue.category !== 'technical') continue;
+    const factor = issueFactor(issue, pagesTotal);
+    if (factor !== null) out.push({ title: issue.title, category: issue.category, factor });
+  }
+  return out;
 }
 
 /**

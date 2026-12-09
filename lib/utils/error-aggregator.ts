@@ -20,9 +20,7 @@ import { compareExamplesWorstFirst } from '../utils';
  */
 export function isDefectivePageOwnerFinding(key: string): boolean {
   return (
-    key.startsWith('Broken pagination') ||
-    key.startsWith('Additional pagination series') ||
-    /\bsoft 404\b/i.test(key)
+    key.startsWith('Broken pagination') || key.startsWith('Additional pagination series') || /\bsoft 404\b/i.test(key)
   );
 }
 
@@ -114,6 +112,9 @@ class ErrorAggregator {
           // Restore truncated flag, or set it if examples are at limit
           truncated: detail.truncated ?? (Array.isArray(detail.examples) && detail.examples.length >= MAX_EXAMPLES),
           ...(isFindingKind(detail.kind) ? { kind: detail.kind } : {}),
+          ...(detail.siteReach && typeof detail.siteReach.count === 'number'
+            ? { siteReach: { count: detail.siteReach.count, examples: [...(detail.siteReach.examples ?? [])] } }
+            : {}),
         };
       }
 
@@ -157,17 +158,42 @@ class ErrorAggregator {
   }
 
   /**
+   * Take out what earlier site-wide entries with a page count added (reach and example
+   * texts), before the site-wide checks run again on a resumed run, so their reach is not
+   * counted twice. A finding left with nothing is removed.
+   */
+  clearSiteWideReach(): void {
+    for (const [key, d] of Object.entries(this.#analysis.details)) {
+      const r = d.siteReach;
+      if (!r) continue;
+      d.count = Math.max(0, d.count - r.count);
+      for (const example of r.examples) {
+        const i = d.examples.indexOf(example);
+        if (i >= 0) d.examples.splice(i, 1);
+      }
+      delete d.siteReach;
+      if (d.count === 0 && d.examples.length === 0) this.#dropFinding(key, d.severity);
+    }
+  }
+
+  /**
    * Add an error to the aggregator
    * @param {string} generalError - General error message (category)
    * @param {string|null} detailedError - Specific error details
    * @param {string} severity - Error severity (critical, high, medium, low)
    * @param kind - Stable finding kind; the first one seen for a message is kept
+   * @param pages - Pages this one entry stands for (a site-wide finding about
+   *   "N page(s)"); counted instead of 1. Ignored unless a positive whole number.
+   * @param pagesOverlap - The entry's pages may be counted by other entries of the
+   *   same title: the count becomes max(count, pages) instead of count + pages.
    */
   addError(
     generalError: string,
     detailedError: string | null,
     severity: SeverityLevel | string = SEVERITY.MEDIUM,
     kind?: FindingKind,
+    pages?: number,
+    pagesOverlap?: boolean,
   ) {
     // Skip empty general errors
     if (!generalError?.trim()) {
@@ -203,10 +229,12 @@ class ErrorAggregator {
       // is stable regardless of the non-deterministic concurrent
       // crawl-completion order pages arrive in — so the retained sample, and
       // thus the report, is identical run to run.
+      let stored = false;
       if (details.examples.length < MAX_EXAMPLES) {
         details.examples.push(detailedError);
+        stored = true;
       } else {
-        details.truncated ??= true; // Mark that we've hit the limit
+        details.truncated = true; // Mark that we've hit the limit (starts false, so not ??=)
         // Find the least-severe example currently retained (ranks last
         // worst-first), then evict it in favour of the newcomer when the
         // newcomer is worse.
@@ -216,16 +244,32 @@ class ErrorAggregator {
         }
         if (compareExamplesWorstFirst(detailedError, details.examples[leastIdx]) < 0) {
           details.examples[leastIdx] = detailedError;
+          stored = true;
         }
       }
 
       // Always increment count to track total occurrences accurately
       // Note: count may exceed examples.length when truncated is true
       // Safety limit on count to prevent unbounded growth (but much higher than examples)
+      // `pages` adds that many pages instead of 1. With `pagesOverlap` the entry restates
+      // pages other entries of the same title may already count (a site-wide summary of
+      // per-page findings, or two validators about the same pages): the count becomes the
+      // larger of the two, whichever order the entries arrive in.
+      const withPages = pages !== undefined && Number.isInteger(pages) && pages > 0;
+      const reach = withPages ? pages : 1;
+      const add = pagesOverlap ? Math.max(0, reach - details.count) : reach;
+      const before = details.count;
       if (details.count < MAX_COUNT) {
-        details.count++;
+        details.count = Math.min(MAX_COUNT, details.count + add);
       } else {
         details.countTruncated ??= true; // Mark that count also hit limit
+      }
+      if (withPages) {
+        // What this entry added, so a resumed run can take it out (`clearSiteWideReach`).
+        // Only an example actually kept is recorded.
+        details.siteReach ??= { count: 0, examples: [] };
+        details.siteReach.count += details.count - before;
+        if (stored) details.siteReach.examples.push(detailedError);
       }
     }
 
@@ -301,6 +345,8 @@ class ErrorAggregator {
       ];
       detail.truncated = false;
       detail.siteWide = { pages, totalPages };
+      // The examples and count were rewritten: the site-wide entries' record no longer matches.
+      delete detail.siteReach;
       collapsed.push(key);
     }
     return collapsed;

@@ -12,6 +12,7 @@ import { SEVERITY, THRESHOLDS } from '../../constants';
 import { calcPercent, getFileNameFromUrl, formatBytes } from '../../utils';
 import type { Issue, ChromePage, PageInfo, NetworkRequest, CodeCoverageFile } from '../../types';
 import { withPages } from '../../utils/page-links';
+import { orgDomain } from '../site-checks/site-checks-types';
 
 interface CDPClient {
   send(method: string, params?: Record<string, unknown>): Promise<Record<string, unknown>>;
@@ -27,6 +28,47 @@ interface StyleSheetInfo {
 
 /** Typical gzip/brotli ratio for JS/CSS when the real one cannot be read. */
 const DEFAULT_TEXT_COMPRESSION = 0.3;
+
+/**
+ * Site builders that serve a site's own theme and build from their CDN, at a path that is the
+ * site's (Shopify `/s/files/…`, Webflow's per-site folder…). Code there is the site's to trim.
+ */
+const SITE_BUILDER_ASSETS: ReadonlyArray<{ host: RegExp; path?: RegExp }> = [
+  { host: /^cdn\.shopify\.com$/i, path: /^\/s\/files\// },
+  { host: /(?:^|\.)website-files\.com$/i },
+  { host: /(?:^|\.)webflow\.com$/i, path: /^\/[0-9a-f]{24}\// },
+  { host: /^(?:static1|assets)\.squarespace\.com$/i },
+  { host: /(?:^|\.)squarespace-cdn\.com$/i },
+  { host: /(?:^|\.)framerusercontent\.com$/i },
+  { host: /(?:^|\.)hubspotusercontent[\w-]*\.net$/i },
+  { host: /^static\.wixstatic\.com$/i },
+];
+
+/**
+ * True when a script or stylesheet is the site's own: same registrable domain as the page (a
+ * `cdn.` or `static.` subdomain counts), a site builder's CDN serving the site's own theme or
+ * build, or inline (no URL, or the page's own URL).
+ */
+export function isFirstPartyCode(fileUrl: string, pageUrl: string): boolean {
+  if (!fileUrl || fileUrl === pageUrl) return true;
+  try {
+    const u = new URL(fileUrl);
+    const host = u.hostname;
+    if (!host) return true;
+    if (orgDomain(host) === orgDomain(new URL(pageUrl).hostname)) return true;
+    return SITE_BUILDER_ASSETS.some((b) => b.host.test(host) && (!b.path || b.path.test(u.pathname)));
+  } catch {
+    return true; // not a URL: inline or eval'd code on the page
+  }
+}
+
+const hostOf = (u: string) => {
+  try {
+    return new URL(u).hostname;
+  } catch {
+    return u;
+  }
+};
 
 class CodeCoverageAnalyzer {
   /**
@@ -95,6 +137,30 @@ class CodeCoverageAnalyzer {
       totalUnusedBytes: 0,
       totalBytes: 0,
       unusedRatio: 0,
+      /** Unused bytes in the site's own scripts and stylesheets (what "Large amount of unused code" judges). */
+      firstPartyUnusedBytes: 0,
+      /** Unused bytes in third-party scripts and stylesheets: named in the detail, not counted. */
+      thirdPartyUnusedBytes: 0,
+    };
+    let firstPartyJsUnused = 0;
+    let firstPartyCssUnused = 0;
+    let firstPartyJsTotal = 0;
+    let firstPartyCssTotal = 0;
+    const thirdPartyHosts = new Map<string, number>();
+    const tally = (fileUrl: string, unused: number, total: number, kind: 'js' | 'css') => {
+      if (isFirstPartyCode(fileUrl, url)) {
+        if (kind === 'js') {
+          firstPartyJsUnused += unused;
+          firstPartyJsTotal += total;
+        } else {
+          firstPartyCssUnused += unused;
+          firstPartyCssTotal += total;
+        }
+      } else {
+        info.thirdPartyUnusedBytes += unused;
+        const host = hostOf(fileUrl);
+        thirdPartyHosts.set(host, (thirdPartyHosts.get(host) ?? 0) + unused);
+      }
     };
 
     const client = chromePage.__coverageClient as CDPClient | undefined;
@@ -107,7 +173,8 @@ class CodeCoverageAnalyzer {
     // compressed transfer. Scale every file by its own encoded/decoded ratio (Resource Timing);
     // when unknown (cross-origin without Timing-Allow-Origin), assume typical gzip (~1/3).
     const ratios = await CodeCoverageAnalyzer.#compressionRatios(chromePage);
-    const toWire = (fileUrl: string, bytes: number) => Math.round(bytes * (ratios[fileUrl] ?? DEFAULT_TEXT_COMPRESSION));
+    const toWire = (fileUrl: string, bytes: number) =>
+      Math.round(bytes * (ratios[fileUrl] ?? DEFAULT_TEXT_COMPRESSION));
 
     try {
       // Collect JS coverage
@@ -146,6 +213,7 @@ class CodeCoverageAnalyzer {
           info.js.total += totalLengthWire;
           info.js.used += usedBytes;
           info.js.unused += unusedBytes;
+          tally(scriptUrl, unusedBytes, totalLengthWire, 'js');
 
           if (totalLengthWire > 3000 && unusedBytes / totalLengthWire > 0.5) {
             info.js.files.push({
@@ -211,6 +279,7 @@ class CodeCoverageAnalyzer {
           info.css.total += textLengthWire;
           info.css.used += usedBytes;
           info.css.unused += unusedBytes;
+          tally(sheetUrl, unusedBytes, textLengthWire, 'css');
 
           if (textLengthWire > 1500 && unusedBytes / textLengthWire > 0.5) {
             info.css.files.push({
@@ -249,6 +318,14 @@ class CodeCoverageAnalyzer {
     info.totalBytes = info.js.total + info.css.total;
     info.totalUnusedBytes = info.js.unused + info.css.unused;
     info.unusedRatio = calcPercent(info.totalUnusedBytes, info.totalBytes);
+    info.firstPartyUnusedBytes = firstPartyJsUnused + firstPartyCssUnused;
+
+    // The site's own biggest unused files, taken before the top-10 cut below (third-party
+    // files can fill all ten slots on a tag-heavy page).
+    const byUnused = (a: { unused: number }, b: { unused: number }) => b.unused - a.unused;
+    const ownJsFiles = info.js.files.filter((f) => isFirstPartyCode(f.url, url)).sort(byUnused);
+    const ownCssFiles = info.css.files.filter((f) => isFirstPartyCode(f.url, url)).sort(byUnused);
+    const ownFilesAll = [...ownJsFiles, ...ownCssFiles].sort(byUnused).slice(0, 5);
 
     // Sort files by unused bytes
     info.js.files.sort((a, b) => b.unused - a.unused);
@@ -256,9 +333,47 @@ class CodeCoverageAnalyzer {
     info.css.files.sort((a, b) => b.unused - a.unused);
     info.css.files = info.css.files.slice(0, 10);
 
+    // "Large amount of unused code" judges the site's own code only: third-party tags are named in
+    // the detail but cannot push a page over the threshold. When it fires it covers this page's
+    // unused JavaScript and CSS, so the two percentage findings below are not emitted beside it
+    // (they would restate the same bytes).
+    const largeUnused = info.firstPartyUnusedBytes > THRESHOLDS.UNUSED_CODE_BYTES_WARNING;
+    if (largeUnused) {
+      const ownFiles = ownFilesAll;
+      const fileList =
+        ownFiles.length > 0
+          ? '<br>Largest unused bundles:<ul style="margin:4px 0;">' +
+            ownFiles
+              .map(
+                (f) =>
+                  `<li><code>${getFileNameFromUrl(f.url)}</code> — ${f.unusedPercent}% unused (${formatBytes(f.unused)} of ${formatBytes(f.total)})</li>`,
+              )
+              .join('') +
+            '</ul>'
+          : '';
+      const topHosts = [...thirdPartyHosts.entries()]
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .slice(0, 3)
+        .map(([host]) => host);
+      const thirdParty =
+        info.thirdPartyUnusedBytes > 0
+          ? ` Third-party scripts and styles add another ${formatBytes(info.thirdPartyUnusedBytes)} unused (${topHosts.join(', ')}), not counted here.`
+          : '';
+      warnings.push({
+        message: 'Large amount of unused code',
+        detail: `<a href="${url}">${url}</a>: ${formatBytes(info.firstPartyUnusedBytes)} of the site's own JavaScript and CSS is unused (${formatBytes(firstPartyJsUnused)} JavaScript, ${formatBytes(firstPartyCssUnused)} CSS). Sizes are compressed transfer bytes.${thirdParty}${fileList}`,
+        severity: SEVERITY.HIGH,
+      });
+    }
+
+    // The percentage findings judge the site's own code too (third-party tags are not the
+    // site's to trim); `info.js` / `info.css` keep every file for the data panels.
+    const ownJsRatio = calcPercent(firstPartyJsUnused, firstPartyJsTotal);
+    const ownCssRatio = calcPercent(firstPartyCssUnused, firstPartyCssTotal);
+
     // Report issues with top offending files for actionable insights
-    if (info.js.ratio > 70 && info.js.total > THRESHOLDS.INLINE_JS_SIZE_WARNING) {
-      const topFiles = info.js.files.slice(0, 3);
+    if (!largeUnused && ownJsRatio > 70 && firstPartyJsTotal > THRESHOLDS.INLINE_JS_SIZE_WARNING) {
+      const topFiles = ownJsFiles.slice(0, 3);
       const fileList =
         topFiles.length > 0
           ? '<br>Top unused scripts:<ul style="margin:4px 0;">' +
@@ -272,13 +387,13 @@ class CodeCoverageAnalyzer {
           : '';
       issues.push({
         message: 'High percentage of unused JavaScript',
-        detail: `<a href="${url}">${url}</a>: ${info.js.ratio}% of JavaScript is unused (${formatBytes(info.js.unused)} of ${formatBytes(info.js.total)}).${fileList}`,
+        detail: `<a href="${url}">${url}</a>: ${ownJsRatio}% of the site's own JavaScript is unused (${formatBytes(firstPartyJsUnused)} of ${formatBytes(firstPartyJsTotal)}).${fileList}`,
         severity: SEVERITY.MEDIUM,
       });
     }
 
-    if (info.css.ratio > 80 && info.css.total > 20000) {
-      const topCssFiles = info.css.files.slice(0, 3);
+    if (!largeUnused && ownCssRatio > 80 && firstPartyCssTotal > 20000) {
+      const topCssFiles = ownCssFiles.slice(0, 3);
       const cssFileList =
         topCssFiles.length > 0
           ? '<br>Top unused stylesheets:<ul style="margin:4px 0;">' +
@@ -298,28 +413,8 @@ class CodeCoverageAnalyzer {
         '<br><em>Recommendation:</em> extract critical CSS (above-the-fold rules) and inline it in <code>&lt;head&gt;</code>; defer the rest. See <code>beasties</code> / <code>critters</code>.';
       issues.push({
         message: 'High percentage of unused CSS',
-        detail: `<a href="${url}">${url}</a>: ${info.css.ratio}% of CSS is unused (${formatBytes(info.css.unused)} of ${formatBytes(info.css.total)}).${cssFileList}${criticalCssHint}`,
+        detail: `<a href="${url}">${url}</a>: ${ownCssRatio}% of the site's own CSS is unused (${formatBytes(firstPartyCssUnused)} of ${formatBytes(firstPartyCssTotal)}).${cssFileList}${criticalCssHint}`,
         severity: SEVERITY.MEDIUM,
-      });
-    }
-
-    if (info.totalUnusedBytes > THRESHOLDS.UNUSED_CODE_BYTES_WARNING) {
-      const topFiles = info.js.files.slice(0, 5);
-      const fileList =
-        topFiles.length > 0
-          ? '<br>Largest unused bundles:<ul style="margin:4px 0;">' +
-            topFiles
-              .map(
-                (f) =>
-                  `<li><code>${getFileNameFromUrl(f.url)}</code> — ${f.unusedPercent}% unused (${formatBytes(f.unused)} of ${formatBytes(f.total)})</li>`,
-              )
-              .join('') +
-            '</ul>'
-          : '';
-      warnings.push({
-        message: 'Large amount of unused code',
-        detail: `<a href="${url}">${url}</a>: ${formatBytes(info.totalUnusedBytes)} of unused code (${info.unusedRatio}% of total). Sizes are compressed transfer bytes. This significantly impacts page load time.${fileList}`,
-        severity: SEVERITY.HIGH,
       });
     }
 

@@ -131,7 +131,10 @@ const SITEMAP_EXTENSION_RULES = {
   newsMissingDate: { message: 'Sitemap news entries missing <news:publication_date>', severity: SEVERITY.MEDIUM },
   newsMissingTitle: { message: 'Sitemap news entries missing <news:title>', severity: SEVERITY.MEDIUM },
   mediaNotAbsolute: { message: 'Sitemap media URLs are not absolute', severity: SEVERITY.MEDIUM },
-  undeclaredNamespace: { message: 'Sitemap uses image/video/news tags without declaring the namespace', severity: SEVERITY.LOW },
+  undeclaredNamespace: {
+    message: 'Sitemap uses image/video/news tags without declaring the namespace',
+    severity: SEVERITY.LOW,
+  },
 } as const;
 
 type SitemapExtensionRule = keyof typeof SITEMAP_EXTENSION_RULES;
@@ -193,7 +196,8 @@ class SitemapExtensionCollector {
     };
 
     if (images.length) this.usedPrefixes.add('image');
-    if (images.length > THRESHOLDS.SITEMAP_MAX_IMAGES_PER_URL) this.add('tooManyImages', `${pageUrl} (${images.length})`);
+    if (images.length > THRESHOLDS.SITEMAP_MAX_IMAGES_PER_URL)
+      this.add('tooManyImages', `${pageUrl} (${images.length})`);
     for (const image of images) {
       if (!image.loc) this.add('imageMissingLoc', pageUrl);
       absolute(image.loc, targets.images);
@@ -257,7 +261,8 @@ interface SitemapParsedUrl {
   lastmod?: string;
   changefreq?: string;
   priority?: string;
-  alternates?: Record<string, { hreflang: string; href: string }>;
+  /** Keyed by href; `hreflang` is the first value seen, `hreflangs` every value for that URL. */
+  alternates?: Record<string, { hreflang: string; href: string; hreflangs?: string[] }>;
   imageCount?: number;
   videoCount?: number;
   hasNews?: boolean;
@@ -534,14 +539,23 @@ class SitemapParser {
       unique.add(processedData.loc);
 
       // Extract alternate language links
-      for (const alternate of site.querySelectorAll('xhtml:link')) {
+      // `querySelectorAll('xhtml:link')` reads the colon as a pseudo-class and matches
+      // nothing, so the namespaced tag is matched by name.
+      const alternateLinks = childrenNamed(site, 'xhtml:link');
+      for (const alternate of alternateLinks) {
         if (alternate.attributes.rel === 'alternate') {
           processedData.alternates ??= {};
 
-          processedData.alternates[alternate.attributes.href] = {
-            hreflang: alternate.attributes.hreflang,
-            href: alternate.attributes.href,
-          };
+          // One URL may stand for several languages (`en-gb` and `x-default`): keep them all.
+          const href = alternate.attributes.href;
+          const hreflang = alternate.attributes.hreflang;
+          const known = processedData.alternates[href];
+          if (known) {
+            if (hreflang && !known.hreflangs?.includes(hreflang))
+              known.hreflangs = [...(known.hreflangs ?? []), hreflang];
+          } else {
+            processedData.alternates[href] = { hreflang, href, ...(hreflang ? { hreflangs: [hreflang] } : {}) };
+          }
         }
       }
 

@@ -17,6 +17,7 @@ import { ErrorAggregator, isDefectivePageOwnerFinding } from './utils/error-aggr
 import { ProgressManager, resolveResumeVisual } from './orchestrators/progress-manager';
 import { AuditOrchestrator } from './orchestrators/audit-orchestrator';
 import { CrawlerEngine } from './crawler/crawler-engine';
+import { followHomeDomainMove } from './crawler/home-redirect';
 import { RobotsParser } from './parsers/robots-parser';
 import { SitemapParser } from './parsers/sitemap-parser';
 import { probeSitemapMedia } from './orchestrators/sitemap-media-probe';
@@ -65,6 +66,18 @@ export function resolveResumeAgentic(requested: boolean, pages: Record<string, u
   const restored = Object.values(pages ?? {});
   if (restored.length === 0) return requested;
   return restored.some((page) => typeof page === 'object' && page !== null && 'agentic' in page);
+}
+
+/**
+ * Every URL the sitemap lists: the list kept from an earlier pass (a resumed
+ * run's `sitemaps.allUrls`) plus the entries known now, without repeats.
+ */
+export function fullSitemapUrlList(previous: unknown, current: string[]): string[] {
+  const all = new Set<string>(
+    Array.isArray(previous) ? previous.filter((u): u is string => typeof u === 'string') : [],
+  );
+  for (const url of current) all.add(url);
+  return [...all];
 }
 
 class SEOData {
@@ -270,6 +283,7 @@ class SEOData {
         requestObserver: this.#lead
           ? (this.#requestCounter ??= new RequestCounter(this.domainName)).observeBrowser
           : undefined,
+        fullSitemapUrls: () => this.#results.sitemaps?.allUrls,
       },
       {
         saveError: this.saveError.bind(this),
@@ -302,8 +316,15 @@ class SEOData {
     return this.#crawlerEngine;
   }
 
-  saveError(generalError: string, detailedError: string, severity: string = SEVERITY.MEDIUM, kind?: FindingKind) {
-    this.#errorAggregator.addError(generalError, detailedError, severity, kind);
+  saveError(
+    generalError: string,
+    detailedError: string,
+    severity: string = SEVERITY.MEDIUM,
+    kind?: FindingKind,
+    pages?: number,
+    pagesOverlap?: boolean,
+  ) {
+    this.#errorAggregator.addError(generalError, detailedError, severity, kind, pages, pagesOverlap);
   }
 
   #checkAttempts(url: string) {
@@ -567,6 +588,13 @@ class SEOData {
   }
 
   async #analyzePages() {
+    // A homepage redirecting to another domain moved the site there: its pages are crawled as the site's own.
+    const move = await followHomeDomainMove(this.#results, {
+      origin: this.origin,
+      proceed: this.#proceed,
+      saveError: this.saveError.bind(this),
+    });
+    if (move) this.#crawler.siteAliases = [move.to];
     // Apply --exclude patterns and --limit before crawling.
     // A lead scan keeps the whole sitemap as candidates and chooses its pages after the homepage
     // has been loaded; its limit is one total cap, enforced by the orchestrator and the crawler.
@@ -608,7 +636,11 @@ class SEOData {
       this.#capSitemapHeld = held.length;
       this.#writeHeldSitemapEntries(held);
 
-      // Rebuild sitemaps.urls with only filtered URLs
+      // Rebuild sitemaps.urls with only filtered URLs. The whole sitemap (the
+      // URLs left out by --exclude, --limit or the page cap included) stays in
+      // `sitemaps.allUrls` and is persisted with the run, so "not listed in
+      // sitemap" checks a page against the sitemap, not against the selection.
+      this.#results.sitemaps.allUrls = fullSitemapUrlList(this.#results.sitemaps.allUrls, urls);
       const newUrls: Record<string, Record<string, unknown>> = {};
       for (const url of filtered) {
         newUrls[url] = this.#results.sitemaps.urls[url];
@@ -624,6 +656,7 @@ class SEOData {
       incomingLinksTracking: this.#incomingLinksTracking,
       saveError: this.saveError.bind(this) as Parameters<typeof AuditOrchestrator.analyzePages>[0]['saveError'],
       saveData: this.saveData.bind(this),
+      reloadPages: () => this.#pm.reloadEvictedPages(this.#results.pageData.pages),
       resultsDir: this.resultsDir,
       origin: this.origin,
       limit: this.#limit,
@@ -691,9 +724,6 @@ class SEOData {
       cap: this.#limit ?? 25,
       isAllowed: (path: string) =>
         RobotsParser.isPathAllowed(path, '*', robots) && !excluded.some((re) => re.test(path)),
-      reloadPages: () => {
-        this.#pm.reloadEvictedPages(this.#results.pageData.pages);
-      },
     };
   }
 
@@ -832,6 +862,10 @@ class SEOData {
     console.log('\nReloading pages for site-wide analysis...');
     this.#pm.reloadEvictedPages(this.#results.pageData.pages);
 
+    // A resumed run restores the site-wide findings of the earlier pass; take out the reach
+    // their page-count entries added so the pass below does not count it twice.
+    this.#errorAggregator.clearSiteWideReach();
+
     // Run all site-wide validations
     // Bridge internal pageData to the orchestrator's expected shape
     const { defectivePageUrls } = await AuditOrchestrator.runSiteWideValidation(
@@ -844,6 +878,7 @@ class SEOData {
       {
         probeUncrawledSitemapUrls: !this.#lead && !this.#page,
         sitemapUrlsBeyondLimit: this.#sitemapUrlsBeyondLimit,
+        sitemapMembership: this.#results.sitemaps?.allUrls,
         singlePage: this.#page !== null,
         // Lead scans load a fixed sample; a page cap or --limit leaves sitemap URLs out or stops
         // with found URLs still queued; a resume of an unfinished crawl lost the links it had found.

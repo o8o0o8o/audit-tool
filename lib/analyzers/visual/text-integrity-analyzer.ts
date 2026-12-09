@@ -28,6 +28,8 @@ export interface ClippedSample {
 export interface TextSample {
   value: string;
   rect?: DocRect;
+  /** In a code-like block: skipped by the template-token and raw-markup checks only. */
+  code?: boolean;
 }
 
 export interface TextIntegrityData {
@@ -73,29 +75,80 @@ const RAW_TAG_TAIL = new RegExp(
   `(?:^|\\s)[\\w:-]+\\s*=\\s*${ATTR_VALUE}(?:\\s+[\\w:-]+(?:\\s*=\\s*${ATTR_VALUE})?)*\\s*\\/>`,
   'g',
 );
-const OBJECT_TOKEN = /\[object Object\]/g;
-const BARE_VALUE = /^(?:undefined|NaN)$/;
-const VALUE_SLOT_BEFORE = /(?:[:=]\s*|[$€£¥]\s*|\d\s*)\b(undefined|NaN)\b/g;
-const VALUE_SLOT_AFTER = /\b(undefined|NaN)\b(?=\s*(?:%|px\b|[$€£¥]|\d))/g;
+/**
+ * A text node that is only a field value: an optional short label, then `undefined`, `NaN` or
+ * `[object Object]` with an optional currency sign or unit, and nothing else ("Price: $NaN",
+ * "Discount NaN%", "Name: undefined", a lone "undefined"). The same words inside a sentence
+ * ("value === undefined", "the function returns undefined when …") are prose about code.
+ */
+const FIELD_VALUE =
+  /^\s*(?:([\p{L}][\p{L}\d .'’&/()-]{0,29}?)(?:\s*(:)\s*|\s+))?((?:[$€£¥]\s*)?(undefined|NaN|\[object Object\])\s*(%|px\b|[$€£¥])?)\s*$/u;
+/** Labels of API documentation, where `undefined` / `NaN` are the documented values ("Returns: NaN"). */
+const DOC_LABEL =
+  /^(?:returns?|return value|return type|type|types|default|default value|value|result|output|example|e\.g\.|throws)$/i;
+/**
+ * A `{{ … }}` that the text talks about rather than shows unrendered: quoted, or next to words such
+ * as "write", "use", "variable", "tag" ("write {{ product.title }} in the template").
+ */
+const MENTION_BEFORE =
+  /(?:[`'"“‘«]\s*|\b(?:write|use|using|add|insert|type|enter|put|paste|include|output|print|render|call|like|such as|e\.g\.|syntax|tag|variable|placeholder|example|snippet|liquid|handlebars|mustache|jinja|twig|blade)\s*[:(]?\s*)$/i;
+const MENTION_AFTER =
+  /^\s*[`'"”’»)]|^\s*(?:tags?|variables?|syntax|placeholders?|expressions?|filters?|helpers?|blocks?|outputs?|prints?|renders?)\b/i;
 const LOREM = /\blorem ipsum\b/i;
 // UTF-8 bytes decoded as Latin-1/CP1252: a lead byte (Ã/Â) followed by a continuation byte, or the â€ prefix of curly quotes/dashes.
 const MOJIBAKE_PAIR = /[ÃÂ][\u0080-¿]|â€/g;
 const REPLACEMENT_CHAR = /�/g;
 
-/** Unrendered template output in one visible text node; prose mentions of `undefined`/`NaN` are not flagged. */
+/**
+ * Unrendered template output in one visible text node. `{{ … }}` counts unless it is a JSX attribute
+ * or a mention in prose; `undefined` / `NaN` / `[object Object]` count only as a whole field value
+ * (see {@link FIELD_VALUE}), never inside a sentence.
+ */
 export function findTemplateTokens(text: string): string[] {
   const found = new Set<string>();
   for (const m of text.matchAll(CURLY_TOKEN)) {
-    if (!JSX_ATTR_BEFORE.test(text.slice(0, m.index))) found.add(m[0]);
+    const before = text.slice(0, m.index);
+    const after = text.slice(m.index + m[0].length);
+    if (JSX_ATTR_BEFORE.test(before) || MENTION_BEFORE.test(before) || MENTION_AFTER.test(after)) continue;
+    found.add(m[0]);
   }
-  for (const m of text.match(OBJECT_TOKEN) ?? []) found.add(m);
-  const trimmed = text.trim();
-  if (BARE_VALUE.test(trimmed)) found.add(trimmed);
-  for (const re of [VALUE_SLOT_BEFORE, VALUE_SLOT_AFTER]) {
-    for (const m of text.matchAll(re)) found.add(m[1]!);
+  const field = FIELD_VALUE.exec(text);
+  if (field) {
+    const [, label, colon, , token, unit] = field;
+    const currency = /[$€£¥]/.test(field[3]!);
+    const standalone = !label;
+    const labelled = !!label && !!colon && !DOC_LABEL.test(label.trim());
+    // "Discount NaN%", "Total $NaN": a label without a colon still reads as a field when a unit or
+    // currency sign shows the slot was meant for a number.
+    const unitSlot = !!label && !colon && (!!unit || currency) && !DOC_LABEL.test(label.trim());
+    if (standalone || labelled || unitSlot) found.add(token!);
+  }
+  // `[object Object]` is not written on purpose, except in prose about it ("logging an object
+  // prints [object Object]"): flag it unless quoted or named by a verb of showing or printing.
+  const obj = OBJECT_TOKEN.exec(text);
+  if (obj && !OBJECT_MENTION_BEFORE.test(text.slice(0, obj.index))) found.add('[object Object]');
+  // A currency sign right before NaN/undefined ("$NaN/mo", "€undefined"), or a colon label
+  // with a short unit after it ("Total: NaN items"), is a number slot left unfilled.
+  const slot = VALUE_SLOT.exec(text);
+  if (slot) {
+    const [, currencyToken, label, labelledToken] = slot;
+    if (currencyToken) found.add(currencyToken);
+    else if (labelledToken && !DOC_LABEL.test(label!.trim())) found.add(labelledToken);
   }
   return [...found];
 }
+
+const OBJECT_TOKEN = /\[object Object\]/;
+const OBJECT_MENTION_BEFORE =
+  /(?:[`'"“‘«]\s*|\b(?:prints?|printing|printed|shows?|showing|shown|displays?|displaying|outputs?|returns?|logs?|logging|logged|get|gets|getting|see|seeing|becomes?|turns? into|like|e\.g\.|as)\s*:?\s*)$/i;
+/**
+ * `$NaN` / `€undefined` anywhere, or a text that is a short label (one to three words) and
+ * `: NaN` followed by at most one short word or a
+ * `/unit` ("Total: NaN items", "Price: $NaN/mo"). Groups: 1 the currency-led token; 2 the
+ * label and 3 the token of the labelled form.
+ */
+const VALUE_SLOT =
+  /(?:[$€£¥]\s*(NaN|undefined)\b|^\s*([\p{L}][\p{L}\d'’&-]*(?:\s+[\p{L}\d'’&-]+){0,2})\s*:\s*(?:[$€£¥]\s*)?(NaN|undefined)(?:\s*\/\s*\p{L}{1,6}|\s+\p{L}{1,12})?\s*$)/u;
 
 /** HTML/JSX element markup that reached the page as visible text (escaped, not rendered). */
 export function findRawMarkup(text: string): string[] {
@@ -134,13 +187,17 @@ const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;')
 const short = (s: string, n = 40) => (s.length > n ? `${s.slice(0, n)}…` : s);
 
 /** Box the text nodes and elements behind each text finding. Mojibake boxes only nodes containing a reported sequence. */
-export function buildTextHighlights(texts: TextSample[], mojibake: string[], clipped: ClippedSample[]): VisualHighlight[] {
+export function buildTextHighlights(
+  texts: TextSample[],
+  mojibake: string[],
+  clipped: ClippedSample[],
+): VisualHighlight[] {
   const out: VisualHighlight[] = [];
   for (const t of texts) {
     if (!t.rect) continue;
-    const tokens = findTemplateTokens(t.value);
+    const tokens = t.code ? [] : findTemplateTokens(t.value);
     if (tokens.length > 0) out.push({ kind: TEMPLATE_TOKENS_MESSAGE, rect: t.rect, label: short(tokens.join(' ')) });
-    const markup = findRawMarkup(t.value);
+    const markup = t.code ? [] : findRawMarkup(t.value);
     if (markup.length > 0) out.push({ kind: RAW_CODE_MESSAGE, rect: t.rect, label: short(markup[0]!) });
     if (hasPlaceholderText(t.value)) out.push({ kind: PLACEHOLDER_TEXT_MESSAGE, rect: t.rect, label: 'lorem ipsum' });
     const bad = mojibake.find((m) => t.value.includes(m));
@@ -153,7 +210,10 @@ export function buildTextHighlights(texts: TextSample[], mojibake: string[], cli
 }
 
 function sampleList(items: string[]): string {
-  const shown = items.slice(0, SAMPLE_LIMIT).map((s) => `"${s}"`).join(', ');
+  const shown = items
+    .slice(0, SAMPLE_LIMIT)
+    .map((s) => `"${s}"`)
+    .join(', ');
   return items.length > SAMPLE_LIMIT ? `${shown} (+${items.length - SAMPLE_LIMIT} more)` : shown;
 }
 
@@ -165,7 +225,29 @@ class TextIntegrityAnalyzer {
           ? { x: r.left + window.scrollX, y: r.top + window.scrollY, width: r.width, height: r.height }
           : undefined;
       const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'CODE', 'PRE', 'KBD', 'SAMP', 'TEXTAREA']);
-      const texts: Array<{ value: string; rect?: { x: number; y: number; width: number; height: number } }> = [];
+      // Syntax-highlighted and other code-like blocks that do not use <code>/<pre>: a whole
+      // class token on one of the three nearest ancestors (not <body class="lang-en"> or a
+      // "promo-code" box). Code-like text is still read for lorem ipsum, mojibake and
+      // clipping; only the template-token and raw-markup checks leave it out.
+      const CODE_CLASS =
+        /^(?:highlight|highlighter-rouge|token|hljs|prism|code|code-block|codeblock|language-[\w-]+|lang-[\w-]+|syntax|syntax-highlight|snippet|code-snippet)$/i;
+      const codeLike = (el: Element): boolean => {
+        let n: Element | null = el;
+        for (let depth = 0; n && depth < 3; depth++, n = n.parentElement) {
+          if (n.tagName === 'BODY' || n.tagName === 'HTML') return false;
+          if (Array.from(n.classList).some((c) => CODE_CLASS.test(c))) return true;
+        }
+        return false;
+      };
+      // Only text that could be a finding pays for a style lookup.
+      const SUSPECT = /\{\{|undefined|NaN|\[object Object\]|<[A-Za-z]/;
+      const MONOSPACE = /mono|courier|consolas|menlo|monaco|fira code|source code|jetbrains/i;
+      const texts: Array<{
+        value: string;
+        rect?: { x: number; y: number; width: number; height: number };
+        /** In a code-like block: skipped by the template-token and raw-markup checks only. */
+        code?: boolean;
+      }> = [];
       const clipCandidates = new Set<Element>();
       const walker = document.createTreeWalker(document.body ?? document.documentElement, NodeFilter.SHOW_TEXT);
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -181,9 +263,11 @@ class TextIntegrityAnalyzer {
         if (skip) continue;
         const parent = node.parentElement;
         if (!parent) continue;
+        // Inline code set in a monospace font (<span class="mono">x === undefined</span>).
+        const code = codeLike(parent) || (SUSPECT.test(value) && MONOSPACE.test(getComputedStyle(parent).fontFamily));
         const rect = parent.getBoundingClientRect();
         if (rect.width === 0 || rect.height === 0) continue;
-        texts.push({ value, rect: docRect(rect) });
+        texts.push({ value, rect: docRect(rect), code });
         if (clipCandidates.size < 500) clipCandidates.add(parent);
       }
       const clipped = Array.from(clipCandidates).map((el) => {
@@ -210,8 +294,9 @@ class TextIntegrityAnalyzer {
     });
 
     const values = snapshot.texts.map((t) => t.value);
-    const templateTokens = [...new Set(values.flatMap(findTemplateTokens))];
-    const rawMarkup = [...new Set(values.flatMap(findRawMarkup))];
+    const proseValues = snapshot.texts.filter((t) => !t.code).map((t) => t.value);
+    const templateTokens = [...new Set(proseValues.flatMap(findTemplateTokens))];
+    const rawMarkup = [...new Set(proseValues.flatMap(findRawMarkup))];
     const placeholderText = values.some(hasPlaceholderText);
     const mojibake = findMojibake(values.join('\n'));
     const clippedSamples = snapshot.clipped.filter((c: ClippedSample) => isClippedText(c.metrics));

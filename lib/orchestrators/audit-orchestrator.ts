@@ -63,6 +63,8 @@ interface AnalyzeContext {
   saveError: SaveErrorFn;
   /** Writes a checkpoint; a full audit calls it once its crawl has finished. */
   saveData?: () => Promise<void>;
+  /** Brings pages that a checkpoint save moved to disk back into `results.pageData.pages`. */
+  reloadPages?: () => void;
   /** `--limit`: also caps the "missing from sitemap" pass; the crawler's page budget (2N) caps the total. */
   limit?: number | null;
   /** A page cap is on: the pages found through links are loaded spread over templates, not in the order found. */
@@ -78,8 +80,6 @@ interface AnalyzeContext {
     cap: number;
     /** robots.txt check for `*`; a disallowed URL is never loaded. */
     isAllowed?: (path: string) => boolean;
-    /** Brings pages that a checkpoint save moved to disk back into `results.pageData.pages`. */
-    reloadPages?: () => void;
   };
   /** Single-page audit (`--page=<url>`): load only this page (and its same-site redirect target). */
   singlePage?: string;
@@ -105,6 +105,8 @@ type SaveErrorFn = (
   detailedError: string | null | undefined,
   severity?: SeverityLevel | string,
   kind?: FindingKind,
+  pages?: number,
+  pagesOverlap?: boolean,
 ) => void;
 
 interface ValidationResult {
@@ -205,6 +207,20 @@ export function localeSwitcherLanguages(urls: string[]): string[] {
     }
   }
   return [...langs];
+}
+
+/**
+ * The sitemap URL record for membership checks: the crawl's selection plus
+ * every other URL the sitemap lists.
+ */
+export function withSitemapMembership(
+  sitemapUrls: Record<string, unknown>,
+  allUrls: string[] | undefined,
+): Record<string, unknown> {
+  if (!allUrls?.length) return sitemapUrls;
+  const record: Record<string, unknown> = { ...sitemapUrls };
+  for (const url of allUrls) record[url] ??= true;
+  return record;
 }
 
 class AuditOrchestrator {
@@ -359,7 +375,7 @@ class AuditOrchestrator {
     let failedPages = first.failedPages;
 
     // A checkpoint save may have moved the homepage to disk; bring it back to read its links.
-    lead.reloadPages?.();
+    context.reloadPages?.();
     let homePage: PageInfo | undefined = results.pageData.pages[home];
     let landed = home;
     for (let hop = 0; hop < 3 && homePage?.redirectOnly && homePage.finalUrl; hop++) {
@@ -470,6 +486,8 @@ class AuditOrchestrator {
       sitemapUrls: results.sitemaps.urls,
     });
 
+    // The crawl's checkpoint saves may have moved the loaded pages to disk.
+    context.reloadPages?.();
     let landed = start;
     let page: PageInfo | undefined = results.pageData.pages[start];
     for (let hop = 0; hop < 4 && page?.redirectOnly && page.finalUrl; hop++) {
@@ -691,6 +709,8 @@ class AuditOrchestrator {
         `Sitemap contains URLs that return 4xx`,
         `${buckets.notFound.length} URL(s) in the sitemap return a 4xx status${more}. The sitemap should not include broken pages — it wastes crawl budget and signals low quality.${probeNote}<ul>${list}</ul>`,
         SEVERITY.HIGH,
+        undefined,
+        buckets.notFound.length,
       );
     }
 
@@ -700,6 +720,8 @@ class AuditOrchestrator {
         `Sitemap contains URLs that return 5xx`,
         `${buckets.serverError.length} URL(s) in the sitemap return a 5xx status${more}. Fix the underlying server errors or remove these URLs from the sitemap:<ul>${list}</ul>`,
         SEVERITY.HIGH,
+        undefined,
+        buckets.serverError.length,
       );
     }
 
@@ -709,6 +731,8 @@ class AuditOrchestrator {
         `Sitemap contains URLs that redirect`,
         `${buckets.redirect.length} URL(s) in the sitemap return a 3xx redirect${more}. Sitemap entries should be the final canonical URLs:<ul>${list}</ul>`,
         SEVERITY.MEDIUM,
+        undefined,
+        buckets.redirect.length,
       );
     }
 
@@ -718,6 +742,8 @@ class AuditOrchestrator {
         `Sitemap URLs were not successfully crawled`,
         `${buckets.notCrawled.length} URL(s) from the sitemap were not crawled (network error, timeout, or skipped)${more}. These may need a re-run or investigation:<ul>${list}</ul>`,
         SEVERITY.LOW,
+        undefined,
+        buckets.notCrawled.length,
       );
     }
 
@@ -733,7 +759,7 @@ class AuditOrchestrator {
   }
 
   /**
-   * Report orphaned pages (pages without incoming links).
+   * Report discovered pages that the sitemap does not list.
    *
    * Same reload-ordering requirement as #reconcileSitemapStatusCodes — must
    * run against the fully-reloaded page set, not mid-crawl, or an evicted
@@ -760,36 +786,18 @@ class AuditOrchestrator {
     }
   }
 
-  static reportOrphanedPages(
-    pages: Record<string, PageInfo>,
-    saveError: SaveErrorFn,
-    { sampledCrawl }: { sampledCrawl?: boolean } = {},
-  ) {
-    if (sampledCrawl) return;
-    let orphanedPagesCount = 0;
-
-    for (const url in pages) {
-      const page = pages[url];
-      // Page is orphaned if it has no incoming links and is in the sitemap
-      if (!page.hasIncomingLinks && page.foundIn === 'sitemap') {
-        orphanedPagesCount++;
-        const escapedUrl = escapeHtml(url);
-        saveError(
-          `Some pages have no incoming links from other pages`,
-          `The page <a href="${escapedUrl}">${escapedUrl}</a> is only accessible through the sitemap (no internal links point to it)`,
-          SEVERITY.MEDIUM,
-        );
-      }
-    }
-
-    if (orphanedPagesCount > 0) {
-      console.log(`Found ${orphanedPagesCount} orphaned pages (only in sitemap, no incoming links)`);
-    }
-  }
   /** Emits the single site-level llms.txt finding (agentic family), if any. */
   static reportLlmsTxtFinding(info: LlmsTxtInfo | undefined, origin: string, saveError: SaveErrorFn) {
     const finding = llmsTxtFinding(info, origin);
-    if (finding) saveError(finding.message ?? '', finding.detail, finding.severity, finding.kind);
+    if (finding)
+      saveError(
+        finding.message ?? '',
+        finding.detail,
+        finding.severity,
+        finding.kind,
+        finding.pages,
+        finding.pagesOverlap,
+      );
   }
 
   /**
@@ -808,11 +816,13 @@ class AuditOrchestrator {
     siteTextFiles?: SiteTextFilesData,
     /** `probeUncrawledSitemapUrls`: check a sample of sitemap URLs the crawl never reached (not in lead scans). */
     /** `sitemapUrlsBeyondLimit`: sitemap URLs `--limit` cut before the crawl, probed with the rest. */
+    /** `sitemapMembership`: every URL the sitemap lists, including those --exclude, --limit or the page cap left out of `sitemapUrls`; used to decide whether a page is "in the sitemap". */
     /** `singlePage`: one page was crawled; skip the checks that compare pages or read the link graph. */
     /** `sampledCrawl`: only part of the site was crawled (lead scan, sitemap URLs left out by a page cap / `--limit`, queued URLs the crawl stopped before loading, or a resume that lost the link frontier); no orphan claims. */
     options: {
       probeUncrawledSitemapUrls?: boolean;
       sitemapUrlsBeyondLimit?: string[];
+      sitemapMembership?: string[];
       singlePage?: boolean;
       sampledCrawl?: boolean;
     } = {},
@@ -826,6 +836,9 @@ class AuditOrchestrator {
     let brokenPaginationUrls: string[] = [];
     // Content checks run on real HTML pages only: not 4xx/5xx responses, redirect-source entries
     // (their target is crawled as its own page) or non-HTML files (an image linked from a post).
+    // Sitemap membership is the whole sitemap; `sitemapUrls` holds only the URLs
+    // chosen for this crawl when --exclude, --limit or the page cap left some out.
+    const sitemapMembership = withSitemapMembership(sitemapUrls, options.sitemapMembership);
     const contentPages = Object.fromEntries(
       Object.entries(pageData.pages).filter(([, p]) => p.status === 200 && !p.redirectOnly && !p.nonHtml),
     );
@@ -848,7 +861,7 @@ class AuditOrchestrator {
       },
       {
         name: 'Indexability & Crawlability',
-        run: () => IndexabilityValidator.validateIndexabilityCrawlability(pageData.pages, sitemapUrls),
+        run: () => IndexabilityValidator.validateIndexabilityCrawlability(pageData.pages, sitemapMembership),
       },
       {
         name: 'Link Structure',
@@ -1045,16 +1058,14 @@ class AuditOrchestrator {
     // real union at load time, so this narrowing cast is safe.
     populateIncomingLinksCount(pageData.pages, pageData.incomingLinks, config.queryParams as QueryParamConfig);
 
-    // Identify orphaned pages, and reconcile sitemap URLs against crawl status
-    // codes (A1.4) — both moved here (from the crawl-time analyzePages path) so
-    // they read the fully-reloaded page set, not a partially-evicted one.
-    // A single-page audit reports "not in sitemap" itself (#crawlSinglePage); "no incoming links"
-    // means nothing on one page, where no other page was crawled.
-    // A partial crawl (quick scan, page cap, --limit, a resume that lost its link frontier) did not
-    // load the pages that may link here.
+    // Report pages missing from the sitemap, and reconcile sitemap URLs against
+    // crawl status codes (A1.4) — both moved here (from the crawl-time
+    // analyzePages path) so they read the fully-reloaded page set, not a
+    // partially-evicted one. A single-page audit reports "not in sitemap" itself
+    // (#crawlSinglePage). Orphan pages are reported once, by LinkDepthAnalyzer
+    // ("Orphan page (no internal links point to it)").
     if (!options.singlePage) {
-      AuditOrchestrator.reportOrphanedPages(pageData.pages, saveError, { sampledCrawl: options.sampledCrawl });
-      AuditOrchestrator.#reportPagesMissingFromSitemap(pageData.pages, sitemapUrls, saveError);
+      AuditOrchestrator.#reportPagesMissingFromSitemap(pageData.pages, sitemapMembership, saveError);
     }
     await AuditOrchestrator.#reconcileSitemapStatusCodes(
       pageData.pages,
@@ -1248,12 +1259,19 @@ class AuditOrchestrator {
    */
   static #processValidationResult(result: ValidationResult, saveError: SaveErrorFn) {
     for (const issue of result.issues ?? []) {
-      saveError(issue.message ?? '', issue.detail, issue.severity);
+      saveError(issue.message ?? '', issue.detail, issue.severity, issue.kind, issue.pages, issue.pagesOverlap);
     }
 
     // Process warnings
     for (const warning of result.warnings ?? []) {
-      saveError(warning.message ?? '', warning.detail, warning.severity);
+      saveError(
+        warning.message ?? '',
+        warning.detail,
+        warning.severity,
+        warning.kind,
+        warning.pages,
+        warning.pagesOverlap,
+      );
     }
   }
 

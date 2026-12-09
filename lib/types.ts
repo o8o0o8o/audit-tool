@@ -27,6 +27,18 @@ export interface Issue {
   detail?: string;
   severity: SeverityLevel;
   kind?: FindingKind;
+  /**
+   * Pages this finding reaches, for a finding reported once for many pages
+   * ("80 page(s) are …"). The aggregator adds it to the finding's count instead
+   * of 1, so the report, the score and the platform count those pages.
+   */
+  pages?: number;
+  /**
+   * The `pages` may already be counted by other entries of the same title (a site-wide
+   * restatement of per-page findings, or two validators about the same pages): the
+   * aggregator keeps the larger count instead of adding.
+   */
+  pagesOverlap?: boolean;
 }
 
 // ─── Analyzer Results ────────────────────────────────────────────────────────
@@ -398,6 +410,12 @@ export interface AnalysisDetail {
    * number of affected pages.
    */
   siteWide?: { pages: number; totalPages: number };
+  /**
+   * What the run's site-wide entries with a page count (`Issue.pages`) added: their reach
+   * and their example texts. A resumed run re-runs the site-wide checks, so this part is
+   * taken out first (`ErrorAggregator.clearSiteWideReach`) instead of being added twice.
+   */
+  siteReach?: { count: number; examples: string[] };
 }
 
 export interface AnalysisData {
@@ -2003,10 +2021,22 @@ export interface CrawlerEngineOptions {
   maxPages?: number | null;
   /** Called with the URL of every request the crawl sends from the browser. */
   requestObserver?: (url: string) => void;
+  /**
+   * Every URL the run's sitemaps list, when the crawl was given only part of them (--limit,
+   * --exclude, a page cap): sitemap membership checks read this, not the crawl's selection.
+   */
+  fullSitemapUrls?: () => readonly string[] | undefined;
 }
 
 export interface CrawlerCallbacks {
-  saveError: (generalError: string, detailedError: string, severity?: string, kind?: FindingKind) => void;
+  saveError: (
+    generalError: string,
+    detailedError: string,
+    severity?: string,
+    kind?: FindingKind,
+    pages?: number,
+    pagesOverlap?: boolean,
+  ) => void;
   saveData: () => void | Promise<void>;
   checkAttempts: (url: string) => void;
   saveAttempt: (url: string) => void;

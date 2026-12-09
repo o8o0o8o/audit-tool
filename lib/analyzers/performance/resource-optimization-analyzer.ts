@@ -1,6 +1,6 @@
 import { SEVERITY, THRESHOLDS } from '../../constants';
 import type { ChromePage, NetworkRequest, Issue } from '../../types';
-import { getHeader } from '../../utils';
+import { escapeHtml, getFileNameFromUrl, getHeader } from '../../utils';
 
 interface CompressionIssue {
   severity: string;
@@ -116,25 +116,41 @@ class ResourceOptimizationAnalyzer {
       }
     }
 
-    // Check for render-blocking resources
+    // Check for render-blocking resources. Chromium marks every fetched resource that held up the
+    // first render (`renderBlockingStatus: 'blocking'`): parser-blocking scripts and stylesheets in
+    // the <head>, whose media matches. Script-injected scripts, scripts at the end of <body>, nomodule
+    // scripts, `media="print"` + onload swaps and preload→stylesheet swaps are not. Without that field,
+    // the rendered <head> is read with the same rules.
     const renderBlockingInfo = await chromePage.evaluate(() => {
-      const blockingScripts = Array.from(
-        document.querySelectorAll('script:not([async]):not([defer]):not([type="module"])'),
-      ).filter((script) => {
-        const src = (script as HTMLScriptElement).src || '';
-        return src && !src.includes('data:');
-      });
+      const timings = performance.getEntriesByType('resource') as (PerformanceResourceTiming & {
+        renderBlockingStatus?: string;
+      })[];
+      if (timings.some((e) => typeof e.renderBlockingStatus === 'string')) {
+        const blocking = timings.filter((e) => e.renderBlockingStatus === 'blocking');
+        const scripts = blocking.filter((e) => e.initiatorType === 'script').map((e) => e.name);
+        const styles = blocking
+          .filter((e) => e.initiatorType === 'link' || e.initiatorType === 'css')
+          .map((e) => e.name);
+        return { blockingScripts: scripts.length, blockingStyles: styles.length, urls: [...scripts, ...styles] };
+      }
 
-      const blockingStyles = Array.from(
-        document.querySelectorAll('link[rel="stylesheet"]:not([media="print"])'),
-      ).filter((link) => {
-        return !link.hasAttribute('disabled');
-      });
-
-      return {
-        blockingScripts: blockingScripts.length,
-        blockingStyles: blockingStyles.length,
-      };
+      const head = document.head;
+      const scripts = Array.from(head?.querySelectorAll('script[src]') ?? [])
+        .map((s) => s as HTMLScriptElement)
+        // A parser-inserted classic script without async/defer; `async` is true on a script built by
+        // createElement, so injected scripts drop out here.
+        .filter((s) => !s.async && !s.defer && s.type !== 'module' && !s.noModule && !s.src.startsWith('data:'))
+        .map((s) => s.src);
+      const styles = Array.from(head?.querySelectorAll('link[rel~="stylesheet" i]') ?? [])
+        .map((l) => l as HTMLLinkElement)
+        .filter((l) => {
+          if (l.disabled || /\balternate\b/i.test(l.rel)) return false;
+          // The media="print" onload="this.media='all'" and preload onload="this.rel='stylesheet'" swaps.
+          if (l.hasAttribute('onload')) return false;
+          return !l.media || window.matchMedia(l.media).matches;
+        })
+        .map((l) => l.href);
+      return { blockingScripts: scripts.length, blockingStyles: styles.length, urls: [...scripts, ...styles] };
     });
 
     resourceAnalysis.renderBlocking.blockingScripts = renderBlockingInfo.blockingScripts;
@@ -146,7 +162,10 @@ class ResourceOptimizationAnalyzer {
       resourceAnalysis.renderBlocking.issues.push({
         severity: SEVERITY.HIGH,
         message: `Some pages have too many render-blocking resources`,
-        detail: `<a href="${url}">${url}</a> has ${resourceAnalysis.renderBlocking.totalBlocking} render-blocking resources (${renderBlockingInfo.blockingScripts} scripts, ${renderBlockingInfo.blockingStyles} styles)`,
+        detail: `<a href="${url}">${url}</a> has ${resourceAnalysis.renderBlocking.totalBlocking} render-blocking resources in the &lt;head&gt; (${renderBlockingInfo.blockingScripts} scripts, ${renderBlockingInfo.blockingStyles} styles), e.g. ${renderBlockingInfo.urls
+          .slice(0, 3)
+          .map((u) => escapeHtml(getFileNameFromUrl(u)))
+          .join(', ')}`,
       });
     }
 

@@ -16,6 +16,7 @@ import { SEVERITY } from '../../constants';
 import type { ChromePage, Issue } from '../../types';
 import { collectLayoutSnapshot, desktopHighlights, evaluateDesktopLayout } from './layout-integrity-analyzer';
 import { captureVisualShots, saveVisualShot, type VisualShot } from '../../crawler/visual-shot-capture';
+import { isFirstPartyCode } from '../performance/code-coverage-analyzer';
 
 export const MENU_DEAD_MESSAGE = 'Menu button does not open a menu';
 export const CONTROL_DEAD_MESSAGE = 'Control does not respond to a click';
@@ -84,6 +85,71 @@ const NOISE_ERROR = /^Script error\.?$|ResizeObserver loop|Load failed|NetworkEr
 /** Uncaught errors worth reporting: not the browser's generic cross-origin or cancelled-request messages. */
 export function realErrors(errors: string[]): string[] {
   return [...new Set(errors.map((e) => e.split('\n')[0]!.trim()).filter((e) => e && !NOISE_ERROR.test(e)))];
+}
+
+/** An uncaught error the page recorded while a control was clicked. */
+export interface RecordedError {
+  message: string;
+  /** Script the error came from: `ErrorEvent.filename`, else the first URL in the stack. */
+  file?: string;
+  stack?: string;
+  /** Thrown while the click event was being dispatched (synchronously, inside a click handler). */
+  inClick: boolean;
+}
+
+const firstLine = (e: string) => e.split('\n')[0]!.trim();
+/**
+ * The same error as Playwright's `pageerror` ("Cannot read properties of …") and as an
+ * in-page `ErrorEvent.message` ("Uncaught TypeError: Cannot read properties of …"):
+ * compare without the "Uncaught" and error-type prefixes so a background error is
+ * recognised whichever way it was recorded.
+ */
+export const errorKey = (e: string) =>
+  firstLine(e)
+    .replace(/^Uncaught\s+/, '')
+    .replace(/^(?:[A-Za-z]*Error|Exception):\s*/, '');
+const STACK_URL = /\b(https?:\/\/[^\s)'"]+?):\d+(?::\d+)?/;
+
+/** Same registrable domain as the page; an error from inline code names the page itself. */
+/** The site's own script: its domain, or a site builder's CDN serving its build (`isFirstPartyCode`). */
+function isFirstPartyScript(file: string, pageUrl: string): boolean {
+  try {
+    new URL(file);
+  } catch {
+    return false;
+  }
+  return isFirstPartyCode(file, pageUrl);
+}
+
+/**
+ * Errors a click can be blamed for: thrown synchronously inside the click handler, or from one of
+ * the site's own scripts (by `filename` or the stack). An error from a third-party script that fires
+ * later (an ad or analytics timer) is not the control's fault; when the script is unknown the error
+ * is left out. Errors the page also throws on its own (`background`) never count.
+ */
+export function clickErrors(records: RecordedError[], pageUrl: string, background: Set<string> = new Set()): string[] {
+  return records
+    .filter((r) => {
+      if (background.has(errorKey(r.message))) return false;
+      if (r.inClick) return true;
+      const file = r.file ? r.file : STACK_URL.exec(r.stack ?? '')?.[1];
+      return !!file && isFirstPartyScript(file, pageUrl);
+    })
+    .map((r) => r.message);
+}
+
+/**
+ * Errors the site search can be blamed for: thrown after the search started and before the page
+ * navigated away (`navigatedAt`, an index into `errors`), minus the page's own background errors.
+ * Errors on the results page belong to that page, not to the search.
+ */
+export function searchErrors(
+  errors: string[],
+  startedAt: number,
+  navigatedAt: number | null,
+  background: Set<string> = new Set(),
+): string[] {
+  return realErrors(errors.slice(startedAt, navigatedAt ?? errors.length).filter((e) => !background.has(errorKey(e))));
 }
 
 /** A menu opened when its state flipped or clearly more links are on screen. */
@@ -298,7 +364,8 @@ async function findTargets(page: ChromePage, unsafe: string): Promise<ProbeTarge
 async function clickAndObserve(
   page: ChromePage,
   target: ProbeTarget,
-  errors: string[],
+  /** Errors the page throws on its own: never blamed on the click. */
+  background: Set<string>,
   /** Take a picture of the window before and after the click (kept only when the click yields a finding). */
   withShots = false,
 ): Promise<ClickOutcome> {
@@ -335,6 +402,53 @@ async function clickAndObserve(
       };
     };
     w.__auditProbe?.observer.disconnect();
+    // Uncaught errors with the script they came from, and whether a click event was being
+    // dispatched when they were thrown (a handler that throws reports synchronously).
+    const rec = window as unknown as {
+      __auditErrors?: {
+        list: Array<{ message: string; file?: string; stack?: string; inClick: boolean }>;
+        inClick: boolean;
+      };
+    };
+    if (!rec.__auditErrors) {
+      const errs = {
+        list: [] as Array<{ message: string; file?: string; stack?: string; inClick: boolean }>,
+        inClick: false,
+      };
+      rec.__auditErrors = errs;
+      window.addEventListener(
+        'click',
+        () => {
+          errs.inClick = true;
+          setTimeout(() => {
+            errs.inClick = false;
+          }, 0);
+        },
+        { capture: true },
+      );
+      window.addEventListener(
+        'error',
+        (e) => {
+          if (!(e instanceof ErrorEvent)) return; // a resource that failed to load, not a script error
+          errs.list.push({
+            message: e.message || String(e.error),
+            file: e.filename || undefined,
+            stack: (e.error as Error | undefined)?.stack,
+            inClick: errs.inClick,
+          });
+        },
+        { capture: true },
+      );
+      window.addEventListener('unhandledrejection', (e) => {
+        const reason = e.reason as { message?: string; stack?: string } | undefined;
+        errs.list.push({
+          message: reason?.message ?? String(e.reason),
+          stack: reason?.stack,
+          inClick: errs.inClick,
+        });
+      });
+    }
+    const errorIndex = rec.__auditErrors.list.length;
     const state = { mutations: 0, side: 0, scrollY: window.scrollY, focus: document.activeElement } as NonNullable<
       typeof w.__auditProbe
     >;
@@ -398,6 +512,7 @@ async function clickAndObserve(
       state: readState(),
       links: visibleLinks(),
       url: location.href,
+      errorIndex,
     };
   }, target.id);
   if (!before) return none;
@@ -406,7 +521,6 @@ async function clickAndObserve(
   const onRequest = () => {
     requests++;
   };
-  const errorsBefore = errors.length;
   const shotBefore = await shot();
   page.on('request', onRequest);
   try {
@@ -418,59 +532,68 @@ async function clickAndObserve(
   const shotAfter = await shot();
 
   const after = await page
-    .evaluate((id: number) => {
-      const el = document.querySelector(`[data-audit-probe="${id}"]`);
-      const w = window as unknown as {
-        __auditProbe?: {
-          mutations: number;
-          side: number;
-          observer: MutationObserver;
-          scrollY: number;
-          focus: Element | null;
+    .evaluate(
+      ([id, errorIndex]: [number, number]) => {
+        const el = document.querySelector(`[data-audit-probe="${id}"]`);
+        const w = window as unknown as {
+          __auditProbe?: {
+            mutations: number;
+            side: number;
+            observer: MutationObserver;
+            scrollY: number;
+            focus: Element | null;
+          };
         };
-      };
-      const s = w.__auditProbe;
-      s?.observer.disconnect();
-      const visibleLinks = Array.from(document.querySelectorAll('a[href]')).filter((a) => {
-        const b = a.getBoundingClientRect();
-        return (
-          b.width > 0 &&
-          b.height > 0 &&
-          b.bottom > 0 &&
-          b.top < window.innerHeight &&
-          b.right > 0 &&
-          b.left < window.innerWidth
-        );
-      }).length;
-      let state = 'gone';
-      if (el) {
-        const controlled = document.getElementById(el.getAttribute('aria-controls') ?? '');
-        const details = el.closest('details');
-        state = [
-          el.getAttribute('aria-expanded'),
-          el.getAttribute('aria-selected'),
-          el.getAttribute('aria-pressed'),
-          details?.open ?? '',
-          controlled
-            ? `${controlled.hidden}|${getComputedStyle(controlled).display}|${getComputedStyle(controlled).visibility}`
-            : '',
-          typeof el.className === 'string' ? el.className : '',
-        ].join('|');
-      }
-      const moved = s ? Math.abs(window.scrollY - s.scrollY) > 4 : false;
-      const refocused = s
-        ? document.activeElement !== s.focus &&
-          document.activeElement !== el &&
-          document.activeElement !== document.body
-        : false;
-      return {
-        state,
-        links: visibleLinks,
-        url: location.href,
-        mutations: s?.mutations ?? 0,
-        side: (s?.side ?? 0) + Number(moved) + Number(refocused),
-      };
-    }, target.id)
+        const s = w.__auditProbe;
+        s?.observer.disconnect();
+        const visibleLinks = Array.from(document.querySelectorAll('a[href]')).filter((a) => {
+          const b = a.getBoundingClientRect();
+          return (
+            b.width > 0 &&
+            b.height > 0 &&
+            b.bottom > 0 &&
+            b.top < window.innerHeight &&
+            b.right > 0 &&
+            b.left < window.innerWidth
+          );
+        }).length;
+        let state = 'gone';
+        if (el) {
+          const controlled = document.getElementById(el.getAttribute('aria-controls') ?? '');
+          const details = el.closest('details');
+          state = [
+            el.getAttribute('aria-expanded'),
+            el.getAttribute('aria-selected'),
+            el.getAttribute('aria-pressed'),
+            details?.open ?? '',
+            controlled
+              ? `${controlled.hidden}|${getComputedStyle(controlled).display}|${getComputedStyle(controlled).visibility}`
+              : '',
+            typeof el.className === 'string' ? el.className : '',
+          ].join('|');
+        }
+        const moved = s ? Math.abs(window.scrollY - s.scrollY) > 4 : false;
+        const refocused = s
+          ? document.activeElement !== s.focus &&
+            document.activeElement !== el &&
+            document.activeElement !== document.body
+          : false;
+        const recorded = (
+          window as unknown as {
+            __auditErrors?: { list: Array<{ message: string; file?: string; stack?: string; inClick: boolean }> };
+          }
+        ).__auditErrors;
+        return {
+          state,
+          links: visibleLinks,
+          url: location.href,
+          mutations: s?.mutations ?? 0,
+          side: (s?.side ?? 0) + Number(moved) + Number(refocused),
+          errors: recorded ? recorded.list.slice(errorIndex) : [],
+        };
+      },
+      [target.id, before.errorIndex] as [number, number],
+    )
     // The click navigated away and the page is mid-load: that is a response.
     .catch(() => null);
 
@@ -484,7 +607,9 @@ async function clickAndObserve(
     urlChanged: !after || after.url.split('#')[0] !== before.url.split('#')[0],
     requests,
     sideEffects: after?.side ?? 0,
-    errors: errors.slice(errorsBefore),
+    // Errors recorded in the page itself, so each carries its script and timing; when the click
+    // navigated away they cannot be read, and none is blamed on the control.
+    errors: clickErrors(after?.errors ?? [], before.url, background),
     box: before.box,
     before: shotBefore,
     after: shotAfter,
@@ -496,6 +621,8 @@ async function probeSearch(
   page: ChromePage,
   url: string,
   errors: string[],
+  /** Errors the page throws on its own: never blamed on the search. */
+  background: Set<string>,
 ): Promise<{ issues: Issue[]; name: string } | null> {
   const found = await page.evaluate(() => {
     const input = Array.from(
@@ -529,8 +656,15 @@ async function probeSearch(
     if (res.request().isNavigationRequest() && res.request().frame() === page.mainFrame()) status = res.status();
   };
   const errorsBefore = errors.length;
+  // Where `errors` stood when the main frame left the page: later errors belong to the results page.
+  let errorsAtNavigation: number | null = null;
+  const onNavigated = (frame: { url(): string }) => {
+    if (errorsAtNavigation !== null || frame !== page.mainFrame()) return;
+    if (frame.url().split('#')[0] !== found.url.split('#')[0]) errorsAtNavigation = errors.length;
+  };
   page.on('request', onRequest);
   page.on('response', onResponse);
+  page.on('framenavigated', onNavigated);
   let after: { url: string; mutations: number } | null;
   try {
     const input = page.locator('[data-audit-probe="search"]');
@@ -558,10 +692,11 @@ async function probeSearch(
   } finally {
     page.off('request', onRequest);
     page.off('response', onResponse);
+    page.off('framenavigated', onNavigated);
   }
 
   const issues: Issue[] = [];
-  const thrown = realErrors(errors.slice(errorsBefore));
+  const thrown = searchErrors(errors, errorsBefore, errorsAtNavigation, background);
   const name = `the site search for "${word}"`;
   const navigated = !after || after.url.split('#')[0] !== found.url.split('#')[0];
   if (status !== null && status >= 400) {
@@ -653,12 +788,11 @@ class InteractionProbe {
       // Errors the page throws on its own (before any click, and during the desktop pass) are not
       // caused by a click, however close in time the next one lands.
       await page.waitForTimeout(600);
-      const background = new Set([...knownErrors, ...errors].map((e) => e.split('\n')[0]!.trim()));
+      const background = new Set([...knownErrors, ...errors].map(errorKey));
       for (const target of targets) {
         if (Date.now() > deadline) break;
-        const outcome = await clickAndObserve(page, target, errors, Boolean(evidenceDir));
+        const outcome = await clickAndObserve(page, target, background, Boolean(evidenceDir));
         if (!outcome.clicked) continue;
-        outcome.errors = outcome.errors.filter((e) => !background.has(e.split('\n')[0]!.trim()));
         const issues = judgeClick(target, outcome, url);
         data.issues.push(...issues);
         if (evidenceDir && issues.length > 0 && outcome.box) {
@@ -686,12 +820,12 @@ class InteractionProbe {
         // Close what the click opened, so the next control is not covered by it.
         if (target.kind === 'menu' && menuOpened(outcome)) {
           await page.keyboard.press('Escape').catch(() => undefined);
-          await clickAndObserve(page, target, []).catch(() => undefined);
+          await clickAndObserve(page, target, background).catch(() => undefined);
         }
       }
 
       if (Date.now() < deadline) {
-        const search = await probeSearch(page, url, errors);
+        const search = await probeSearch(page, url, errors, background);
         if (search) {
           data.issues.push(...search.issues);
           if (evidenceDir && search.issues.length > 0) {

@@ -3,11 +3,45 @@
  * Compares raw HTML with JavaScript-rendered DOM to detect indexing issues
  */
 
+import { parse } from 'node-html-parser';
 import { SEVERITY } from '../../constants';
 import { isInternalLink, countLazyLoadingPatterns, countWords, calcPercent } from '../../utils';
 import { TechnologyDetector } from './technology-detector';
 import { stripConsentUi } from '../../utils/consent-ui';
 import type { Issue, PageInfo } from '../../types';
+
+/** JS-added words must reach both: this many words, and this share of the rendered page's words. */
+const JS_CONTENT_MIN_WORDS = 200;
+const JS_CONTENT_MIN_SHARE = 0.3;
+
+// Form option lists (a country <select> has ~240 names) and consent dialogs are not content.
+const NOT_VISIBLE =
+  'head, script, style, noscript, template, svg, iframe, object, select, datalist, [hidden], [aria-hidden="true"], ' +
+  '#CybotCookiebotDialog, #onetrust-consent-sdk, #usercentrics-root, .cky-consent-container, #cookie-law-info-bar, ' +
+  '[id*="cookie-banner" i], [class*="cookie-banner" i], [id*="consent-banner" i], [class*="consent-banner" i]';
+const HIDDEN_STYLE = /(^|;)\s*(display\s*:\s*none|visibility\s*:\s*hidden)\s*(!important)?\s*(;|$)/i;
+
+/**
+ * The text a visitor can read in `html`: the body without scripts, styles, `<noscript>`,
+ * `<template>`, SVG, and elements hidden by the `hidden` attribute, `aria-hidden` or an inline
+ * `display:none` / `visibility:hidden` (closed menus, modal markup, JSON blobs). Stylesheet rules are
+ * not seen.
+ */
+export function visibleText(html: string): string {
+  if (!html) return '';
+  const root = parse(html, { comment: false });
+  const body = root.querySelector('body') ?? root;
+  // React 18 / Next.js streaming SSR sends Suspense content in the same response inside
+  // `<div hidden id="S:0">`, then moves it into place: that text is server-rendered.
+  for (const el of body.querySelectorAll('[hidden]')) {
+    if (/^S:\d+$/.test(el.getAttribute('id') ?? '')) el.removeAttribute('hidden');
+  }
+  for (const el of body.querySelectorAll(NOT_VISIBLE)) el.remove();
+  for (const el of body.querySelectorAll('[style]')) {
+    if (HIDDEN_STYLE.test(el.getAttribute('style') ?? '')) el.remove();
+  }
+  return body.structuredText.replace(/\s+/g, ' ').trim();
+}
 
 class JavaScriptRenderingAnalyzer {
   /**
@@ -99,16 +133,18 @@ class JavaScriptRenderingAnalyzer {
       });
     }
 
-    // Main content
-    const rawWordCount = countWords(rawContent.text);
-    const renderedWordCount = countWords(renderedContent.text);
+    // Main content: visible words only, and JS must add a real share of the page, not just a
+    // flat 200 words (a reviews widget on a 3,000-word article is not "content rendered by JS").
+    const rawWordCount = countWords(visibleText(rawHtml));
+    const renderedWordCount = countWords(visibleText(renderedHtml));
     const wordCountDiff = renderedWordCount - rawWordCount;
+    const jsShare = renderedWordCount > 0 ? wordCountDiff / renderedWordCount : 0;
 
-    if (wordCountDiff > 200) {
+    if (wordCountDiff >= JS_CONTENT_MIN_WORDS && jsShare >= JS_CONTENT_MIN_SHARE) {
       info.missingInRaw.mainContent = true;
       issues.push({
         message: 'Significant content rendered by JavaScript',
-        detail: `~${wordCountDiff} additional words added by JavaScript. Raw HTML has ${rawWordCount} words, rendered has ${renderedWordCount}. Consider SSR or pre-rendering.`,
+        detail: `~${wordCountDiff} visible words (${Math.round(jsShare * 100)}% of the rendered page) are added by JavaScript. Raw HTML has ${rawWordCount} visible words, rendered has ${renderedWordCount}. Consider SSR or pre-rendering.`,
         severity: SEVERITY.HIGH,
       });
     }
@@ -321,6 +357,7 @@ class JavaScriptRenderingAnalyzer {
         message: 'Main content rendered by JavaScript',
         detail: `${stats.missingContentInRaw} pages have significant content added by JavaScript. This may affect indexing.`,
         severity: SEVERITY.MEDIUM,
+        pages: stats.missingContentInRaw,
       });
     }
 

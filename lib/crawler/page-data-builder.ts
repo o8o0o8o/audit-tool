@@ -32,7 +32,13 @@ import {
   VIEWPORT,
   DESKTOP_VIEWPORT,
 } from '../constants';
-import { normalizeUrl, createSafeFilename, truncateText, getPaginationSeriesKey, normalizeUrlForComparison } from '../utils';
+import {
+  normalizeUrl,
+  createSafeFilename,
+  truncateText,
+  getPaginationSeriesKey,
+  normalizeUrlForComparison,
+} from '../utils';
 import { escapeHtml } from '../reports/html-utils';
 import type { ChromePage } from '../types';
 import type { CLSEntry } from './vitals-collector';
@@ -84,16 +90,6 @@ export function extractHeadLinks(parsedPage: ParsedElement, pageUrl: string, pag
 }
 
 /**
- * Render a URL for display inside a finding's prose WITHOUT its scheme, so it
- * reads as a human-facing page reference and is NOT matched by the verifiers'
- * `https?://…` cited-URL extractor (`extractUrls`/`exampleUrls`). Used to name
- * the page a duplicate title/description collides with.
- */
-function displayUrlNoScheme(url: string): string {
-  return url.replace(/^https?:\/\//, '');
-}
-
-/**
  * Process title validation
  */
 export function processTitle(
@@ -134,23 +130,12 @@ export function processTitle(
     );
   }
 
-  // Normalize title for duplicate comparison (handles whitespace variations).
-  // Name the FIRST page that carried this title so the finding says what it
-  // collides with, not just "this page". The first-seen URL is rendered without
-  // its scheme so it is NOT picked up as a second cited example URL by the
-  // verifier's URL extractor (which would flip the duplicate check to a brittle
-  // two-page comparison); "this page" stays the sole cited example.
+  // Duplicate titles are reported once per shared value by the site-wide
+  // DuplicateChecker ("Duplicate page titles found"), which can skip noindex,
+  // canonicalised, paginated and language-version pages. The map is still
+  // filled so callers keep their shape.
   const normalizedTitle = normalizeTextForComparison(title);
-  const firstTitleUrl = uniqueTitles.get(normalizedTitle);
-  if (firstTitleUrl !== undefined) {
-    reportIssue(
-      `Some pages have identical titles`,
-      `Title "${escapeHtml(title)}" is duplicated for this page <a href="${escapedUrl}">${escapedUrl}</a> — identical to the title on ${escapeHtml(displayUrlNoScheme(firstTitleUrl))}`,
-      SEVERITY.HIGH,
-    );
-  } else {
-    uniqueTitles.set(normalizedTitle, url);
-  }
+  if (!uniqueTitles.has(normalizedTitle)) uniqueTitles.set(normalizedTitle, url);
   return { title: processedTitle, titleLength };
 }
 
@@ -233,21 +218,10 @@ export function processMetaTags(
         );
       }
 
-      // Normalize description for duplicate comparison (handles whitespace
-      // variations). Name the first page that carried it — see processTitle for
-      // why the first-seen URL is rendered scheme-less (kept out of the verifier's
-      // cited-URL set so "this page" stays the sole example).
+      // Duplicate descriptions are reported by the site-wide DuplicateChecker
+      // ("Duplicate meta descriptions found"); see processTitle.
       const normalizedDesc = normalizeTextForComparison(content);
-      const firstDescUrl = content ? uniqueDescriptions.get(normalizedDesc) : undefined;
-      if (content && firstDescUrl !== undefined) {
-        reportIssue(
-          `Some pages have identical descriptions`,
-          `Description "${escapeHtml(content.substring(0, 50))}..." is duplicated for this page <a href="${escapedUrl}">${escapedUrl}</a> — identical to the description on ${escapeHtml(displayUrlNoScheme(firstDescUrl))}`,
-          SEVERITY.HIGH,
-        );
-      } else if (content) {
-        uniqueDescriptions.set(normalizedDesc, url);
-      }
+      if (content && !uniqueDescriptions.has(normalizedDesc)) uniqueDescriptions.set(normalizedDesc, url);
     }
 
     // Check for deprecated keywords meta tag
@@ -261,27 +235,33 @@ export function processMetaTags(
   checkMissingMetaTags(pageData, url, reportIssue);
 }
 
+/** hreflang values compare without case ("en-GB" and "en-gb" are the same language). */
+function hreflangKey(hreflang: string | undefined | null): string {
+  return (hreflang ?? '').trim().toLowerCase();
+}
+
 /**
- * Check for duplicate alternates
+ * Check for duplicate alternates: the same (hreflang, href) pair listed more
+ * than once. One URL under two hreflang values (`en-gb` and `x-default` both
+ * pointing to the home page) is valid, so the href alone is not the key. Each
+ * repeated pair is reported once, in first-seen order.
  */
 export function checkAlternateDuplicates(alternates: AlternateEntry[], url: string, reportIssue: ReportIssueFn): void {
   const escapedUrl = escapeHtml(url);
-
-  // Count occurrences per distinct href first, then report each duplicated href
-  // ONCE. The old code iterated every alternate and emitted on each occurrence,
-  // so a duplicated href ([A, A]) was reported twice — listing the same page
-  // twice identically in the report. Map insertion order (first-seen) keeps the
-  // emission deterministic.
-  const counts = new Map<string, number>();
+  const counts = new Map<string, { alternate: AlternateEntry; count: number }>();
   for (const alternate of alternates) {
-    counts.set(alternate.href, (counts.get(alternate.href) ?? 0) + 1);
+    const key = `${hreflangKey(alternate.hreflang)}\n${alternate.href}`;
+    const entry = counts.get(key);
+    if (entry) entry.count++;
+    else counts.set(key, { alternate, count: 1 });
   }
 
-  for (const [href, count] of counts) {
+  for (const { alternate, count } of counts.values()) {
     if (count > 1) {
+      const lang = alternate.hreflang ? `hreflang="${escapeHtml(alternate.hreflang)}" ` : '';
       reportIssue(
         `Some alternates are duplicated in head links`,
-        `Alternate ${escapeHtml(href)} is duplicated for this page <a href="${escapedUrl}">${escapedUrl}</a>`,
+        `Alternate ${lang}${escapeHtml(alternate.href)} is duplicated for this page <a href="${escapedUrl}">${escapedUrl}</a>`,
         SEVERITY.MEDIUM,
       );
     }
@@ -294,9 +274,14 @@ export function checkAlternateDuplicates(alternates: AlternateEntry[], url: stri
  * check stays O(1) instead of O(n) per page.
  */
 type SitemapUrlMap = Record<string, SitemapUrl & { alternates?: Record<string, { hreflang: string }> }>;
-const normalizedSitemapCache = new WeakMap<object, Map<string, SitemapUrl & { alternates?: Record<string, { hreflang: string }> }>>();
+const normalizedSitemapCache = new WeakMap<
+  object,
+  Map<string, SitemapUrl & { alternates?: Record<string, { hreflang: string }> }>
+>();
 
-function getNormalizedSitemap(sitemapUrls: SitemapUrlMap): Map<string, SitemapUrl & { alternates?: Record<string, { hreflang: string }> }> {
+function getNormalizedSitemap(
+  sitemapUrls: SitemapUrlMap,
+): Map<string, SitemapUrl & { alternates?: Record<string, { hreflang: string }> }> {
   let cached = normalizedSitemapCache.get(sitemapUrls);
   if (!cached) {
     cached = new Map();
@@ -317,9 +302,13 @@ function validateCanonicalMatchesSitemap(
   sitemapUrls: SitemapUrlMap,
   origin: string,
   reportIssue: ReportIssueFn,
+  fullSitemap?: ReadonlySet<string>,
 ): void {
   const escapedUrl = escapeHtml(url);
-  const canonical = pageData.canonical ?? '';
+  // A page with no canonical stands for itself (an empty canonical would resolve to the
+  // site root and compare the page with the homepage's sitemap entry). The missing
+  // canonical is its own finding.
+  const canonical = pageData.canonical || url;
   const normalizedCanonical = canonical.startsWith('http') ? canonical : new URL(canonical, origin).href;
   const escapedCanonical = escapeHtml(normalizedCanonical);
   const normalizedSitemap = getNormalizedSitemap(sitemapUrls);
@@ -339,41 +328,90 @@ function validateCanonicalMatchesSitemap(
   }
 
   if (matchingCanonical) {
-    if (matchingCanonical.alternates) {
-      if (pageData.alternates) {
-        for (const pageAlternate of pageData.alternates) {
-          if (!matchingCanonical.alternates[pageAlternate.href]) {
-            reportIssue(
-              `Some alternates from sitemap don't match alternates from pages`,
-              `Alternate ${escapeHtml(pageAlternate.href)} has no match in sitemap for loc ${escapedCanonical} for this page <a href="${escapedUrl}">${escapedUrl}</a>`,
-              SEVERITY.MEDIUM,
-            );
-          }
-        }
-      }
-
-      if (Array.isArray(pageData.alternates)) {
-        for (const pageAlternate of pageData.alternates) {
-          const sitemapAlternate = matchingCanonical.alternates[pageAlternate.href];
-
-          if (sitemapAlternate) {
-            if (sitemapAlternate.hreflang !== pageAlternate.hreflang) {
-              reportIssue(
-                `Some alternate hreflangs from sitemap don't match alternate hreflangs from pages`,
-                `Alternate hreflangs ${escapeHtml(pageAlternate.hreflang)} doesn't match sitemap hreflang ${escapeHtml(sitemapAlternate.hreflang)} for loc ${escapedCanonical} for this page <a href="${escapedUrl}">${escapedUrl}</a>`,
-                SEVERITY.MEDIUM,
-              );
-            }
-          }
-        }
-      }
+    if (matchingCanonical.alternates && pageData.alternates?.length) {
+      compareAlternatesWithSitemap(
+        pageData.alternates,
+        matchingCanonical.alternates,
+        escapedCanonical,
+        escapedUrl,
+        reportIssue,
+      );
     }
-  } else {
+  } else if (!fullSitemap?.has(normalizeUrlForComparison(normalizedCanonical))) {
+    // Under --limit / --exclude / a page cap, `sitemapUrls` is only the crawl's selection:
+    // a canonical listed in the full sitemap is listed.
     reportIssue(
       `Some loc and canonical don't match`,
-      `No matching loc corresponding canonical ${escapedCanonical} is found for this page <a href="${escapedUrl}">${escapedUrl}</a>`,
+      `The sitemap lists <a href="${escapedUrl}">${escapedUrl}</a>, but its canonical points to ${escapedCanonical}, which the sitemap does not list`,
       SEVERITY.HIGH,
     );
+  }
+}
+
+/** A URL as compared between a page's hreflang links and the sitemap's. */
+function alternateKey(href: string): string {
+  let key = href;
+  try {
+    key = new URL(href).href;
+  } catch {
+    /* keep as written */
+  }
+  try {
+    key = decodeURI(key);
+  } catch {
+    /* malformed escape: keep */
+  }
+  return normalizeUrlForComparison(key);
+}
+
+/**
+ * Compare the page's hreflang alternates with the sitemap's for the same loc.
+ * One URL may carry several hreflang values (`en-gb` and `x-default`), so the
+ * hreflang values are compared as a set per URL: a mismatch is a sitemap value
+ * for the URL that the page does not declare. (Runs saved before the parser
+ * kept every value have only `hreflang`.)
+ */
+function compareAlternatesWithSitemap(
+  pageAlternates: AlternateEntry[],
+  sitemapAlternates: Record<string, { hreflang: string; hreflangs?: string[] }>,
+  escapedCanonical: string,
+  escapedUrl: string,
+  reportIssue: ReportIssueFn,
+): void {
+  // Page hrefs are the browser's absolute URLs; sitemap hrefs are as written. Compare
+  // them by a normalised key (host case, percent-encoding, trailing slash, fragment).
+  const byKey = new Map<string, { hreflang: string; hreflangs?: string[] }>();
+  for (const [href, alt] of Object.entries(sitemapAlternates)) byKey.set(alternateKey(href), alt);
+
+  const pageLangsByHref = new Map<string, Set<string>>();
+  for (const alternate of pageAlternates) {
+    const langs = pageLangsByHref.get(alternate.href) ?? new Set<string>();
+    langs.add(hreflangKey(alternate.hreflang));
+    pageLangsByHref.set(alternate.href, langs);
+  }
+
+  for (const [href, langs] of pageLangsByHref) {
+    const sitemapAlternate = byKey.get(alternateKey(href));
+    if (!sitemapAlternate) {
+      // An x-default the page declares and the sitemap leaves out is not a mismatch:
+      // the sitemap lists the language versions; x-default is the page's fallback.
+      if ([...langs].every((l) => l === 'x-default')) continue;
+      reportIssue(
+        `Some alternates from sitemap don't match alternates from pages`,
+        `Alternate ${escapeHtml(href)} has no match in sitemap for loc ${escapedCanonical} for this page <a href="${escapedUrl}">${escapedUrl}</a>`,
+        SEVERITY.MEDIUM,
+      );
+      continue;
+    }
+    const sitemapLangs = (sitemapAlternate.hreflangs ?? [sitemapAlternate.hreflang]).filter(Boolean);
+    const missing = sitemapLangs.filter((l) => !langs.has(hreflangKey(l)));
+    if (missing.length) {
+      reportIssue(
+        `Some alternate hreflangs from sitemap don't match alternate hreflangs from pages`,
+        `Alternate hreflangs ${escapeHtml([...langs].join(', '))} doesn't match sitemap hreflang ${escapeHtml(missing.join(', '))} for loc ${escapedCanonical} for this page <a href="${escapedUrl}">${escapedUrl}</a>`,
+        SEVERITY.MEDIUM,
+      );
+    }
   }
 }
 
@@ -387,26 +425,31 @@ export function processLinkTags(
   sitemapUrls: Record<string, SitemapUrl & { alternates?: Record<string, { hreflang: string }> }>,
   origin: string,
   reportIssue: ReportIssueFn,
+  fullSitemap?: ReadonlySet<string>,
 ): { isMultiLang: boolean } {
   const escapedUrl = escapeHtml(url);
   let isMultiLang = false;
 
   for (const link of linkTags) {
-    const rel = link.rel;
+    const rel = link.rel ?? '';
 
     if (rel === 'canonical') {
       pageData.canonical = link.href;
     }
 
-    if (rel === 'alternate') {
-      if (link.hrefLang && link.hrefLang !== 'x-default') {
+    // Only hreflang alternates are language versions. A `rel="alternate"` with
+    // no hreflang is an RSS/Atom feed, a media or print version: not an alternate
+    // to compare with the sitemap or check for duplicates.
+    const hreflang = link.hrefLang?.trim();
+    if (rel.toLowerCase().split(/\s+/).includes('alternate') && hreflang) {
+      if (hreflangKey(hreflang) !== 'x-default') {
         isMultiLang = true;
       }
 
       pageData.alternates ??= [];
 
       pageData.alternates.push({
-        hreflang: link.hrefLang,
+        hreflang,
         href: link.href,
       });
     }
@@ -433,17 +476,32 @@ export function processLinkTags(
   }
 
   // Validate canonical matches sitemap
-  validateCanonicalMatchesSitemap(pageData, url, sitemapUrls, origin, reportIssue);
+  validateCanonicalMatchesSitemap(pageData, url, sitemapUrls, origin, reportIssue, fullSitemap);
 
   return { isMultiLang };
 }
 
-const NON_PAGE_EXTENSIONS = /\.(png|jpe?g|gif|webp|avif|svg|ico|bmp|tiff?|pdf|zip|gz|rar|7z|mp4|webm|mov|m4v|mp3|wav|ogg|docx?|xlsx?|pptx?|csv|json|xml|txt|woff2?|ttf|eot|css|js)$/i;
+const NON_PAGE_EXTENSIONS =
+  /\.(png|jpe?g|gif|webp|avif|svg|ico|bmp|tiff?|pdf|zip|gz|rar|7z|mp4|webm|mov|m4v|mp3|wav|ogg|docx?|xlsx?|pptx?|csv|json|xml|txt|woff2?|ttf|eot|css|js)$/i;
 
 /** Links to files (images, PDFs, videos…) are not pages: never queue them for page analysis. */
 export function isNonPageAsset(href: string): boolean {
   try {
     return NON_PAGE_EXTENSIONS.test(new URL(href).pathname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The site root (`https://example.com/`, no query): usually the address a visitor
+ * types, so its redirect (apex → www, / → /en/) is normal for them; the logo and
+ * home links, the sitemap and canonicals that point at it are what to change.
+ */
+function isSiteRoot(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return u.pathname === '/' && !u.search;
   } catch {
     return false;
   }
@@ -475,10 +533,14 @@ export function processRedirects(
       );
     } else if (redirectCount > 0) {
       // A single redirect is not itself a problem; the actionable point is that
-      // the entry URL (sitemap entry or internal link) isn't the final URL.
+      // the entry URL (sitemap entry or internal link) isn't the final URL. The
+      // site root is usually the address a visitor types (apex → www, / → /en/),
+      // so its advice names the links that point at it, not the visitor.
       reportIssue(
         `Requested URLs redirect before serving the page`,
-        `<a href="${escapedUrl}">${escapedUrl}</a> redirects (${redirectCount} hop) to its final URL: ${escapedChain}. Harmless on its own, but point sitemap entries and internal links at the final URL so crawlers and users skip the extra round-trip.`,
+        isSiteRoot(url)
+          ? `The site root <a href="${escapedUrl}">${escapedUrl}</a> redirects (${redirectCount} hop) to ${escapedChain.split(' → ').pop()}. That is normal for the address visitors type, but point the logo and home links, the sitemap and canonical tags at the final URL so crawlers skip the extra round-trip.`
+          : `<a href="${escapedUrl}">${escapedUrl}</a> redirects (${redirectCount} hop) to its final URL: ${escapedChain}. Harmless on its own, but point sitemap entries and internal links at the final URL so crawlers and users skip the extra round-trip.`,
         SEVERITY.LOW,
       );
     }
@@ -520,7 +582,8 @@ export function collectLinks(
       .map((img) => img.attributes.alt?.trim())
       .find(Boolean);
     // Accessible name: visible text, then aria-label, then a contained image's alt.
-    const text = link.innerText.trim() || link.attributes['aria-label']?.trim() || imgAlt || link.attributes.title?.trim() || '';
+    const text =
+      link.innerText.trim() || link.attributes['aria-label']?.trim() || imgAlt || link.attributes.title?.trim() || '';
 
     // Skip links without a valid href string (e.g. <a href> with no value)
     if (typeof href !== 'string' || !href) continue;
@@ -1386,7 +1449,9 @@ export async function captureRepresentativeEvidence(
           // with a plain querySelector, so skip those.
           if (!Array.isArray(node.target) || node.target.length !== 1) continue;
           const selector = String(node.target[0]);
-          const data = (node.any?.[0] as { data?: { contrastRatio?: number; expectedContrastRatio?: string } } | undefined)?.data;
+          const data = (
+            node.any?.[0] as { data?: { contrastRatio?: number; expectedContrastRatio?: string } } | undefined
+          )?.data;
           const label = data?.contrastRatio
             ? `${data.contrastRatio}:1${data.expectedContrastRatio ? ` (needs ${data.expectedContrastRatio})` : ''}`
             : undefined;
@@ -1432,7 +1497,9 @@ export async function captureRepresentativeEvidence(
       }
       fs.writeFileSync(path.join(pageDir, 'overlays.json'), JSON.stringify(overlays, null, 2));
     } else if (options.verbose) {
-      console.warn(`Overlay collection returned no data for ${url} (evaluate failed) — findings fall back to plain screenshots`);
+      console.warn(
+        `Overlay collection returned no data for ${url} (evaluate failed) — findings fall back to plain screenshots`,
+      );
     }
   } catch (error: unknown) {
     if (options.verbose) {

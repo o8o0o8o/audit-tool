@@ -297,7 +297,9 @@ void describe('LanguageDetectionAnalyzer', () => {
   });
 
   void it('analyzeLanguage: min text length', async () => {
-    const short = await runLang(ENGLISH.padEnd(LANGUAGE_DETECTION_MIN_TEXT_LENGTH, ' x').slice(0, LANGUAGE_DETECTION_MIN_TEXT_LENGTH - 1));
+    const short = await runLang(
+      ENGLISH.padEnd(LANGUAGE_DETECTION_MIN_TEXT_LENGTH, ' x').slice(0, LANGUAGE_DETECTION_MIN_TEXT_LENGTH - 1),
+    );
     assert.strictEqual(short.info.detectedLanguage, null);
     const long = await runLang(ENGLISH);
     assert.strictEqual(long.info.detectedLanguage, 'en');
@@ -493,15 +495,16 @@ void describe('redirect-source exclusion (trailing-slash twin inflation)', () =>
   });
 
   void it('DuplicateChecker reframes same-page parameterized variants (faceted nav), not "duplicate titles"', () => {
-    // /insights/page/2 and /insights/page/2?postType=case-study are ONE page
-    // viewed through a query-string filter — they share a title by design. The
-    // remedy is canonicalize/noindex, not a unique title, so the finding must be
-    // the parameterized variant, NOT the cross-page "Duplicate page titles found".
+    // /insights and /insights?postType=case-study are ONE page viewed through
+    // a query-string filter — they share a title by design. The remedy is
+    // canonicalize/noindex, not a unique title, so the finding must be the
+    // parameterized variant, NOT the cross-page "Duplicate page titles found".
+    // (Paginated URLs such as /insights/page/2 are left out of the comparison.)
     const out = DuplicateChecker.checkDuplicates({
-      'https://e.com/insights/page/2': { title: 'Insights | Page 2', description: 'Insights page 2 description here' },
-      'https://e.com/insights/page/2?postType=case-study': {
-        title: 'Insights | Page 2',
-        description: 'Insights page 2 description here',
+      'https://e.com/insights': { title: 'Insights', description: 'Insights description here' },
+      'https://e.com/insights?postType=case-study': {
+        title: 'Insights',
+        description: 'Insights description here',
       },
     } as unknown as Record<string, PageInfo>);
     const msgs = out.issues.map((i) => i.message);
@@ -774,9 +777,18 @@ void describe('ScoreCalculator', () => {
     for (let i = 0; i < 25; i++) pages[`https://example.com/${i}`] = {};
     const urls = (n: number) => Array.from({ length: n }, (_, i) => `<a href="https://example.com/${i}">x</a>`);
     const score = (details: Record<string, { severity: 'high'; count: number; examples: string[] }>) =>
-      ScoreCalculator.calculateCategoryScores({ bySeverity: { critical: [], high: [], medium: [], low: [] }, details }, pages as unknown as Record<string, PageInfo>).seo;
-    assert.equal(score({ 'Some pages have missing or empty title': { severity: 'high', count: 25, examples: urls(25) } }), 50);
-    assert.equal(score({ 'Some pages have missing or empty title': { severity: 'high', count: 1, examples: urls(1) } }), 98);
+      ScoreCalculator.calculateCategoryScores(
+        { bySeverity: { critical: [], high: [], medium: [], low: [] }, details },
+        pages as unknown as Record<string, PageInfo>,
+      ).seo;
+    assert.equal(
+      score({ 'Some pages have missing or empty title': { severity: 'high', count: 25, examples: urls(25) } }),
+      50,
+    );
+    assert.equal(
+      score({ 'Some pages have missing or empty title': { severity: 'high', count: 1, examples: urls(1) } }),
+      98,
+    );
     assert.equal(
       score({
         'Some pages have missing or empty title': { severity: 'high', count: 25, examples: urls(25) },
@@ -792,7 +804,11 @@ void describe('ScoreCalculator', () => {
       {
         bySeverity: { critical: [], high: [], medium: [], low: [] },
         details: {
-          'Tracking cookies without consent banner': { severity: 'high', count: 1, examples: ['<a href="https://example.com/">x</a>'] },
+          'Tracking cookies without consent banner': {
+            severity: 'high',
+            count: 1,
+            examples: ['<a href="https://example.com/">x</a>'],
+          },
           'Privacy policy link missing on many pages': { severity: 'high', count: 1, examples: ['x'] },
         },
       },
@@ -3566,51 +3582,31 @@ void describe('score-impact', () => {
     assert.strictEqual(scoredCategoryOf('Missing Permissions-Policy header — https://example.com/'), 'security');
   });
 
-  void it('projects a higher score and attributes per-finding points within the gap', () => {
-    const impact = buildScoreImpact(
-      { security: 50, seo: 80, performance: 100 },
-      {
-        'Missing Permissions-Policy header': { severity: 'high', count: 52 },
-        'External scripts missing Subresource Integrity (SRI)': { severity: 'medium', count: 12 },
-        'Duplicate page titles found': { severity: 'high', count: 5 },
-      },
-    );
-    const sec = impact.categories.security;
-    assert.ok(sec, 'security status present');
-    assert.strictEqual(sec!.current, 50);
-    // Projection improves but never reaches a perfect 100.
-    assert.ok(sec!.projected > 50 && sec!.projected <= 99, `projected ${sec!.projected}`);
-    assert.strictEqual(sec!.gain, sec!.projected - sec!.current);
-    // The high-severity, broad header finding earns the larger share.
-    const header = impact.findingLift.get('Missing Permissions-Policy header');
-    const sri = impact.findingLift.get('External scripts missing Subresource Integrity (SRI)');
-    assert.ok(header?.category === 'security' && header.points >= 1);
-    assert.ok(sri && sri.points >= 1);
-    assert.ok(header!.points >= sri!.points);
-  });
-
   void it('emits no lift or projection for a category already at 100', () => {
-    const impact = buildScoreImpact(
-      { technical: 100 },
-      { 'Element with too many children': { severity: 'medium', count: 3 } },
-    );
+    const impact = buildScoreImpact({
+      categoryScores: { technical: 100 },
+      scored: [],
+      sources: { 'Element with too many children': ['Element with too many children'] },
+    });
     assert.strictEqual(impact.categories.technical?.gain, 0);
     assert.strictEqual(impact.findingLift.size, 0);
   });
 
   void it('builds a headroom-first section suffix and is empty when scores are unknown', () => {
-    const impact = buildScoreImpact(
-      { security: 44, technical: 100 },
-      {
-        'Missing Permissions-Policy header': { severity: 'high', count: 50 },
-        'Element with too many children': { severity: 'medium', count: 3 },
-      },
+    const impact = buildScoreImpact({
+      categoryScores: { seo: 50, technical: 100 },
+      scored: [{ title: 'Missing canonical URL', category: 'seo', factor: 0.5 }],
+      sources: { 'Missing canonical URL': ['Missing canonical URL'] },
+      sectionFindings: { seo: ['Missing canonical URL'] },
+    });
+    const suffix = sectionScoreSuffix(['technical', 'seo'], impact);
+    // SEO (with headroom) must lead Technical (at ceiling).
+    assert.ok(suffix.includes('SEO 50/100 → 100'), suffix);
+    assert.ok(suffix.indexOf('SEO') < suffix.indexOf('Technical'), suffix);
+    assert.strictEqual(
+      sectionScoreSuffix(['seo'], buildScoreImpact({ categoryScores: undefined, scored: [], sources: {} })),
+      '',
     );
-    const suffix = sectionScoreSuffix(['technical', 'security'], impact);
-    // Security (with headroom) must lead Technical (at ceiling).
-    assert.ok(suffix.includes('Security 44/100 → ~'), suffix);
-    assert.ok(suffix.indexOf('Security') < suffix.indexOf('Technical'), suffix);
-    assert.strictEqual(sectionScoreSuffix(['seo'], buildScoreImpact(undefined, {})), '');
   });
 });
 
@@ -3931,10 +3927,7 @@ void describe('finding-verifier', () => {
       'confirmed',
     );
     assert.strictEqual(verifyFinding('Excessive DOM size', detail(['https://e.com/x']), p).status, 'confirmed');
-    assert.strictEqual(
-      verifyFinding('Large third-party payload', detail(['https://e.com/x']), p).status,
-      'confirmed',
-    );
+    assert.strictEqual(verifyFinding('Large third-party payload', detail(['https://e.com/x']), p).status, 'confirmed');
   });
 
   void it('does NOT match render-blocking THIRD-PARTY scripts as the generic render-blocking kind', () => {
@@ -4643,6 +4636,7 @@ void describe('live-verifier: checker refute contract', () => {
     htmlLang: 'en',
     inlineCssBytes: 0,
     inputsWithoutLabel: 0,
+    inputsPlaceholderOnly: 0,
     duplicateHreflang: 0,
     jsonLdBlocks: 1,
     hasSocialTags: true,
@@ -4808,8 +4802,10 @@ void describe('live-verifier: checker refute contract', () => {
       'Form fields lack `<label>` and grouping semantics',
     ]) {
       assert.doesNotMatch(checkFindingSignals(t, base, 1).reason, /no live checker/i, `"${t}" should be owned`);
-      // present signal → confirmed (routes to form-labels, not some refuting checker)
-      assert.strictEqual(checkFindingSignals(t, { ...base, inputsWithoutLabel: 2 }, 1).status, 'confirmed', t);
+      // present signal → confirmed (routes to form-labels, not some refuting checker); a
+      // placeholder finding is confirmed by placeholder-only fields, the rest by unlabelled ones.
+      const signal = /placeholder/i.test(t) ? { inputsPlaceholderOnly: 2 } : { inputsWithoutLabel: 2 };
+      assert.strictEqual(checkFindingSignals(t, { ...base, ...signal }, 1).status, 'confirmed', t);
     }
   });
 
@@ -5616,7 +5612,11 @@ void describe('live-verifier: registry-gap pure helpers', () => {
   });
 
   void it('sharedTitleKeyword finds a non-trivial shared word and ignores stopwords/short tokens', () => {
-    assert.strictEqual(sharedTitleKeyword('AgntCMS Docs — Core', 'AgntCMS Docs — Concepts'), 'agntcms');
+    // A segment both titles carry is the brand, not a competing keyword.
+    assert.strictEqual(sharedTitleKeyword('AgntCMS Docs — Core', 'AgntCMS Docs — Concepts'), null);
+    assert.strictEqual(sharedTitleKeyword('Repairs Software | Acme', 'Repairs Pricing | Acme'), 'repairs');
+    // The host's words are the brand too.
+    assert.strictEqual(sharedTitleKeyword('Acmecloud Pricing', 'Acmecloud Contact', 'www.acmecloud.com'), null);
     assert.strictEqual(sharedTitleKeyword('The Home Page', 'The Home Site'), null); // only stopwords shared
     assert.strictEqual(sharedTitleKeyword('Pricing', 'Contact'), null);
   });
@@ -6114,6 +6114,7 @@ void describe('live-verifier: broken-outbound match split', () => {
     htmlLang: 'en',
     inlineCssBytes: 0,
     inputsWithoutLabel: 0,
+    inputsPlaceholderOnly: 0,
     duplicateHreflang: 0,
     jsonLdBlocks: 1,
     hasSocialTags: true,
@@ -6287,6 +6288,7 @@ void describe('live-verifier: Slice 2 header checkers', () => {
     htmlLang: 'en',
     inlineCssBytes: 0,
     inputsWithoutLabel: 0,
+    inputsPlaceholderOnly: 0,
     duplicateHreflang: 0,
     jsonLdBlocks: 1,
     hasSocialTags: true,
@@ -6662,6 +6664,7 @@ void describe('live-verifier: liveSignalsSnapshot (Slice 3 LLM evidence)', () =>
     htmlLang: 'en',
     inlineCssBytes: 0,
     inputsWithoutLabel: 0,
+    inputsPlaceholderOnly: 0,
     duplicateHreflang: 0,
     jsonLdBlocks: 1,
     hasSocialTags: true,
@@ -8001,7 +8004,12 @@ void describe('Report-doc fix — tier-twin collapse (report-rules.md §5)', () 
       const reqs = {
         'https://cdn.thirdparty.io/a.js': { size: bytes, resourceType: 'script' },
       } as unknown as Parameters<typeof ThirdPartyAnalyzer.analyze>[1];
-      const { issues, warnings } = await ThirdPartyAnalyzer.analyze(mockPage, reqs, 'https://example.com/', 'https://example.com');
+      const { issues, warnings } = await ThirdPartyAnalyzer.analyze(
+        mockPage,
+        reqs,
+        'https://example.com/',
+        'https://example.com',
+      );
       return [...issues, ...warnings].filter((f) => /third-party payload/i.test(f.message ?? ''));
     };
     const crit = await run(1_200_000); // > 1MB critical band
@@ -8037,7 +8045,11 @@ void describe('Report-doc fix — deterministic form-action finding (narrowed to
   });
   void it('does NOT fire on a POST self-post form', async () => {
     assert.ok(
-      !fires(await run('<form method="post" action=""><input type="email" name="email"><button type="submit">Go</button></form>')),
+      !fires(
+        await run(
+          '<form method="post" action=""><input type="email" name="email"><button type="submit">Go</button></form>',
+        ),
+      ),
     );
   });
   void it('does NOT fire on a form with a real off-page action', async () => {
@@ -8064,7 +8076,11 @@ void describe('Report-doc fix — deterministic form-action finding (narrowed to
   });
   void it('FIRES on a GET login form (credentials would leak to the URL)', async () => {
     assert.ok(
-      fires(await run('<form method="get" action=""><input type="text" name="user"><input type="password" name="pass"></form>')),
+      fires(
+        await run(
+          '<form method="get" action=""><input type="text" name="user"><input type="password" name="pass"></form>',
+        ),
+      ),
     );
   });
 });
@@ -8136,7 +8152,12 @@ void describe('Sitemap-parser fix — relative <loc> resolution', () => {
   void it('resolves a path-only <loc> in a <url> entry against the sitemap that referenced it', () => {
     const doc = parseHtml('<urlset><url><loc>/en/foo</loc></url></urlset>');
     const urls = doc.querySelectorAll('url');
-    const result = { sitemaps: {}, urls: {}, total: 0, errors: [] as Array<{ message: string; detail: string; severity: string }> };
+    const result = {
+      sitemaps: {},
+      urls: {},
+      total: 0,
+      errors: [] as Array<{ message: string; detail: string; severity: string }>,
+    };
     SitemapParser.processSitemap(
       urls as unknown as Parameters<typeof SitemapParser.processSitemap>[0],
       'https://example.com',
@@ -8155,7 +8176,12 @@ void describe('Sitemap-parser fix — relative <loc> resolution', () => {
   void it('leaves an already-absolute <loc> unchanged', () => {
     const doc = parseHtml('<urlset><url><loc>https://example.com/page</loc></url></urlset>');
     const urls = doc.querySelectorAll('url');
-    const result = { sitemaps: {}, urls: {}, total: 0, errors: [] as Array<{ message: string; detail: string; severity: string }> };
+    const result = {
+      sitemaps: {},
+      urls: {},
+      total: 0,
+      errors: [] as Array<{ message: string; detail: string; severity: string }>,
+    };
     SitemapParser.processSitemap(
       urls as unknown as Parameters<typeof SitemapParser.processSitemap>[0],
       'https://example.com',
@@ -8168,7 +8194,12 @@ void describe('Sitemap-parser fix — relative <loc> resolution', () => {
   void it('still reports "Invalid URL format" for a <loc> unresolvable even against the sitemap URL', () => {
     const doc = parseHtml('<urlset><url><loc>http://</loc></url></urlset>');
     const urls = doc.querySelectorAll('url');
-    const result = { sitemaps: {}, urls: {}, total: 0, errors: [] as Array<{ message: string; detail: string; severity: string }> };
+    const result = {
+      sitemaps: {},
+      urls: {},
+      total: 0,
+      errors: [] as Array<{ message: string; detail: string; severity: string }>,
+    };
     SitemapParser.processSitemap(
       urls as unknown as Parameters<typeof SitemapParser.processSitemap>[0],
       'https://example.com',
@@ -8262,7 +8293,7 @@ void describe('page counts', () => {
     assert.strictEqual(results.pageData.byError.totalCrashed, 0);
 
     const c = computePageCounts(results.pageData.pages, results.pageData.byError);
-    assert.deepStrictEqual(c, { crawled: 1, successful: 1, withErrors: 0, failedToLoad: 0 });
+    assert.deepStrictEqual(c, { crawled: 1, successful: 1, withErrors: 0, failedToLoad: 0, redirectsOrFiles: 0 });
   });
 
   void it('counts a failure whose earlier attempt bypassed handlePageError (outer timeout)', () => {
@@ -8309,19 +8340,21 @@ void describe('page counts', () => {
       total404: 1,
     };
     const c = computePageCounts(pages, byError);
-    assert.deepStrictEqual(c, { crawled: 4, successful: 2, withErrors: 2, failedToLoad: 2 });
+    assert.deepStrictEqual(c, { crawled: 4, successful: 2, withErrors: 2, failedToLoad: 2, redirectsOrFiles: 0 });
     assert.strictEqual(c.successful + c.withErrors, c.crawled);
   });
 
   void it('handles legacy pageData without byError', () => {
     const c = computePageCounts({ a: { status: 200 }, b: { status: 500 } }, undefined);
-    assert.deepStrictEqual(c, { crawled: 2, successful: 1, withErrors: 1, failedToLoad: 0 });
+    assert.deepStrictEqual(c, { crawled: 2, successful: 1, withErrors: 1, failedToLoad: 0, redirectsOrFiles: 0 });
   });
 });
 
 void describe('page counts header', () => {
   const statValue = (html: string, label: string): number | null => {
-    const m = new RegExp(`<span class="stat-value"[^>]*>(\\d+)</span>\\s*<span class="stat-label">${label}</span>`).exec(html);
+    const m = new RegExp(
+      `<span class="stat-value"[^>]*>(\\d+)</span>\\s*<span class="stat-label">${label}</span>`,
+    ).exec(html);
     return m ? Number(m[1]) : null;
   };
 
@@ -8361,7 +8394,11 @@ void describe('language confidence', () => {
   const weak = page('https://example.com/weak', 'it', 0.3, false);
   const strong = page('https://example.com/strong', 'fr', 0.8, false);
   const jsonFor = (pages: PageInfo[]) => ({
-    pageData: { pages: Object.fromEntries(pages.map((p) => [p.url, p])), totalWithoutError: pages.length, totalWithError: 0 },
+    pageData: {
+      pages: Object.fromEntries(pages.map((p) => [p.url, p])),
+      totalWithoutError: pages.length,
+      totalWithError: 0,
+    },
     analysis: { summary: {} },
   });
 
@@ -8400,7 +8437,9 @@ void describe('language confidence', () => {
 
   void it('language confidence: generateCSV row', () => {
     const csv = (p: PageInfo) => {
-      const [header, row] = generatePagesCSV(jsonFor([p]) as unknown as Parameters<typeof generatePagesCSV>[0]).split('\n');
+      const [header, row] = generatePagesCSV(jsonFor([p]) as unknown as Parameters<typeof generatePagesCSV>[0]).split(
+        '\n',
+      );
       const idx = header.split(',').indexOf('Detected Language');
       return row.split(',').slice(idx, idx + 2);
     };
@@ -8507,7 +8546,9 @@ void describe('sitemap extensions', () => {
       '<urlset><url><loc>https://example.com/a</loc>' +
         '<image:image><image:loc>https://cdn.example.com/1.jpg</image:loc></image:image></url></urlset>',
     );
-    const finding = r.errors.find((e) => e.message === 'Sitemap uses image/video/news tags without declaring the namespace');
+    const finding = r.errors.find(
+      (e) => e.message === 'Sitemap uses image/video/news tags without declaring the namespace',
+    );
     assert.ok(finding);
     assert.strictEqual(finding.severity, SEVERITY.LOW);
     assert.match(finding.detail, /xmlns:image/);

@@ -29,12 +29,16 @@ class LinkDepthAnalyzer {
 
     const pageUrls = Object.keys(pages);
     const totalPages = pageUrls.length;
+    // A link to `/old-team` that redirects to `/team` is a link to `/team`.
+    const incoming = this.carryLinksThroughRedirects(pages, incomingLinks);
+    const originNorm = normalizeUrlForComparison(origin);
+    const isHomepage = (url: string) => normalizeUrlForComparison(url) === originNorm;
 
     // Build link graph for depth calculation. Seeded from both per-page link
     // arrays and the authoritative incomingLinks map (inverted) so reachability
     // survives the link-stripping that the memory optimizer applies to
     // page.links — without it, almost every page looks "unreachable".
-    const linkGraph = this.buildLinkGraph(pages, origin, incomingLinks);
+    const linkGraph = this.buildLinkGraph(pages, origin, incoming);
 
     // Calculate link depth from homepage
     const depths = this.calculateLinkDepths(linkGraph, origin);
@@ -48,10 +52,10 @@ class LinkDepthAnalyzer {
       const page = pages[url];
       // Redirect stubs, files and error pages have no links of their own to judge.
       if (page.redirectOnly || page.nonHtml || (page.status !== undefined && page.status !== 200)) continue;
-      const incomingCount = getIncomingLinkCount(incomingLinks as Record<string, unknown>, url);
+      const incomingCount = getIncomingLinkCount(incoming, url);
 
       // Orphan page detection
-      if (incomingCount === 0 && url !== origin && url !== origin + '/') {
+      if (incomingCount === 0 && !isHomepage(url)) {
         orphanPages.push(url);
       }
 
@@ -70,12 +74,12 @@ class LinkDepthAnalyzer {
             }
           }));
 
-      if (!hasInternalLinks && url !== origin && url !== origin + '/') {
+      if (!hasInternalLinks && !isHomepage(url)) {
         deadEndPages.push(url);
       }
 
       // Deep page detection
-      const depth = depths.get(url);
+      const depth = depths.get(normalizeUrlForComparison(url));
       if (depth !== undefined && depth > 4) {
         deepPages.push({ url, depth });
       }
@@ -130,7 +134,6 @@ class LinkDepthAnalyzer {
     // Check for unreachable pages. Compare on normalized URLs so a trailing
     // slash difference between the page key and a graph node isn't mistaken
     // for unreachability.
-    const originNorm = normalizeUrlForComparison(origin);
     const allUnreachable = pageUrls.filter(
       (url) => !depths.has(normalizeUrlForComparison(url)) && normalizeUrlForComparison(url) !== originNorm,
     );
@@ -192,11 +195,44 @@ class LinkDepthAnalyzer {
   }
 
   /**
-   * Build a link graph from page data
-   * @param {Object} pages - Pages data
-   * @param {string} origin - Site origin
-   * @returns {Map} Link graph (url -> Set of linked urls)
+   * The incoming-links record with each redirect's links also counted for its
+   * target: the crawler keys links by the URL as linked, so `/team` linked only
+   * through a redirecting `/old-team` had no entry of its own. A redirect is a
+   * page record with `redirectOnly`/`hasRedirects` and a different final URL.
+   * The input is not changed.
    */
+  static carryLinksThroughRedirects(
+    pages: Record<string, PageInfo>,
+    incomingLinks: Record<string, string[] | unknown>,
+  ): Record<string, unknown> {
+    const out: Record<string, unknown> = { ...incomingLinks };
+    for (const [url, page] of Object.entries(pages)) {
+      if (!page.redirectOnly && !page.hasRedirects) continue;
+      const target = page.finalUrl ?? page.redirectChain?.[page.redirectChain.length - 1]?.url;
+      if (!target) continue;
+      const targetNorm = normalizeUrlForComparison(target);
+      if (targetNorm === normalizeUrlForComparison(url)) continue;
+      const carried = new Set<string>();
+      for (const key of [url, `${normalizeUrlForComparison(url)}/`, normalizeUrlForComparison(url)]) {
+        const sources = incomingLinks[key];
+        if (!Array.isArray(sources)) continue;
+        for (const source of sources) {
+          if (typeof source === 'string' && normalizeUrlForComparison(source) !== targetNorm) carried.add(source);
+        }
+      }
+      if (carried.size === 0) continue;
+      const existing = out[target];
+      if (typeof existing === 'number') {
+        out[target] = existing + carried.size; // count-only record (older checkpoints)
+        continue;
+      }
+      const merged = new Set<string>(Array.isArray(existing) ? (existing as string[]) : []);
+      for (const source of carried) merged.add(source);
+      out[target] = [...merged];
+    }
+    return out;
+  }
+
   /** Nearest ancestor path of `url` that was crawled and loaded (200). */
   static crawledParent(url: string, pages: Record<string, PageInfo>): string | null {
     let parsed: URL;
@@ -216,6 +252,12 @@ class LinkDepthAnalyzer {
     return null;
   }
 
+  /**
+   * Build a link graph from page data
+   * @param {Object} pages - Pages data
+   * @param {string} origin - Site origin
+   * @returns {Map} Link graph (url -> Set of linked urls)
+   */
   static buildLinkGraph(
     pages: Record<string, PageInfo>,
     origin: string,
@@ -305,7 +347,6 @@ class LinkDepthAnalyzer {
 
     return depths;
   }
-
 }
 
 export { LinkDepthAnalyzer };

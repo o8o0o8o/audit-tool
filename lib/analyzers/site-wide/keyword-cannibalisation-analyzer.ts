@@ -7,6 +7,7 @@ import { SEVERITY, STOP_WORDS } from '../../constants';
 import { shortenUrl, jaccardSimilarity, getHostname, getPathSegments, truncateText } from '../../utils';
 import type { Issue, PageInfo } from '../../types';
 import { withPages } from '../../utils/page-links';
+import { languageVersionGroups } from './crawl-graph-checks';
 
 interface TitleConflictPage {
   url: string;
@@ -21,11 +22,43 @@ interface H1ConflictPage {
 type ConflictPage = TitleConflictPage | H1ConflictPage;
 
 // Extends shared STOP_WORDS with keyword-cannibalisation-specific low-value words
-const KEYWORD_EXTRA_STOPWORDS = ['once', 'before', 'above', 'below', 'between', 'through', 'during', 'under', 'again', 'further', 'get', 'best', 'top', 'free', 'guide', 'tips', 'ways', 'things'];
+const KEYWORD_EXTRA_STOPWORDS = [
+  'once',
+  'before',
+  'above',
+  'below',
+  'between',
+  'through',
+  'during',
+  'under',
+  'again',
+  'further',
+  'get',
+  'best',
+  'top',
+  'free',
+  'guide',
+  'tips',
+  'ways',
+  'things',
+];
 const STOPWORDS = new Set([...STOP_WORDS, ...KEYWORD_EXTRA_STOPWORDS]);
 
 /** Separators between a title's parts ("Topic | Brand", "Topic – Section", "Topic: Subtopic"). */
 const TITLE_SEPARATOR = /\s*[|•·–—»:]\s*|\s+-\s+/;
+
+/** Title parts at the start or end shared by this share of the titles are site boilerplate (brand, tagline). */
+const BOILERPLATE_SHARE = 0.5;
+/** …and by at least this many titles, so two pages about one topic are not read as boilerplate. */
+const BOILERPLATE_MIN_TITLES = 3;
+
+/** Leading and trailing title parts that are site boilerplate, as normalised joined parts. */
+export interface TitleBoilerplate {
+  prefixes: Set<string>;
+  suffixes: Set<string>;
+}
+
+const normalizePart = (part: string) => part.toLowerCase().replace(/\s+/g, ' ').trim();
 
 class KeywordCannibalisationAnalyzer {
   /**
@@ -73,6 +106,57 @@ class KeywordCannibalisationAnalyzer {
   }
 
   /**
+   * Leading and trailing title parts (split on | – — - : and similar) shared by
+   * at least half of the titles: the brand and tagline the site puts in every
+   * title ("… | Plentific - Property Maintenance Software"). Those words are not
+   * what a page targets.
+   */
+  static detectTitleBoilerplate(titles: string[]): TitleBoilerplate {
+    const prefixCounts = new Map<string, number>();
+    const suffixCounts = new Map<string, number>();
+    for (const title of titles) {
+      const parts = title.split(TITLE_SEPARATOR).map(normalizePart).filter(Boolean);
+      if (parts.length < 2) continue;
+      const seenPrefixes = new Set<string>();
+      const seenSuffixes = new Set<string>();
+      for (let k = 1; k < parts.length; k++) {
+        seenPrefixes.add(parts.slice(0, k).join(' | '));
+        seenSuffixes.add(parts.slice(-k).join(' | '));
+      }
+      for (const p of seenPrefixes) prefixCounts.set(p, (prefixCounts.get(p) ?? 0) + 1);
+      for (const p of seenSuffixes) suffixCounts.set(p, (suffixCounts.get(p) ?? 0) + 1);
+    }
+    const needed = Math.max(BOILERPLATE_MIN_TITLES, Math.ceil(titles.length * BOILERPLATE_SHARE));
+    const common = (counts: Map<string, number>) =>
+      new Set([...counts].filter(([, n]) => n >= needed).map(([part]) => part));
+    return { prefixes: common(prefixCounts), suffixes: common(suffixCounts) };
+  }
+
+  /**
+   * The title without its longest boilerplate prefix and suffix. The longest
+   * match is removed first, and at least one part is always kept.
+   */
+  static stripTitleBoilerplate(title: string, boilerplate: TitleBoilerplate): string {
+    const raw = title.split(TITLE_SEPARATOR).filter((p) => p.trim());
+    const parts = raw.map(normalizePart);
+    let start = 0;
+    let end = parts.length;
+    for (let k = parts.length - 1; k >= 1; k--) {
+      if (boilerplate.suffixes.has(parts.slice(-k).join(' | '))) {
+        end = parts.length - k;
+        break;
+      }
+    }
+    for (let k = end - 1; k >= 1; k--) {
+      if (boilerplate.prefixes.has(parts.slice(0, k).join(' | '))) {
+        start = k;
+        break;
+      }
+    }
+    return start === 0 && end === parts.length ? title : raw.slice(start, end).join(' | ');
+  }
+
+  /**
    * Remove keywords that are subsets of other keywords in the same conflict set
    * e.g. if "corporate solutions form" is flagged, remove "corporate solutions" and "solutions form"
    */
@@ -111,28 +195,43 @@ class KeywordCannibalisationAnalyzer {
     const issues: Issue[] = [];
     const warnings: Issue[] = [];
     const brandWords = this.detectBrandName(pages);
+    const boilerplate = this.detectTitleBoilerplate(
+      Object.values(pages)
+        .filter((p) => p.status === 200 && !p.hasRedirects && p.title)
+        .map((p) => p.title!),
+    );
+    // Language versions of one page (they list each other as hreflang
+    // alternates) share their keywords by design: count them as one page.
+    const languageGroupOf = languageVersionGroups(pages);
+    const pageGroup = new Map<string, string>();
+    const addPage = <T extends ConflictPage>(map: Map<string, T[]>, keyword: string, entry: T) => {
+      const list = map.get(keyword) ?? [];
+      const group = pageGroup.get(entry.url);
+      if (!list.some((p) => pageGroup.get(p.url) === group)) list.push(entry);
+      map.set(keyword, list);
+    };
 
     // Build keyword maps
     const titleKeywords = new Map<string, TitleConflictPage[]>(); // keyword -> [urls]
     const h1Keywords = new Map<string, H1ConflictPage[]>(); // keyword -> [urls]
     const topicClusters = new Map<string, string[]>(); // topic -> [urls]
 
-    for (const [url, page] of Object.entries(pages)) {
+    // In a fixed URL order: the first page of a language group stands for it, and pages are
+    // stored in the order concurrent loads finish.
+    for (const [url, page] of Object.entries(pages).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
       // Skip error pages
       if (page.status !== 200) continue;
       // Skip redirect sources (e.g. trailing-slash twin /x → /x/): they hold the
       // destination's title, so they'd register as the destination cannibalising
       // its own keywords. The redirect is reported separately per-page.
       if (page.hasRedirects) continue;
+      pageGroup.set(url, languageGroupOf(url));
 
-      // Extract and normalize title keywords
+      // Extract and normalize title keywords (without the site's brand/tagline parts)
       if (page.title) {
-        const keywords = this.extractKeywords(page.title, brandWords);
+        const keywords = this.extractKeywords(this.stripTitleBoilerplate(page.title, boilerplate), brandWords);
         for (const keyword of keywords) {
-          if (!titleKeywords.has(keyword)) {
-            titleKeywords.set(keyword, []);
-          }
-          titleKeywords.get(keyword)!.push({ url, title: page.title });
+          addPage(titleKeywords, keyword, { url, title: page.title });
         }
       }
 
@@ -141,10 +240,7 @@ class KeywordCannibalisationAnalyzer {
         const h1 = page.headings.h1[0];
         const keywords = this.extractKeywords(h1, brandWords);
         for (const keyword of keywords) {
-          if (!h1Keywords.has(keyword)) {
-            h1Keywords.set(keyword, []);
-          }
-          h1Keywords.get(keyword)!.push({ url, h1 });
+          addPage(h1Keywords, keyword, { url, h1 });
         }
       }
 
@@ -161,6 +257,13 @@ class KeywordCannibalisationAnalyzer {
     // Find cannibalisation in titles
     let titleConflicts = this.findConflicts(titleKeywords, 2);
     titleConflicts = this.deduplicateSubsumedPhrases(titleConflicts);
+    // One finding holds every keyword: each entry carries the distinct pages named so far
+    // with `pagesOverlap`, so the aggregator keeps the largest (the union), not the sum.
+    const pagesSoFar = (seen: Set<string>, pages: ConflictPage[]): number => {
+      for (const p of pages) seen.add(p.url);
+      return seen.size;
+    };
+    const titlePagesSeen = new Set<string>();
     for (const [keyword, pages] of titleConflicts) {
       if (this.isSignificantKeyword(keyword, pages.length) && !this.isBrandKeyword(keyword, brandWords)) {
         // Stable message so every conflicting keyword aggregates into ONE
@@ -173,6 +276,8 @@ class KeywordCannibalisationAnalyzer {
             .map((p: ConflictPage) => `<a href="${p.url}">${shortenUrl(p.url)}</a>`)
             .join(', ')}${pages.length > 8 ? ` (+${pages.length - 8} more)` : ''}`,
           severity: SEVERITY.MEDIUM,
+          pages: pagesSoFar(titlePagesSeen, pages),
+          pagesOverlap: true,
         });
       }
     }
@@ -180,6 +285,7 @@ class KeywordCannibalisationAnalyzer {
     // Find cannibalisation in H1s
     let h1Conflicts = this.findConflicts(h1Keywords, 2);
     h1Conflicts = this.deduplicateSubsumedPhrases(h1Conflicts);
+    const h1PagesSeen = new Set<string>();
     for (const [keyword, pages] of h1Conflicts) {
       if (
         this.isSignificantKeyword(keyword, pages.length) &&
@@ -193,6 +299,8 @@ class KeywordCannibalisationAnalyzer {
             .map((p: ConflictPage) => `<a href="${p.url}">${shortenUrl(p.url)}</a>`)
             .join(', ')}`,
           severity: SEVERITY.MEDIUM,
+          pages: pagesSoFar(h1PagesSeen, pages),
+          pagesOverlap: true,
         });
       }
     }
@@ -204,12 +312,13 @@ class KeywordCannibalisationAnalyzer {
           message: `Many pages on topic: "${topic}"`,
           detail: `${urls.length} pages appear to cover "${topic}". Consider consolidating or creating a clear content hierarchy.${withPages('Pages', urls)}`,
           severity: SEVERITY.LOW,
+          pages: urls.length,
         });
       }
     }
 
     // Check for near-duplicate titles
-    const nearDuplicates = this.findNearDuplicateTitles(pages);
+    const nearDuplicates = this.findNearDuplicateTitles(pages, boilerplate, languageGroupOf);
     for (const group of nearDuplicates) {
       issues.push({
         message: 'Near-duplicate page titles detected',
@@ -253,9 +362,7 @@ class KeywordCannibalisationAnalyzer {
     // cannibalise across the whole site — noise, not a real shared target
     // keyword.
     const wordsOf = (part: string) =>
-      normalize(part)
-        .split(' ')
-        .filter((w) => w.length > 2 && !brandWords.has(w));
+      this.dropBrandRuns(normalize(part).split(' '), brandWords).filter((w) => w.length > 2 && !brandWords.has(w));
     const words = wordsOf(text);
     const keywords = new Set<string>();
 
@@ -284,6 +391,34 @@ class KeywordCannibalisationAnalyzer {
     }
 
     return Array.from(keywords);
+  }
+
+  /**
+   * Drops runs of up to four words that spell a brand token together: "Acme
+   * Labs" or "acme-labs" on acmelabs.com.
+   */
+  static dropBrandRuns(words: string[], brandWords: Set<string>): string[] {
+    if (brandWords.size === 0) return words;
+    const out: string[] = [];
+    for (let i = 0; i < words.length; ) {
+      let skip = 0;
+      for (let n = Math.min(4, words.length - i); n >= 1; n--) {
+        if (
+          brandWords.has(
+            words
+              .slice(i, i + n)
+              .join('')
+              .replace(/-/g, ''),
+          )
+        ) {
+          skip = n;
+          break;
+        }
+      }
+      if (skip) i += skip;
+      else out.push(words[i++]);
+    }
+    return out;
   }
 
   /**
@@ -345,23 +480,36 @@ class KeywordCannibalisationAnalyzer {
   /**
    * Find near-duplicate titles using similarity
    */
-  static findNearDuplicateTitles(pages: Record<string, PageInfo>) {
+  static findNearDuplicateTitles(
+    pages: Record<string, PageInfo>,
+    boilerplate: TitleBoilerplate = { prefixes: new Set(), suffixes: new Set() },
+    languageGroupOf: (url: string) => string = (url) => url,
+  ) {
     const groups = [];
     const processed = new Set();
+    // Compared without the brand/tagline parts every title carries, which
+    // otherwise make any two short titles look alike.
     const pageList = Object.entries(pages)
       .filter(([_, p]) => p.status === 200 && p.title)
-      .map(([url, p]) => ({ url, title: p.title }));
+      .map(([url, p]) => ({
+        url,
+        title: p.title,
+        compare: this.normalizeForComparison(this.stripTitleBoilerplate(p.title ?? '', boilerplate)),
+        group: languageGroupOf(url),
+      }));
 
     for (let i = 0; i < pageList.length; i++) {
       if (processed.has(pageList[i].url)) continue;
 
       const group = [pageList[i]];
-      const baseTitle = this.normalizeForComparison(pageList[i].title ?? '');
+      const baseTitle = pageList[i].compare;
+      if (!baseTitle) continue;
 
       for (let j = i + 1; j < pageList.length; j++) {
         if (processed.has(pageList[j].url)) continue;
+        if (pageList[j].group === pageList[i].group) continue;
 
-        const compareTitle = this.normalizeForComparison(pageList[j].title ?? '');
+        const compareTitle = pageList[j].compare;
         const similarity = this.calculateSimilarity(baseTitle, compareTitle);
 
         if (similarity > 0.85) {
@@ -406,7 +554,6 @@ class KeywordCannibalisationAnalyzer {
   static isStopword(word: string) {
     return STOPWORDS.has(word.toLowerCase());
   }
-
 }
 
 export { KeywordCannibalisationAnalyzer };

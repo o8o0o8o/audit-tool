@@ -12,7 +12,7 @@
  */
 
 import { chromium } from 'playwright';
-import type { Issue, PageInfo } from '../../types';
+import type { FindingKind, Issue, PageInfo } from '../../types';
 import { RobotsParser } from '../../parsers/robots-parser';
 import { runCrawlGraphChecks } from '../site-wide/crawl-graph-checks';
 import { cdnHtmlCacheIssues } from '../performance/asset-delivery-analyzer';
@@ -35,8 +35,16 @@ import { mergeSiteHints } from './crawl-hints';
 import { TagBehaviorProbe, type ProbeBrowser } from './tag-behavior-probe';
 import { GtmContainerAnalyzer } from '../analytics/gtm-container-analyzer';
 import { siteDomain, type SiteChecksData, type SiteProbeResult } from './site-checks-types';
+import { isSensitiveCookieName } from '../security/security-analyzer';
 
-type SaveErrorFn = (message: string, detail: string, severity?: string) => void;
+type SaveErrorFn = (
+  message: string,
+  detail: string,
+  severity?: string,
+  kind?: FindingKind,
+  pages?: number,
+  pagesOverlap?: boolean,
+) => void;
 
 export interface SiteProbeContext {
   /** `public`: the platform's public scans skip the JS-secrets scan and the takeover check (design §8.1). Defaults to `SEO_AUDIT_PROFILE`. */
@@ -228,6 +236,27 @@ function ga4HitsCheck(pages: Record<string, PageInfo>): SiteProbeResult {
 type Step = [string, () => Promise<SiteProbeResult>];
 
 /**
+ * Domains of the site's own session or login cookies the crawl saw. A credentialed CORS
+ * reflection matters where such a cookie reaches; analytics cookies (`_ga` on the apex) say
+ * nothing about a logged-in visitor.
+ */
+export function siteCookieDomains(pages: Record<string, PageInfo>): string[] {
+  const domains = new Set<string>();
+  for (const page of Object.values(pages)) {
+    for (const c of page.consentData?.cookies ?? []) {
+      if (c.isThirdParty || !c.domain || !isSessionCookieName(c.name)) continue;
+      domains.add(c.domain.replace(/^\./, '').toLowerCase());
+    }
+  }
+  return [...domains];
+}
+
+/** A cookie named like a session or login: `session`, `auth`, `token` (not CSRF), `PHPSESSID`, `sid`, `jwt`, `login`. */
+function isSessionCookieName(name: string): boolean {
+  return isSensitiveCookieName(name) || /sess|(?:^|[_.-])sid$|^sid$|jwt|login/i.test(name);
+}
+
+/**
  * The probe steps for a run, in order. Exported so the passive policy can be tested without
  * running a probe: in passive mode the steps of `PASSIVE_SKIPPED_STEPS` are absent.
  */
@@ -274,7 +303,7 @@ export function siteProbeSteps(origin: string, pages: Record<string, PageInfo>, 
       },
     ],
     ['open buckets', () => OpenBucketProbe.probe(allAssets)],
-    ['CORS', () => CorsProbe.probe(origin, selectApiUrls(origin, hints.api))],
+    ['CORS', () => CorsProbe.probe(origin, selectApiUrls(origin, hints.api), undefined, siteCookieDomains(pages))],
     // Passive: plugin versions come from asset URLs only; the unlinked readme files are not requested.
     [
       'WordPress plugins',
@@ -330,7 +359,9 @@ export async function runSiteProbes(
   for (const [name, run] of steps) {
     try {
       const result = await run();
-      result.issues.forEach((i: Issue) => saveError(i.message ?? '', i.detail ?? '', i.severity));
+      result.issues.forEach((i: Issue) =>
+        saveError(i.message ?? '', i.detail ?? '', i.severity, i.kind, i.pages, i.pagesOverlap),
+      );
       data.checks.push(...result.checks);
     } catch (e) {
       console.log(`  ⚠️  ${name} check skipped: ${(e as Error).message}`);
@@ -353,14 +384,16 @@ export async function runSiteProbes(
     runCrawlGraphChecks(pages, ctx.sitemapUrls ?? {}, origin, new Date(), {
       discoveredUrls: ctx.discoveredUrls,
       linksByPage: hints.linksByPage,
-    }).forEach((i) => saveError(i.message ?? '', i.detail ?? '', i.severity));
+    }).forEach((i) => saveError(i.message ?? '', i.detail ?? '', i.severity, i.kind, i.pages, i.pagesOverlap));
     const cdnStates = Object.values(pages)
       .map((p) => p.cdnCache)
       .filter((s): s is 'hit' | 'miss' | 'none' => !!s);
     const cdnMissUrls = Object.entries(pages)
       .filter(([, p]) => p.cdnCache === 'miss')
       .map(([u]) => u);
-    cdnHtmlCacheIssues(cdnStates, cdnMissUrls).forEach((i) => saveError(i.message ?? '', i.detail ?? '', i.severity));
+    cdnHtmlCacheIssues(cdnStates, cdnMissUrls).forEach((i) =>
+      saveError(i.message ?? '', i.detail ?? '', i.severity, i.kind, i.pages, i.pagesOverlap),
+    );
   } catch (e) {
     console.log(`  ⚠️  crawl graph checks skipped: ${(e as Error).message}`);
   }

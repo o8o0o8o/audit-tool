@@ -164,7 +164,8 @@ void test('ConsentRejectTest: trackers after reject ⇒ finding; no button ⇒ s
   const bad = await ConsentRejectTest.probe(
     fakeBrowser({
       rejectSelector: '#onetrust-reject-all-handler',
-      afterClick: ['https://connect.facebook.net/en_US/fbevents.js'],
+      // The pixel's hit, not its script download (fbevents.js sends nothing by itself).
+      afterClick: ['https://connect.facebook.net/en_US/fbevents.js', 'https://www.facebook.com/tr?id=1&ev=PageView'],
       cookies: [],
     }),
     'https://ex.com/',

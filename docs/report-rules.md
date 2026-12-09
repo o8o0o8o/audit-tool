@@ -132,7 +132,10 @@ is ranked, categorized or de-duplicated.
 - The Agentic Browsing block (`lib/reports/sections/agentic-browsing.ts`) sits at
   the end of the Issues section, with its category score unless `--no-score`.
   The agentic score is shown beside the other categories but is not part of the
-  overall blend.
+  overall blend. Agentic findings are listed only there, not again in the
+  issues table.
+- The Total Issues and severity cards count the findings the table lists
+  (duplicates folded), so they agree with the table.
 
 ## 5. De-duplication
 
@@ -140,7 +143,23 @@ The same underlying issue is sometimes reported two ways — a per-page analyzer
 finding and a site-wide validator restatement (e.g. `Form inputs missing labels`
 vs `52 form inputs across site missing labels`). These must fold to one entry
 via `DEDUP_GROUPS` in `lib/phase2/consolidate.ts`; otherwise the same issue
-appears twice across summary sub-sections.
+appears twice across summary sub-sections. The same consolidation runs for the
+Phase 2 report, the HTML report (`reportDetails` in
+`lib/reports/sections/issues-detail.ts`) and the platform model
+(`build-audit-model.ts`), so all three show one entry. Scores are computed from
+the raw findings before it and do not change.
+
+**A finding about many pages carries its page count.** A site-wide validator
+that reports one entry for "N page(s) …" sets `Issue.pages = N`; the aggregator
+adds N to the finding's count instead of 1, so "affects N pages", the score and
+the platform's occurrence count reflect every page, not one. An entry whose
+pages other entries of the same title may already count (a site-wide
+restatement of per-page findings, two validators about the same pages, one
+keyword of several) also sets `pagesOverlap`: the aggregator then keeps the
+larger count, in whichever order the entries arrive. What page-count entries
+added is recorded per finding (`siteReach`) and taken out before a resumed run
+re-runs the site-wide checks, so `--proceed` does not count it twice. Phase 2
+labels such a count "N pages" (`countLabel`).
 
 **Redirect sources are not distinct pages.** When a requested URL redirects to a
 _different_ same-site URL (an old path → new path), the crawler stores a stub under
@@ -149,7 +168,18 @@ runs no analyzers on it, and queues the final URL to be crawled as its own page
 (`crawler-engine.ts`). A trailing-slash twin (`/x` → `/x/`) is the same resource and
 is still analysed under the requested URL with `hasRedirects`, so cross-page
 validators (`duplicate-checker`, `content-similarity-analyzer`) keep skipping
-`hasRedirects` pages. The redirect itself is surfaced by `processRedirects`.
+`hasRedirects` pages. The redirect itself is surfaced by `processRedirects`. A
+redirect that ends on another organisation's domain is stored the same way but its
+target is not crawled or analysed: that page's cookies, consent tool and analytics
+are not the audited site's.
+The exception is a homepage that moved: before the crawl the origin's homepage is
+loaded once (`lib/crawler/home-redirect.ts`), and when it ends on a 2xx HTML page of
+another domain (not a login, parked-domain or bot-challenge host) that domain counts
+as the site's own for both redirect rules, the run records `homeRedirect: { from, to }`
+and reports "Homepage redirects to another domain" (LOW). `--proceed` keeps the first
+answer. The sitemap checks still compare with the configured origin, so sitemap URLs
+on the new domain stay "Incorrect origin" and redirecting old URLs stay "3xx redirects
+in sitemap"; the new finding explains why.
 
 **Content checks only see real HTML pages.** Site-wide content validators in
 `runSiteWideValidation` receive `contentPages`: status 200, not `redirectOnly`, not

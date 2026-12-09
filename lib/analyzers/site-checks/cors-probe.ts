@@ -59,21 +59,36 @@ export function selectApiUrls(origin: string, requests: Iterable<RequestEntry>, 
   return [...out.values()];
 }
 
+/** True when a cookie for `domain` (leading dot allowed) is sent to `host`. */
+function cookieReaches(domain: string, host: string): boolean {
+  const d = domain.replace(/^\./, '').toLowerCase();
+  const h = host.toLowerCase();
+  return !!d && (h === d || h.endsWith(`.${d}`));
+}
+
 export class CorsProbe {
+  /**
+   * `cookieDomains`: domains of cookies the crawl saw on the site. A credentialed CORS
+   * reflection is HIGH only when the endpoint's host has cookies (seen in the crawl or set
+   * in the probe's own responses); without any there is nothing for another site to read with.
+   */
   static async probe(
     origin: string,
     apiUrls: string[] = [],
     fetcher: HttpProbeFetcher = defaultHttpFetcher,
+    cookieDomains: Iterable<string> = [],
   ): Promise<SiteProbeResult> {
     const urls = [...new Set([origin, ...apiUrls.slice(0, MAX_API_URLS)])];
     const withCreds = new Map<string, string>();
     const reflect = new Map<string, string>();
+    const setsCookie = new Set<string>();
     let answered = 0;
     const jobs = urls.flatMap((url) => TEST_ORIGINS.map((sent) => ({ url, sent })));
     await runPool(jobs, CONCURRENCY, async ({ url, sent }) => {
       const res = await fetcher(url, { headers: { Origin: sent }, redirect: 'manual', maxBytes: 0 });
       if (!res) return;
       answered++;
+      if (res.headers['set-cookie']) setsCookie.add(url);
       const v = corsVerdict(res.headers, sent);
       const label = `${url} (Origin: ${sent})`;
       if (v === 'credentials') withCreds.set(url, label);
@@ -84,10 +99,22 @@ export class CorsProbe {
     const issues: Issue[] = [];
     const fmt = (m: Map<string, string>) => [...m.values()].map(escapeHtml).join(', ');
     if (withCreds.size) {
+      const domains = [...cookieDomains];
+      const hasCookies = [...withCreds.keys()].some((url) => {
+        if (setsCookie.has(url)) return true;
+        try {
+          const host = new URL(url).hostname;
+          return domains.some((d) => cookieReaches(d, host));
+        } catch {
+          return false;
+        }
+      });
       issues.push({
         message: 'CORS reflects arbitrary origins with credentials',
-        detail: `These endpoints echo any Origin in Access-Control-Allow-Origin and send Access-Control-Allow-Credentials: true: ${fmt(withCreds)}. Any website a logged-in visitor opens can read these responses with the visitor's cookies. Allow only a fixed list of trusted origins.`,
-        severity: SEVERITY.HIGH,
+        detail: hasCookies
+          ? `These endpoints echo any Origin in Access-Control-Allow-Origin and send Access-Control-Allow-Credentials: true: ${fmt(withCreds)}. Any website a logged-in visitor opens can read these responses with the visitor's cookies. Allow only a fixed list of trusted origins.`
+          : `These endpoints echo any Origin in Access-Control-Allow-Origin and send Access-Control-Allow-Credentials: true: ${fmt(withCreds)}. The scan saw no cookies for these hosts, so today there may be nothing for another website to read with a visitor's session; once a login or session cookie is added, any website a visitor opens could read these responses as that visitor. Allow only a fixed list of trusted origins.`,
+        severity: hasCookies ? SEVERITY.HIGH : SEVERITY.MEDIUM,
       });
     }
     if (reflect.size) {

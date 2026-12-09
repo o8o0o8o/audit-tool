@@ -215,9 +215,9 @@ export function loadSiteData(runDir: string, pages: PageIndex): SiteData | null 
     }
   }
 
-  const ua = (metadata?.robots as { ['user-agent']?: Record<string, { disallow?: string[]; allow?: string[] }> } | undefined)?.[
-    'user-agent'
-  ];
+  const ua = (
+    metadata?.robots as { ['user-agent']?: Record<string, { disallow?: string[]; allow?: string[] }> } | undefined
+  )?.['user-agent'];
   const robotsDisallow: string[] = [];
   for (const rules of Object.values(ua ?? {})) {
     if (Array.isArray(rules?.disallow)) robotsDisallow.push(...rules.disallow);
@@ -291,7 +291,8 @@ function fieldPresence(value: string | undefined, analyzed: boolean): 'present' 
 }
 
 const canonicalState = (p: PageInfo): 'present' | 'missing' | null => fieldPresence(p.canonical, wasHtmlAnalyzed(p));
-const descriptionState = (p: PageInfo): 'present' | 'missing' | null => fieldPresence(p.description, wasHtmlAnalyzed(p));
+const descriptionState = (p: PageInfo): 'present' | 'missing' | null =>
+  fieldPresence(p.description, wasHtmlAnalyzed(p));
 
 /**
  * Tri-state noindex from the persisted `indexability.hasNoindexTag` (the field
@@ -393,12 +394,10 @@ function verifyShared(
       const raw = normValue(ctx.quoted);
       const prefix = raw.replace(/[.…]+$/, '').trim();
       if (prefix.length > 10) {
-        const shareCount = ctx.pages
-          .all()
-          .filter((p) => {
-            const v = valueOf(p);
-            return v !== null && (v === raw || v.startsWith(prefix));
-          }).length;
+        const shareCount = ctx.pages.all().filter((p) => {
+          const v = valueOf(p);
+          return v !== null && (v === raw || v.startsWith(prefix));
+        }).length;
         if (shareCount >= 2) return confirmed(kind, `${shareCount} crawled pages share ${label} "${truncate(prefix)}"`);
       }
     }
@@ -481,8 +480,13 @@ function oversizedImageCountOf(p: PageInfo): number | undefined {
 
 /** Total bytes of unused JS + CSS from `codeCoverage`. */
 function unusedCodeBytesOf(p: PageInfo): number | undefined {
-  const cc = p.codeCoverage as { js?: { unused?: number }; css?: { unused?: number } } | undefined;
+  const cc = p.codeCoverage as
+    | { js?: { unused?: number }; css?: { unused?: number }; firstPartyUnusedBytes?: number }
+    | undefined;
   if (!cc) return undefined;
+  // The finding counts the site's own code (third-party code is named, not counted);
+  // runs saved before that split have only the js + css totals.
+  if (typeof cc.firstPartyUnusedBytes === 'number') return cc.firstPartyUnusedBytes;
   const js = typeof cc.js?.unused === 'number' ? cc.js.unused : 0;
   const css = typeof cc.css?.unused === 'number' ? cc.css.unused : 0;
   return cc.js || cc.css ? js + css : undefined;
@@ -526,7 +530,18 @@ const CLICK_DEPTH_BAR = 4;
 /** Inbound-link count at or below which "very low link equity" is confirmed. */
 const LOW_EQUITY_BAR = 3;
 /** AI-crawler user-agent tokens (lowercased) the robots-no-ai check looks for. */
-const AI_CRAWLER_UAS = ['gptbot', 'claudebot', 'claude-web', 'perplexitybot', 'google-extended', 'ccbot', 'anthropic-ai', 'oai-searchbot', 'bytespider', 'amazonbot'];
+const AI_CRAWLER_UAS = [
+  'gptbot',
+  'claudebot',
+  'claude-web',
+  'perplexitybot',
+  'google-extended',
+  'ccbot',
+  'anthropic-ai',
+  'oai-searchbot',
+  'bytespider',
+  'amazonbot',
+];
 
 /** AA / AAA contrast-failure counts from `colorContrastData`. */
 function contrastFailuresOf(p: PageInfo, level: 'aa' | 'aaa'): number | undefined {
@@ -632,8 +647,10 @@ function booleanVerifier(
 }
 
 /** Match a metric-threshold finding: the metric name AND a "more than N" phrase. */
-const overMatch = (name: RegExp) => (m: string): boolean =>
-  name.test(m) && /(more than|greater than|exceeds?|over)\b/.test(m);
+const overMatch =
+  (name: RegExp) =>
+  (m: string): boolean =>
+    name.test(m) && /(more than|greater than|exceeds?|over)\b/.test(m);
 
 /**
  * Ordered verifier registry — first match wins.
@@ -657,7 +674,11 @@ const VERIFIERS: Verifier[] = [
     // near-duplicate (titles aren't identical) and keyword-cannibalisation.
     kind: 'duplicate-title',
     match: (m) =>
-      /\btitles?\b/.test(m) && /(\bduplicate\b|\bidentical\b)/.test(m) && !/near-duplicate/.test(m) && !/keyword/.test(m) && !/description/.test(m),
+      /\btitles?\b/.test(m) &&
+      /(\bduplicate\b|\bidentical\b)/.test(m) &&
+      !/near-duplicate/.test(m) &&
+      !/keyword/.test(m) &&
+      !/description/.test(m),
     verify: (ctx) => verifyShared('duplicate-title', 'title', titleOf, ctx),
   },
   {
@@ -712,7 +733,9 @@ const VERIFIERS: Verifier[] = [
     // false drop. Same guard the duplicate-title matcher uses against /keyword/.
     kind: 'multiple-h1',
     match: (m) =>
-      /\bh1\b/.test(m) && /(more than one|multiple|several)/.test(m) && !/(keyword|target|cannibal|same keyword)/.test(m),
+      /\bh1\b/.test(m) &&
+      /(more than one|multiple|several)/.test(m) &&
+      !/(keyword|target|cannibal|same keyword)/.test(m),
     verify: (ctx) =>
       verifySingle(
         'multiple-h1',
@@ -731,7 +754,9 @@ const VERIFIERS: Verifier[] = [
     // Excludes duplicate + JS-rendered variants.
     kind: 'missing-description',
     match: (m) =>
-      /description/.test(m) && /(missing|not set)/.test(m) && !/(duplicate|render|javascript|too|length|short|long)/.test(m),
+      /description/.test(m) &&
+      /(missing|not set)/.test(m) &&
+      !/(duplicate|render|javascript|too|length|short|long)/.test(m),
     verify: (ctx) =>
       verifySingle(
         'missing-description',
@@ -791,8 +816,7 @@ const VERIFIERS: Verifier[] = [
     // the crawler keyed the page at its final URL the lookup misses → unchecked.
     kind: 'redirect',
     match: (m) => /\bredirects?\b/.test(m) && /(sitemap|chain|internal|link)/.test(m),
-    verify: (ctx) =>
-      verifySingle('redirect', ctx, redirectState, 'page redirects', 'page does not redirect', true),
+    verify: (ctx) => verifySingle('redirect', ctx, redirectState, 'page redirects', 'page does not redirect', true),
   },
   {
     // "Indexable pages missing from sitemap". `foundIn` is reliably persisted,
@@ -803,7 +827,9 @@ const VERIFIERS: Verifier[] = [
     match: (m) =>
       /sitemap/.test(m) &&
       /(missing from|not (in|listed|included|found)|no sitemap entries|absent)/.test(m) &&
-      !/(robots\.txt|nested|invalid|integration|plugin|declared|limit|origin|changefreq|trailing|duplicat|http instead)/.test(m),
+      !/(robots\.txt|nested|invalid|integration|plugin|declared|limit|origin|changefreq|trailing|duplicat|http instead)/.test(
+        m,
+      ),
     verify: (ctx) => {
       // Count-only finding ("45 indexable pages are not listed in the sitemap")
       // has no example URL — fall back to a site-level count from the index.
@@ -837,52 +863,173 @@ const VERIFIERS: Verifier[] = [
   // "Some pages have <METRIC> more than <N>". Cross-checks the persisted per-
   // page metric against the same THRESHOLD the analyzer used. The "more than"
   // gate keeps these off non-threshold mentions ("LCP image not preloaded").
-  numericVerifier('lcp', overMatch(/\b(lcp|largest contentful paint)\b/), (p) => p.LCP ?? p.lcp, THRESHOLDS.LCP, 'over', 'LCP'),
-  numericVerifier('fcp', overMatch(/\b(fcp|first contentful paint)\b/), (p) => p.FCP ?? p.fcp, THRESHOLDS.FCP, 'over', 'FCP'),
-  numericVerifier('ttfb', overMatch(/\b(ttfb|time to first byte)\b/), (p) => p.TTFB ?? p.ttfb, THRESHOLDS.TTFB, 'over', 'TTFB'),
-  numericVerifier('tbt', overMatch(/\b(tbt|total blocking time)\b/), (p) => p.TBT ?? p.tbt, THRESHOLDS.TBT, 'over', 'TBT'),
+  numericVerifier(
+    'lcp',
+    overMatch(/\b(lcp|largest contentful paint)\b/),
+    (p) => p.LCP ?? p.lcp,
+    THRESHOLDS.LCP,
+    'over',
+    'LCP',
+  ),
+  numericVerifier(
+    'fcp',
+    overMatch(/\b(fcp|first contentful paint)\b/),
+    (p) => p.FCP ?? p.fcp,
+    THRESHOLDS.FCP,
+    'over',
+    'FCP',
+  ),
+  numericVerifier(
+    'ttfb',
+    overMatch(/\b(ttfb|time to first byte)\b/),
+    (p) => p.TTFB ?? p.ttfb,
+    THRESHOLDS.TTFB,
+    'over',
+    'TTFB',
+  ),
+  numericVerifier(
+    'tbt',
+    overMatch(/\b(tbt|total blocking time)\b/),
+    (p) => p.TBT ?? p.tbt,
+    THRESHOLDS.TBT,
+    'over',
+    'TBT',
+  ),
   numericVerifier('tti', overMatch(/\b(tti|time to interactive)\b/), (p) => p.TTI, THRESHOLDS.TTI, 'over', 'TTI'),
-  numericVerifier('cls', overMatch(/\b(cls|cumulative layout shift)\b/), (p) => p.CLS ?? p.cls, THRESHOLDS.CLS, 'over', 'CLS'),
+  numericVerifier(
+    'cls',
+    overMatch(/\b(cls|cumulative layout shift)\b/),
+    (p) => p.CLS ?? p.cls,
+    THRESHOLDS.CLS,
+    'over',
+    'CLS',
+  ),
   numericVerifier('inp', overMatch(/\binp\b/), (p) => p.INP ?? p.inp, THRESHOLDS.INP, 'over', 'INP'),
 
   // ── Size / count / length thresholds ──────────────────────────────────────
-  numericVerifier('too-many-h2', (m) => /\bh2\b/.test(m) && /more than/.test(m),
+  numericVerifier(
+    'too-many-h2',
+    (m) => /\bh2\b/.test(m) && /more than/.test(m),
     // `headings.h2Count` is the field that survives storage; the `h2` array is
     // usually stripped. Confirm-only: the analyzer's bar can differ per finding.
-    (p) => { const h = p.headings as { h2?: unknown[]; h2Count?: number } | undefined;
+    (p) => {
+      const h = p.headings as { h2?: unknown[]; h2Count?: number } | undefined;
       if (Array.isArray(h?.h2)) return h!.h2!.length;
-      return typeof h?.h2Count === 'number' ? h.h2Count : undefined; },
-    THRESHOLDS.H2_COUNT, 'over', 'H2 count', false),
-  numericVerifier('too-many-requests', (m) => /requests?\b/.test(m) && /(too many|more than)/.test(m),
-    (p) => p.totalNumberOfRequests ?? p.requestCount, THRESHOLDS.REQUEST_COUNT, 'over', 'request count'),
-  numericVerifier('page-too-big', (m) => /size is too big|(page|document)\b.*too (big|large)/.test(m),
-    (p) => p.totalResponseSize ?? p.pageSize ?? p.totalSize, THRESHOLDS.PAGE_SIZE, 'over', 'page size'),
-  numericVerifier('title-too-long', (m) => /title/.test(m) && /too long/.test(m), (p) => p.titleLength, THRESHOLDS.TITLE_MAX, 'over', 'title length'),
-  numericVerifier('title-too-short', (m) => /title/.test(m) && /too short/.test(m), (p) => p.titleLength, THRESHOLDS.TITLE_MIN, 'under', 'title length'),
-  numericVerifier('desc-too-long', (m) => /description/.test(m) && /too long/.test(m), (p) => p.descriptionLength, THRESHOLDS.DESCRIPTION_MAX, 'over', 'description length'),
-  numericVerifier('desc-too-short', (m) => /description/.test(m) && /too short/.test(m), (p) => p.descriptionLength, THRESHOLDS.DESCRIPTION_MIN, 'under', 'description length'),
+      return typeof h?.h2Count === 'number' ? h.h2Count : undefined;
+    },
+    THRESHOLDS.H2_COUNT,
+    'over',
+    'H2 count',
+    false,
+  ),
+  numericVerifier(
+    'too-many-requests',
+    (m) => /requests?\b/.test(m) && /(too many|more than)/.test(m),
+    (p) => p.totalNumberOfRequests ?? p.requestCount,
+    THRESHOLDS.REQUEST_COUNT,
+    'over',
+    'request count',
+  ),
+  numericVerifier(
+    'page-too-big',
+    (m) => /size is too big|(page|document)\b.*too (big|large)/.test(m),
+    (p) => p.totalResponseSize ?? p.pageSize ?? p.totalSize,
+    THRESHOLDS.PAGE_SIZE,
+    'over',
+    'page size',
+  ),
+  numericVerifier(
+    'title-too-long',
+    (m) => /title/.test(m) && /too long/.test(m),
+    (p) => p.titleLength,
+    THRESHOLDS.TITLE_MAX,
+    'over',
+    'title length',
+  ),
+  numericVerifier(
+    'title-too-short',
+    (m) => /title/.test(m) && /too short/.test(m),
+    (p) => p.titleLength,
+    THRESHOLDS.TITLE_MIN,
+    'under',
+    'title length',
+  ),
+  numericVerifier(
+    'desc-too-long',
+    (m) => /description/.test(m) && /too long/.test(m),
+    (p) => p.descriptionLength,
+    THRESHOLDS.DESCRIPTION_MAX,
+    'over',
+    'description length',
+  ),
+  numericVerifier(
+    'desc-too-short',
+    (m) => /description/.test(m) && /too short/.test(m),
+    (p) => p.descriptionLength,
+    THRESHOLDS.DESCRIPTION_MIN,
+    'under',
+    'description length',
+  ),
 
   // ── Content volume (confirm-only: the analyzer's "thin" bar varies) ───────
-  numericVerifier('thin-content', (m) => /(very thin content|thin content|low content|has low content|page has low content)/.test(m),
-    wordCountOf, THRESHOLDS.CONTENT_RECOMMENDED, 'under', 'word count', false),
-  numericVerifier('expand-content', (m) => /content could be expanded|could be expanded/.test(m),
-    wordCountOf, THRESHOLDS.CONTENT_RECOMMENDED, 'under', 'word count', false),
+  numericVerifier(
+    'thin-content',
+    (m) => /(very thin content|thin content|low content|has low content|page has low content)/.test(m),
+    wordCountOf,
+    THRESHOLDS.CONTENT_RECOMMENDED,
+    'under',
+    'word count',
+    false,
+  ),
+  numericVerifier(
+    'expand-content',
+    (m) => /content could be expanded|could be expanded/.test(m),
+    wordCountOf,
+    THRESHOLDS.CONTENT_RECOMMENDED,
+    'under',
+    'word count',
+    false,
+  ),
 
   // ── Boolean per-page checks ───────────────────────────────────────────────
-  booleanVerifier('console-errors', (m) => /console error/.test(m),
-    (p) => { const c = p.consoleAnalysis as { errorCount?: number; errors?: unknown[] } | undefined; if (!c) return null;
+  booleanVerifier(
+    'console-errors',
+    (m) => /console error/.test(m),
+    (p) => {
+      const c = p.consoleAnalysis as { errorCount?: number; errors?: unknown[] } | undefined;
+      if (!c) return null;
       const n = typeof c.errorCount === 'number' ? c.errorCount : Array.isArray(c.errors) ? c.errors.length : undefined;
-      return typeof n === 'number' ? n > 0 : null; },
-    'page has console errors', 'page has no console errors recorded', true),
-  booleanVerifier('broken-outbound-page', (m) => /page has \d+ broken outbound link|broken outbound link\(s\)/.test(m),
-    (p) => { const o = p.outboundLinkHealth as { broken?: unknown } | undefined; if (!o) return null;
+      return typeof n === 'number' ? n > 0 : null;
+    },
+    'page has console errors',
+    'page has no console errors recorded',
+    true,
+  ),
+  booleanVerifier(
+    'broken-outbound-page',
+    (m) => /page has \d+ broken outbound link|broken outbound link\(s\)/.test(m),
+    (p) => {
+      const o = p.outboundLinkHealth as { broken?: unknown } | undefined;
+      if (!o) return null;
       const b = Array.isArray(o.broken) ? o.broken.length : typeof o.broken === 'number' ? o.broken : undefined;
-      return typeof b === 'number' ? b > 0 : null; },
-    'page has broken outbound links', 'no broken outbound links recorded for this page', true),
-  booleanVerifier('author-missing', (m) => /(no author information|lacks? author attribution|without author attribution|missing author)/.test(m),
-    (p) => { const e = p.eeat as { author?: unknown } | undefined; if (!e) return null;
-      return !(typeof e.author === 'string' && e.author.trim().length > 0); },
-    'page has no author attribution', 'page has author attribution', true),
+      return typeof b === 'number' ? b > 0 : null;
+    },
+    'page has broken outbound links',
+    'no broken outbound links recorded for this page',
+    true,
+  ),
+  booleanVerifier(
+    'author-missing',
+    (m) => /(no author information|lacks? author attribution|without author attribution|missing author)/.test(m),
+    (p) => {
+      const e = p.eeat as { author?: unknown } | undefined;
+      if (!e) return null;
+      return !(typeof e.author === 'string' && e.author.trim().length > 0);
+    },
+    'page has no author attribution',
+    'page has author attribution',
+    true,
+  ),
 
   // ── Confirm-only checks against rich analyzer sub-objects ─────────────────
   // These proxy a broader analyzer subset than the exact finding, so they only
@@ -892,89 +1039,221 @@ const VERIFIERS: Verifier[] = [
   // "Empty anchor text", "Links with empty anchor text", "Many links with empty
   // anchor text", "Some pages have links without any text". EXCLUDES the other
   // anchor findings (over-optimization, diversity, duplicate, same-anchor).
-  booleanVerifier('empty-anchor', (m) => /empty anchor/.test(m) || /links? without any text/.test(m),
-    (p) => { const n = emptyAnchorCountOf(p); return typeof n === 'number' ? n > 0 : null; },
-    'page has empty-anchor links', 'no empty anchors recorded for this page', false),
+  booleanVerifier(
+    'empty-anchor',
+    (m) => /empty anchor/.test(m) || /links? without any text/.test(m),
+    (p) => {
+      const n = emptyAnchorCountOf(p);
+      return typeof n === 'number' ? n > 0 : null;
+    },
+    'page has empty-anchor links',
+    'no empty anchors recorded for this page',
+    false,
+  ),
 
   // "Pages have image files larger than recommended" — backed by the BYTE-size
   // `oversizedImages` list. The display-scaling finding ("…larger than their
   // display size") is a DIFFERENT message backed by different data and is owned
   // by the live verifier; matching it here would badge it from byte-size data.
-  booleanVerifier('oversized-images', (m) => /image files? larger than recommended/.test(m),
-    (p) => { const n = oversizedImageCountOf(p); return typeof n === 'number' ? n > 0 : null; },
-    'page has image files larger than recommended', 'no oversized image files recorded for this page', false),
+  booleanVerifier(
+    'oversized-images',
+    (m) => /image files? larger than recommended/.test(m),
+    (p) => {
+      const n = oversizedImageCountOf(p);
+      return typeof n === 'number' ? n > 0 : null;
+    },
+    'page has image files larger than recommended',
+    'no oversized image files recorded for this page',
+    false,
+  ),
 
   // "Pages serve images only as JPG/PNG instead of WebP/AVIF".
-  booleanVerifier('legacy-image-format', (m) => /(webp|avif)/.test(m) && /(jpg|jpeg|png|legacy|instead)/.test(m),
-    (p) => { const io = imageOptOf(p); return typeof io?.legacyFormats === 'number' ? io.legacyFormats > 0 : null; },
-    'page serves legacy-format images', 'no legacy-format images recorded for this page', false),
+  booleanVerifier(
+    'legacy-image-format',
+    (m) => /(webp|avif)/.test(m) && /(jpg|jpeg|png|legacy|instead)/.test(m),
+    (p) => {
+      const io = imageOptOf(p);
+      return typeof io?.legacyFormats === 'number' ? io.legacyFormats > 0 : null;
+    },
+    'page serves legacy-format images',
+    'no legacy-format images recorded for this page',
+    false,
+  ),
 
   // "Some pages have excessive total image size".
-  numericVerifier('excessive-image-size', (m) => /image/.test(m) && /(excessive|too (big|large)).*(size|image)|excessive total image/.test(m),
-    (p) => imageOptOf(p)?.totalImageSize, THRESHOLDS.TOTAL_IMAGE_SIZE_MAX, 'over', 'total image size', false),
+  numericVerifier(
+    'excessive-image-size',
+    (m) => /image/.test(m) && /(excessive|too (big|large)).*(size|image)|excessive total image/.test(m),
+    (p) => imageOptOf(p)?.totalImageSize,
+    THRESHOLDS.TOTAL_IMAGE_SIZE_MAX,
+    'over',
+    'total image size',
+    false,
+  ),
 
   // "Large amount of unused code" — unused JS+CSS bytes.
-  numericVerifier('unused-code', (m) => /unused (code|javascript|js)/.test(m) && !/css/.test(m),
-    unusedCodeBytesOf, THRESHOLDS.UNUSED_CODE_BYTES_WARNING, 'over', 'unused code bytes', false),
+  numericVerifier(
+    'unused-code',
+    (m) => /unused (code|javascript|js)/.test(m) && !/css/.test(m),
+    unusedCodeBytesOf,
+    THRESHOLDS.UNUSED_CODE_BYTES_WARNING,
+    'over',
+    'unused code bytes',
+    false,
+  ),
 
   // "High percentage of unused CSS".
-  numericVerifier('unused-css', (m) => /unused css/.test(m),
-    unusedCssRatioOf, UNUSED_CSS_PCT_BAR, 'over', 'unused CSS %', false),
+  numericVerifier(
+    'unused-css',
+    (m) => /unused css/.test(m),
+    unusedCssRatioOf,
+    UNUSED_CSS_PCT_BAR,
+    'over',
+    'unused CSS %',
+    false,
+  ),
 
   // "Some pages have too many render-blocking resources".
-  numericVerifier('render-blocking', (m) => /render-?blocking/.test(m) && !/third-party/.test(m),
-    renderBlockingCountOf, THRESHOLDS.RENDER_BLOCKING_MAX, 'over', 'render-blocking resources', false),
+  numericVerifier(
+    'render-blocking',
+    (m) => /render-?blocking/.test(m) && !/third-party/.test(m),
+    renderBlockingCountOf,
+    THRESHOLDS.RENDER_BLOCKING_MAX,
+    'over',
+    'render-blocking resources',
+    false,
+  ),
 
   // "Element with too many children".
-  numericVerifier('dom-children', (m) => /(element|node)/.test(m) && /too many children/.test(m),
-    (p) => domComplexityOf(p)?.maxChildren, THRESHOLDS.DOM_CHILDREN_WARNING, 'over', 'max element children', false),
+  numericVerifier(
+    'dom-children',
+    (m) => /(element|node)/.test(m) && /too many children/.test(m),
+    (p) => domComplexityOf(p)?.maxChildren,
+    THRESHOLDS.DOM_CHILDREN_WARNING,
+    'over',
+    'max element children',
+    false,
+  ),
 
   // "Excessive DOM size" (large node count). Note: "Large HTML document" is a
   // byte-size finding (both size bands collapsed into it, report-rules.md §5),
   // not node-count — it intentionally falls through to the LLM/CLI pass.
-  numericVerifier('excessive-dom', (m) => /(excessive dom|dom size|too many (dom )?nodes)/.test(m),
-    (p) => domComplexityOf(p)?.totalNodes, THRESHOLDS.DOM_NODES_WARNING, 'over', 'DOM node count', false),
+  numericVerifier(
+    'excessive-dom',
+    (m) => /(excessive dom|dom size|too many (dom )?nodes)/.test(m),
+    (p) => domComplexityOf(p)?.totalNodes,
+    THRESHOLDS.DOM_NODES_WARNING,
+    'over',
+    'DOM node count',
+    false,
+  ),
 
   // "Large third-party payload" (both size bands collapsed into it, §5).
-  numericVerifier('third-party-payload', (m) => /third-?party/.test(m) && /(payload|size|bytes|weight)/.test(m),
-    thirdPartySizeOf, THRESHOLDS.THIRD_PARTY_SIZE_WARNING, 'over', 'third-party payload', false),
+  numericVerifier(
+    'third-party-payload',
+    (m) => /third-?party/.test(m) && /(payload|size|bytes|weight)/.test(m),
+    thirdPartySizeOf,
+    THRESHOLDS.THIRD_PARTY_SIZE_WARNING,
+    'over',
+    'third-party payload',
+    false,
+  ),
 
   // "Multiple tracking cookies set before consent". Anchored to a cookie/tracking
   // subject so it can't match unrelated "before consent" wording.
-  booleanVerifier('tracking-before-consent', (m) => /(tracking|cookies?|trackers?).{0,40}before consent/.test(m),
-    trackingBeforeConsentOf, 'page fired tracking/cookies before consent', 'no pre-consent tracking recorded for this page', false),
+  booleanVerifier(
+    'tracking-before-consent',
+    (m) => /(tracking|cookies?|trackers?).{0,40}before consent/.test(m),
+    trackingBeforeConsentOf,
+    'page fired tracking/cookies before consent',
+    'no pre-consent tracking recorded for this page',
+    false,
+  ),
 
   // "Color contrast passes AA but fails AAA (N elements)" → aaaFailures. Listed
   // BEFORE the AA matcher since this wording contains "AA" too.
-  numericVerifier('contrast-aaa', (m) => /color contrast/.test(m) && /aaa/.test(m),
-    (p) => contrastFailuresOf(p, 'aaa'), 0, 'over', 'AAA contrast failures', false),
+  numericVerifier(
+    'contrast-aaa',
+    (m) => /color contrast/.test(m) && /aaa/.test(m),
+    (p) => contrastFailuresOf(p, 'aaa'),
+    0,
+    'over',
+    'AAA contrast failures',
+    false,
+  ),
   // "Color contrast fails WCAG AA (N elements)" → aaFailures (excludes the AAA wording).
-  numericVerifier('contrast-aa', (m) => /color contrast/.test(m) && /\baa\b/.test(m) && !/aaa/.test(m),
-    (p) => contrastFailuresOf(p, 'aa'), 0, 'over', 'AA contrast failures', false),
+  numericVerifier(
+    'contrast-aa',
+    (m) => /color contrast/.test(m) && /\baa\b/.test(m) && !/aaa/.test(m),
+    (p) => contrastFailuresOf(p, 'aa'),
+    0,
+    'over',
+    'AA contrast failures',
+    false,
+  ),
 
   // "External scripts missing Subresource Integrity (SRI)".
-  numericVerifier('sri-missing', (m) => /subresource integrity|\bsri\b/.test(m),
-    missingSriCountOf, 0, 'over', 'scripts missing SRI', false),
+  numericVerifier(
+    'sri-missing',
+    (m) => /subresource integrity|\bsri\b/.test(m),
+    missingSriCountOf,
+    0,
+    'over',
+    'scripts missing SRI',
+    false,
+  ),
 
   // "Form inputs missing autocomplete attribute".
-  numericVerifier('autocomplete-missing', (m) => /autocomplete/.test(m),
-    inputsWithoutAutocompleteOf, 0, 'over', 'inputs missing autocomplete', false),
+  numericVerifier(
+    'autocomplete-missing',
+    (m) => /autocomplete/.test(m),
+    inputsWithoutAutocompleteOf,
+    0,
+    'over',
+    'inputs missing autocomplete',
+    false,
+  ),
 
   // "Missing Permissions-Policy header".
-  booleanVerifier('permissions-policy', (m) => /permissions-policy/.test(m) && /(missing|no\b|absent|without)/.test(m),
-    noPermissionsPolicyOf, 'page sends no Permissions-Policy header', 'page sends a Permissions-Policy header', false),
+  booleanVerifier(
+    'permissions-policy',
+    (m) => /permissions-policy/.test(m) && /(missing|no\b|absent|without)/.test(m),
+    noPermissionsPolicyOf,
+    'page sends no Permissions-Policy header',
+    'page sends a Permissions-Policy header',
+    false,
+  ),
 
   // "Missing cross-origin isolation headers".
-  booleanVerifier('cross-origin-isolation', (m) => /cross-origin isolation/.test(m),
-    notCrossOriginIsolatedOf, 'page is not cross-origin isolated', 'page is cross-origin isolated', false),
+  booleanVerifier(
+    'cross-origin-isolation',
+    (m) => /cross-origin isolation/.test(m),
+    notCrossOriginIsolatedOf,
+    'page is not cross-origin isolated',
+    'page is cross-origin isolated',
+    false,
+  ),
 
   // "No prefers-reduced-motion CSS support".
-  booleanVerifier('reduced-motion', (m) => /prefers-reduced-motion/.test(m),
-    noReducedMotionOf, 'page has no prefers-reduced-motion support', 'page supports prefers-reduced-motion', false),
+  booleanVerifier(
+    'reduced-motion',
+    (m) => /prefers-reduced-motion/.test(m),
+    noReducedMotionOf,
+    'page has no prefers-reduced-motion support',
+    'page supports prefers-reduced-motion',
+    false,
+  ),
 
   // "Too many font files loaded".
-  numericVerifier('too-many-fonts', (m) => /font files|fonts loaded|too many fonts/.test(m),
-    totalFontsOf, TOO_MANY_FONTS_BAR, 'over', 'font files', false),
+  numericVerifier(
+    'too-many-fonts',
+    (m) => /font files|fonts loaded|too many fonts/.test(m),
+    totalFontsOf,
+    TOO_MANY_FONTS_BAR,
+    'over',
+    'font files',
+    false,
+  ),
 
   // ── Site-level checks against the link graph + robots + sitemap ────────────
   // These read ctx.site (loaded from incoming-links.json.gz / metadata.json.gz),
@@ -1088,7 +1367,8 @@ const VERIFIERS: Verifier[] = [
           ? confirmed('sitemap-not-crawled', `${missing.length} cited sitemap URL(s) are absent from the crawl`)
           : unchecked('sitemap-not-crawled', 'all cited sitemap URLs were crawled');
       }
-      if (!ctx.site || ctx.site.sitemapUrls.size === 0) return unchecked('sitemap-not-crawled', 'no sitemap data loaded');
+      if (!ctx.site || ctx.site.sitemapUrls.size === 0)
+        return unchecked('sitemap-not-crawled', 'no sitemap data loaded');
       const missing = [...ctx.site.sitemapUrls].filter((u) => !ctx.pages.get(u));
       return missing.length > 0
         ? confirmed('sitemap-not-crawled', `${missing.length} sitemap URL(s) were not crawled`)
@@ -1108,9 +1388,16 @@ export function firstExample(detail: IssueDetail): string | undefined {
  * Verify a single finding's first example. AI-discovered findings are never
  * machine-verifiable here (they describe emergent issues) → always unchecked.
  */
-export function verifyFinding(message: string, detail: IssueDetail, pages: PageIndex, site?: SiteData): VerificationResult {
-  if (detail.aiDiscovered) return unchecked('ai-discovered', 'AI-discovered finding — not deterministically verifiable');
-  if (isVisualFinding(message, detail.kind)) return unchecked('visual', 'rendered-page defect — not re-checkable from crawl data');
+export function verifyFinding(
+  message: string,
+  detail: IssueDetail,
+  pages: PageIndex,
+  site?: SiteData,
+): VerificationResult {
+  if (detail.aiDiscovered)
+    return unchecked('ai-discovered', 'AI-discovered finding — not deterministically verifiable');
+  if (isVisualFinding(message, detail.kind))
+    return unchecked('visual', 'rendered-page defect — not re-checkable from crawl data');
   if (isNeverRefuteCheckFinding(message))
     return unchecked('domain-exposure', 'domain & exposure check — not re-checkable from crawl data');
   const example = firstExample(detail);
@@ -1142,7 +1429,11 @@ export interface VerificationSummary {
  * Verify every finding in a prepared details map. Returns the per-message
  * verdicts plus the confirmed/refuted message sets the report renderer needs.
  */
-export function verifyDetails(details: Record<string, IssueDetail>, pages: PageIndex, site?: SiteData): VerificationSummary {
+export function verifyDetails(
+  details: Record<string, IssueDetail>,
+  pages: PageIndex,
+  site?: SiteData,
+): VerificationSummary {
   const results = new Map<string, VerificationResult>();
   const confirmedSet = new Set<string>();
   const refutedSet = new Set<string>();
@@ -1190,29 +1481,66 @@ export function buildPageSignals(page: PageInfo | undefined): Record<string, unk
   const la = page.linkAnalysis as { internalLinks?: number; externalLinks?: number; brokenLinks?: number } | undefined;
   const headingsObj = page.headings as { h2?: unknown[]; h2Count?: number } | undefined;
   const h2 = headingsObj?.h2;
-  const h2Count = Array.isArray(h2) ? h2.length : typeof headingsObj?.h2Count === 'number' ? headingsObj.h2Count : undefined;
+  const h2Count = Array.isArray(h2)
+    ? h2.length
+    : typeof headingsObj?.h2Count === 'number'
+      ? headingsObj.h2Count
+      : undefined;
   const font = page.fontData as { totalFonts?: number } | undefined;
-  const form = page.formData as { totalInputs?: number; inputsWithoutAutocomplete?: number; inputsWithoutLabels?: number } | undefined;
+  const form = page.formData as
+    | { totalInputs?: number; inputsWithoutAutocomplete?: number; inputsWithoutLabels?: number }
+    | undefined;
   const af = page.aboveFoldData as { lcpInViewport?: boolean; renderBlockingResources?: number } | undefined;
   const dep = page.deprecatedHtmlData as { totalDeprecated?: number } | undefined;
 
   // Rich analyzer sub-objects — the measured numbers the findings are about.
-  const dom = page.domComplexityData as { totalNodes?: number; maxChildren?: number; bodyChildren?: number; maxDepth?: number } | undefined;
-  const ro = page.resourceOptimization as { renderBlocking?: { totalBlocking?: number }; minification?: { unminifiedJS?: number; unminifiedCSS?: number } } | undefined;
+  const dom = page.domComplexityData as
+    | { totalNodes?: number; maxChildren?: number; bodyChildren?: number; maxDepth?: number }
+    | undefined;
+  const ro = page.resourceOptimization as
+    | { renderBlocking?: { totalBlocking?: number }; minification?: { unminifiedJS?: number; unminifiedCSS?: number } }
+    | undefined;
   const at = page.anchorTextData as Record<string, number> | undefined;
   const tp = page.thirdPartyData as { totalScripts?: number; totalSize?: number } | undefined;
-  const cd = page.consentData as { hasConsentBanner?: boolean; totalCookies?: number; thirdPartyCookies?: number; cookiesBeforeConsent?: number; trackingBeforeConsent?: number; cookies?: Array<{ name?: string; isThirdParty?: boolean; expires?: number }> } | undefined;
-  const sd = page.structuredData as { hasStructuredData?: boolean; total?: number; jsonLdSchemas?: unknown[] } | undefined;
-  const fr = page.freshnessData as { lastModified?: unknown; datePublished?: unknown; dateModified?: unknown; freshnessScore?: number; ageInDays?: number } | undefined;
+  const cd = page.consentData as
+    | {
+        hasConsentBanner?: boolean;
+        totalCookies?: number;
+        thirdPartyCookies?: number;
+        cookiesBeforeConsent?: number;
+        trackingBeforeConsent?: number;
+        cookies?: Array<{ name?: string; isThirdParty?: boolean; expires?: number }>;
+      }
+    | undefined;
+  const sd = page.structuredData as
+    | { hasStructuredData?: boolean; total?: number; jsonLdSchemas?: unknown[] }
+    | undefined;
+  const fr = page.freshnessData as
+    | {
+        lastModified?: unknown;
+        datePublished?: unknown;
+        dateModified?: unknown;
+        freshnessScore?: number;
+        ageInDays?: number;
+      }
+    | undefined;
   const pwa = page.pwaData as Record<string, unknown> | undefined;
-  const ccov = page.codeCoverage as { unusedRatio?: number; totalUnusedBytes?: number; css?: { ratio?: number }; js?: { ratio?: number } } | undefined;
+  const ccov = page.codeCoverage as
+    | { unusedRatio?: number; totalUnusedBytes?: number; css?: { ratio?: number }; js?: { ratio?: number } }
+    | undefined;
   const io = page.imageOptimization as Record<string, number> | undefined;
   const a11y = page.accessibility as { violationCount?: number; a11yScore?: number } | undefined;
   const sm = page.socialMedia as { hasOpenGraph?: boolean; hasTwitterCard?: boolean } | undefined;
   const aeo = page.aeo as Record<string, unknown> | undefined;
-  const tech = page.technical as { metaRefresh?: unknown; preload?: unknown; prefetch?: unknown; dns_prefetch?: unknown } | undefined;
-  const sec = page.security as { securityScore?: number; missingHeaders?: unknown[]; mixedContent?: unknown } | undefined;
-  const el = page.externalLinksData as { totalExternalLinks?: number; brokenLinks?: number; linksByDomain?: Record<string, unknown> } | undefined;
+  const tech = page.technical as
+    | { metaRefresh?: unknown; preload?: unknown; prefetch?: unknown; dns_prefetch?: unknown }
+    | undefined;
+  const sec = page.security as
+    | { securityScore?: number; missingHeaders?: unknown[]; mixedContent?: unknown }
+    | undefined;
+  const el = page.externalLinksData as
+    | { totalExternalLinks?: number; brokenLinks?: number; linksByDomain?: Record<string, unknown> }
+    | undefined;
   const ua = page.urlAnalysis as { depth?: number; length?: number; hasTrackingParams?: boolean } | undefined;
 
   return compact({
@@ -1247,7 +1575,11 @@ export function buildPageSignals(page: PageInfo | undefined): Record<string, unk
     imagesWithoutAltCount: page.imagesWithoutAltCount,
     consoleErrors: cons?.errorCount,
     consoleWarnings: cons?.warningCount,
-    brokenOutboundLinks: Array.isArray(oh?.broken) ? oh!.broken!.length : typeof oh?.broken === 'number' ? oh.broken : undefined,
+    brokenOutboundLinks: Array.isArray(oh?.broken)
+      ? oh!.broken!.length
+      : typeof oh?.broken === 'number'
+        ? oh.broken
+        : undefined,
     soft404: sf ? { isSoft404: sf.isSoft404, confidence: sf.confidence } : undefined,
     isIndexable: ix?.isIndexable,
     noindex: noindexState(page) ?? undefined,
@@ -1262,7 +1594,14 @@ export function buildPageSignals(page: PageInfo | undefined): Record<string, unk
     isYMYL: ee?.isYMYL,
 
     // ── Rich sub-objects (the measured numbers the findings cite) ───────────
-    dom: dom ? compact({ totalNodes: dom.totalNodes, maxChildren: dom.maxChildren, bodyChildren: dom.bodyChildren, maxDepth: dom.maxDepth }) : undefined,
+    dom: dom
+      ? compact({
+          totalNodes: dom.totalNodes,
+          maxChildren: dom.maxChildren,
+          bodyChildren: dom.bodyChildren,
+          maxDepth: dom.maxDepth,
+        })
+      : undefined,
     renderBlocking: ro?.renderBlocking?.totalBlocking,
     unminifiedJS: ro?.minification?.unminifiedJS,
     unminifiedCSS: ro?.minification?.unminifiedCSS,
@@ -1291,17 +1630,46 @@ export function buildPageSignals(page: PageInfo | undefined): Record<string, unk
         })
       : undefined,
     structuredData: sd
-      ? compact({ hasStructuredData: sd.hasStructuredData, count: sd.total, types: Array.isArray(sd.jsonLdSchemas) ? sd.jsonLdSchemas.length : undefined })
+      ? compact({
+          hasStructuredData: sd.hasStructuredData,
+          count: sd.total,
+          types: Array.isArray(sd.jsonLdSchemas) ? sd.jsonLdSchemas.length : undefined,
+        })
       : undefined,
     freshness: fr
-      ? compact({ lastModified: fr.lastModified ? true : false, datePublished: fr.datePublished ? true : false, dateModified: fr.dateModified ? true : false, freshnessScore: fr.freshnessScore, ageInDays: fr.ageInDays })
+      ? compact({
+          lastModified: fr.lastModified ? true : false,
+          datePublished: fr.datePublished ? true : false,
+          dateModified: fr.dateModified ? true : false,
+          freshnessScore: fr.freshnessScore,
+          ageInDays: fr.ageInDays,
+        })
       : undefined,
     pwa: pwa
-      ? compact({ hasManifest: pwa.hasManifest, hasServiceWorker: pwa.hasServiceWorker, hasThemeColor: pwa.hasThemeColor, hasAppleTouchIcon: pwa.hasAppleTouchIcon, isInstallable: pwa.isInstallable })
+      ? compact({
+          hasManifest: pwa.hasManifest,
+          hasServiceWorker: pwa.hasServiceWorker,
+          hasThemeColor: pwa.hasThemeColor,
+          hasAppleTouchIcon: pwa.hasAppleTouchIcon,
+          isInstallable: pwa.isInstallable,
+        })
       : undefined,
-    codeCoverage: ccov ? compact({ unusedRatioPct: ccov.unusedRatio, totalUnusedBytes: ccov.totalUnusedBytes, cssUnusedRatioPct: ccov.css?.ratio, jsUnusedRatioPct: ccov.js?.ratio }) : undefined,
+    codeCoverage: ccov
+      ? compact({
+          unusedRatioPct: ccov.unusedRatio,
+          totalUnusedBytes: ccov.totalUnusedBytes,
+          cssUnusedRatioPct: ccov.css?.ratio,
+          jsUnusedRatioPct: ccov.js?.ratio,
+        })
+      : undefined,
     images: io
-      ? compact({ totalImages: io.totalImages, oversizedImages: io.oversizedImages, withoutAlt: io.withoutAlt, legacyFormats: io.legacyFormats, withoutLazyLoading: io.withoutLazyLoading })
+      ? compact({
+          totalImages: io.totalImages,
+          oversizedImages: io.oversizedImages,
+          withoutAlt: io.withoutAlt,
+          legacyFormats: io.legacyFormats,
+          withoutLazyLoading: io.withoutLazyLoading,
+        })
       : undefined,
     a11yViolations: a11y?.violationCount,
     a11yScore: a11y?.a11yScore,
@@ -1316,9 +1684,28 @@ export function buildPageSignals(page: PageInfo | undefined): Record<string, unk
           contentStructureScore: aeo.contentStructureScore,
         })
       : undefined,
-    resourceHints: tech ? compact({ preload: !!tech.preload, prefetch: !!tech.prefetch, dnsPrefetch: !!tech.dns_prefetch, metaRefresh: tech.metaRefresh ? true : undefined }) : undefined,
-    security: sec ? compact({ securityScore: sec.securityScore, missingHeaders: sec.missingHeaders, mixedContent: sec.mixedContent }) : undefined,
-    externalLinksDetail: el ? compact({ total: el.totalExternalLinks, broken: el.brokenLinks, distinctDomains: el.linksByDomain ? Object.keys(el.linksByDomain).length : undefined }) : undefined,
+    resourceHints: tech
+      ? compact({
+          preload: !!tech.preload,
+          prefetch: !!tech.prefetch,
+          dnsPrefetch: !!tech.dns_prefetch,
+          metaRefresh: tech.metaRefresh ? true : undefined,
+        })
+      : undefined,
+    security: sec
+      ? compact({
+          securityScore: sec.securityScore,
+          missingHeaders: sec.missingHeaders,
+          mixedContent: sec.mixedContent,
+        })
+      : undefined,
+    externalLinksDetail: el
+      ? compact({
+          total: el.totalExternalLinks,
+          broken: el.brokenLinks,
+          distinctDomains: el.linksByDomain ? Object.keys(el.linksByDomain).length : undefined,
+        })
+      : undefined,
     url: ua ? compact({ depth: ua.depth, length: ua.length, hasTrackingParams: ua.hasTrackingParams }) : undefined,
   });
 }
@@ -1333,15 +1720,33 @@ export function buildSiteAggregate(pages: PageIndex): Record<string, unknown> {
   const total = all.length;
   let analyzed = 0;
   const c = {
-    status2xx: 0, status3xx: 0, status4xx: 0, status5xx: 0,
-    redirects: 0, nonIndexable: 0,
-    withManifest: 0, withServiceWorker: 0, withThemeColor: 0, withAppleTouchIcon: 0,
-    withAuthor: 0, withDateMarkup: 0, withStructuredData: 0,
-    withGA4: 0, withGTM: 0, withAnyAnalytics: 0,
-    withConsentBanner: 0, withResourceHints: 0,
-    thinPages: 0, trailingSlash: 0, noTrailingSlash: 0,
-    semRatioSum: 0, semRatioN: 0, emptyAnchorsTotal: 0,
-    pwaPages: 0, analyticsPages: 0, aeoPages: 0,
+    status2xx: 0,
+    status3xx: 0,
+    status4xx: 0,
+    status5xx: 0,
+    redirects: 0,
+    nonIndexable: 0,
+    withManifest: 0,
+    withServiceWorker: 0,
+    withThemeColor: 0,
+    withAppleTouchIcon: 0,
+    withAuthor: 0,
+    withDateMarkup: 0,
+    withStructuredData: 0,
+    withGA4: 0,
+    withGTM: 0,
+    withAnyAnalytics: 0,
+    withConsentBanner: 0,
+    withResourceHints: 0,
+    thinPages: 0,
+    trailingSlash: 0,
+    noTrailingSlash: 0,
+    semRatioSum: 0,
+    semRatioN: 0,
+    emptyAnchorsTotal: 0,
+    pwaPages: 0,
+    analyticsPages: 0,
+    aeoPages: 0,
   };
   for (const p of all) {
     const s = statusOf(p);
@@ -1369,7 +1774,10 @@ export function buildSiteAggregate(pages: PageIndex): Record<string, unknown> {
       c.aeoPages++;
       if (aeo.hasAuthorInfo || (typeof ee?.author === 'string' && (ee.author as string).trim())) c.withAuthor++;
       if (aeo.hasDatetimeMarkup || ee?.publishDate) c.withDateMarkup++;
-      if (typeof aeo.semanticHTMLRatio === 'number') { c.semRatioSum += aeo.semanticHTMLRatio as number; c.semRatioN++; }
+      if (typeof aeo.semanticHTMLRatio === 'number') {
+        c.semRatioSum += aeo.semanticHTMLRatio as number;
+        c.semRatioN++;
+      }
     }
     const sd = p.structuredData as { hasStructuredData?: boolean } | undefined;
     if (sd?.hasStructuredData) c.withStructuredData++;
@@ -1386,7 +1794,8 @@ export function buildSiteAggregate(pages: PageIndex): Record<string, unknown> {
     if (tech && (tech.preload || tech.prefetch || tech.dns_prefetch)) c.withResourceHints++;
     const wc = wordCountOf(p);
     if (typeof wc === 'number' && wc > 0 && wc < THRESHOLDS.CONTENT_MIN) c.thinPages++;
-    if (/\/$/.test(p.url)) c.trailingSlash++; else c.noTrailingSlash++;
+    if (/\/$/.test(p.url)) c.trailingSlash++;
+    else c.noTrailingSlash++;
     const at = p.anchorTextData as { emptyAnchors?: unknown } | undefined;
     if (Array.isArray(at?.emptyAnchors)) c.emptyAnchorsTotal += at!.emptyAnchors!.length;
     else if (typeof at?.emptyAnchors === 'number') c.emptyAnchorsTotal += at.emptyAnchors as number;
@@ -1397,10 +1806,27 @@ export function buildSiteAggregate(pages: PageIndex): Record<string, unknown> {
     statusCounts: { '2xx': c.status2xx, '3xx': c.status3xx, '4xx': c.status4xx, '5xx': c.status5xx },
     redirectingPages: c.redirects,
     nonIndexablePages: c.nonIndexable,
-    pwa: c.pwaPages ? { measuredOn: c.pwaPages, withManifest: c.withManifest, withServiceWorker: c.withServiceWorker, withThemeColor: c.withThemeColor, withAppleTouchIcon: c.withAppleTouchIcon } : undefined,
-    aeo: c.aeoPages ? { measuredOn: c.aeoPages, withAuthor: c.withAuthor, withDateMarkup: c.withDateMarkup, avgSemanticHTMLRatioPct: c.semRatioN ? Math.round(c.semRatioSum / c.semRatioN) : undefined } : undefined,
+    pwa: c.pwaPages
+      ? {
+          measuredOn: c.pwaPages,
+          withManifest: c.withManifest,
+          withServiceWorker: c.withServiceWorker,
+          withThemeColor: c.withThemeColor,
+          withAppleTouchIcon: c.withAppleTouchIcon,
+        }
+      : undefined,
+    aeo: c.aeoPages
+      ? {
+          measuredOn: c.aeoPages,
+          withAuthor: c.withAuthor,
+          withDateMarkup: c.withDateMarkup,
+          avgSemanticHTMLRatioPct: c.semRatioN ? Math.round(c.semRatioSum / c.semRatioN) : undefined,
+        }
+      : undefined,
     withStructuredData: c.withStructuredData,
-    analytics: c.analyticsPages ? { measuredOn: c.analyticsPages, withGA4: c.withGA4, withGTM: c.withGTM, withAnyAnalytics: c.withAnyAnalytics } : undefined,
+    analytics: c.analyticsPages
+      ? { measuredOn: c.analyticsPages, withGA4: c.withGA4, withGTM: c.withGTM, withAnyAnalytics: c.withAnyAnalytics }
+      : undefined,
     withConsentBanner: c.withConsentBanner,
     withResourceHints: c.withResourceHints,
     thinContentPages: c.thinPages,

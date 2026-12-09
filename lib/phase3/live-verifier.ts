@@ -31,6 +31,7 @@
 import { chromium } from 'playwright';
 import type { Browser, BrowserContext, Page } from 'playwright';
 import { AxeBuilder } from '@axe-core/playwright';
+import { parse as parseHtml } from 'node-html-parser';
 import { THRESHOLDS, DEFAULT_USER_AGENT, VIEWPORT, CRAWL_SETTINGS } from '../constants';
 import { PaginationAnalyzer } from '../analyzers/seo/pagination-analyzer';
 import { withTimeout } from '../crawler/resilience';
@@ -46,6 +47,7 @@ import {
 } from '../analyzers/seo/site-text-files-analyzer';
 import { isAgenticFinding } from '../analyzers/agentic/agentic-checks';
 import { isNeverRefuteCheckFinding } from '../analyzers/site-checks/site-checks-types';
+import { needsSri } from '../analyzers/security/sri-analyzer';
 import type { FindingKind } from '../types';
 
 // SSRF guard for the standalone --verify re-fetch: the report's example URLs are
@@ -177,7 +179,7 @@ export function parseReportFindings(md: string): ReportFinding[] {
     // LOW findings are live-checked too (all severities). They share the same
     // checker registry; the only severity-dependent behaviour is the fetch-budget
     // ordering in verifyReportLive, which fills high-severity sample URLs first.
-    const countM = headerLine.match(/affects\s+(\d+)\s+occurrence/);
+    const countM = headerLine.match(/affects\s+(\d+)\s+(?:occurrence|page)/);
     const count = countM ? parseInt(countM[1], 10) : 1;
     // Skip AI-discovered findings: they have no live checker, their example is
     // free-text evidence (no markdown link) so the URL scan would fall through
@@ -346,6 +348,8 @@ export interface LiveSignals {
   /** Form controls (text-like inputs / textarea / select) with no associated label,
    *  aria-label/-labelledby, or title. Under-observable (forms can hydrate) → confirm-only. */
   inputsWithoutLabel: number;
+  /** Visible fields named only by a placeholder ("Placeholder used instead of label"). */
+  inputsPlaceholderOnly: number;
   /** Duplicate hreflang values among `<link rel="alternate" hreflang>` in the head
    *  (same hreflang declared more than once). Server-rendered + stable. */
   duplicateHreflang: number;
@@ -441,6 +445,20 @@ export interface LiveSignals {
 function registrable(host: string): string {
   const parts = host.split('.');
   return parts.length <= 2 ? host : parts.slice(-2).join('.');
+}
+
+/** Absolute URLs of the `<script src>` without `integrity` in the served HTML. */
+function servedScriptsWithoutIntegrity(html: string, pageUrl: string): string[] {
+  const out: string[] = [];
+  for (const el of parseHtml(html).querySelectorAll('script[src]')) {
+    if (el.getAttribute('integrity')) continue;
+    try {
+      out.push(new URL(el.getAttribute('src') ?? '', pageUrl).href);
+    } catch {
+      /* unparseable src */
+    }
+  }
+  return out;
 }
 
 /**
@@ -654,8 +672,10 @@ async function captureOne(
     // `htmlSize`. Reliable (the document response always loads), unlike network
     // aggregates that a single light load under-triggers.
     let htmlBytes = 0;
+    let servedHtml = '';
     try {
-      htmlBytes = Buffer.byteLength(await response.text());
+      servedHtml = await response.text();
+      htmlBytes = Buffer.byteLength(servedHtml);
     } catch {
       /* body may be unavailable on some responses */
     }
@@ -729,25 +749,29 @@ async function captureOne(
         if (sensitive) selfPostGetForms++;
       }
 
-      let scriptsNoSri = 0;
+      // Script URLs without integrity; which of them need SRI is decided in Node by the
+      // analyzer's own `needsSri` (vendor loaders and the site's own hosts are exempt).
+      const scriptsWithoutIntegrity: string[] = [];
       for (const s of Array.from(document.querySelectorAll('script[src]'))) {
-        const src = s.getAttribute('src') ?? '';
-        let crossOrigin: boolean;
+        if (s.getAttribute('integrity')) continue;
         try {
-          crossOrigin = new URL(src, location.href).origin !== origin;
+          scriptsWithoutIntegrity.push(new URL(s.getAttribute('src') ?? '', location.href).href);
         } catch {
-          crossOrigin = false;
+          /* unparseable src */
         }
-        if (crossOrigin && !s.getAttribute('integrity')) scriptsNoSri++;
       }
 
       // Render-blocking head scripts (src, no async/defer) + classify third-party.
+      // Scripts added by other scripts are async by default and nomodule scripts never run
+      // in this browser, so neither blocks; the total prefers Chromium's own
+      // `renderBlockingStatus` (the analyzer's source) when the browser reports it.
       let renderBlockingTotal = 0;
       let renderBlockingThirdParty = 0;
       const head = document.head;
       if (head) {
         for (const s of Array.from(head.querySelectorAll('script[src]'))) {
-          if (s.hasAttribute('async') || s.hasAttribute('defer') || s.getAttribute('type') === 'module') continue;
+          const script = s as HTMLScriptElement;
+          if (script.async || script.defer || script.type === 'module' || script.hasAttribute('nomodule')) continue;
           renderBlockingTotal++;
           try {
             if (new URL(s.getAttribute('src') ?? '', location.href).origin !== origin) renderBlockingThirdParty++;
@@ -755,7 +779,16 @@ async function captureOne(
             /* ignore */
           }
         }
-        renderBlockingTotal += head.querySelectorAll('link[rel="stylesheet"]:not([media="print"])').length;
+        renderBlockingTotal += Array.from(head.querySelectorAll('link[rel="stylesheet"]')).filter((l) => {
+          const media = l.getAttribute('media');
+          return !media || window.matchMedia(media).matches;
+        }).length;
+        const timings = performance.getEntriesByType('resource') as (PerformanceEntry & {
+          renderBlockingStatus?: string;
+        })[];
+        if (timings.some((e) => typeof e.renderBlockingStatus === 'string')) {
+          renderBlockingTotal = timings.filter((e) => e.renderBlockingStatus === 'blocking').length;
+        }
       }
 
       let maxChildren = 0;
@@ -797,7 +830,11 @@ async function captureOne(
       // LCP-image preload: a `<link rel="preload" as="image">` (covers both
       // href and imagesrcset responsive preloads). The "LCP images not preloaded"
       // finding asks whether this exists.
-      const hasImagePreload = !!document.querySelector('link[rel~="preload" i][as="image" i]');
+      // A preloaded image, or an image the browser is told to fetch first (`fetchpriority=high`),
+      // both answer "LCP image not preloaded".
+      const hasImagePreload =
+        !!document.querySelector('link[rel~="preload" i][as="image" i]') ||
+        !!document.querySelector('img[fetchpriority="high" i]');
 
       // Privacy-policy links: href OR visible text mentions "privacy".
       let privacyLinkCount = 0;
@@ -840,9 +877,19 @@ async function captureOne(
       // <label for> points at its id. Skip hidden/button-like and unlabellable types.
       const SKIP_INPUT = ['hidden', 'submit', 'button', 'reset', 'image', 'checkbox', 'radio'];
       let inputsWithoutLabel = 0;
+      let inputsPlaceholderOnly = 0;
+      const HONEYPOT_NAME =
+        /(^|[\s_-])(hp|honeypot|honey[-_]?pot|bot[-_]?field|_?gotcha|ohnohoney|leave[-_]?blank)([\s_-]|$)/i;
       const controls = Array.from(document.querySelectorAll('input, textarea, select'));
       for (const el of controls) {
         if (el.tagName === 'INPUT' && SKIP_INPUT.includes((el.getAttribute('type') ?? 'text').toLowerCase())) continue;
+        // Like the analyzer: hidden fields and spam traps (named like one, or out of the tab
+        // order and moved off-screen) are not inputs a visitor fills in.
+        const rects = (el as HTMLElement).getClientRects();
+        if (rects.length === 0) continue;
+        if (HONEYPOT_NAME.test(`${el.getAttribute('name') ?? ''} ${el.getAttribute('id') ?? ''}`)) continue;
+        const r = rects[0]!;
+        if (el.getAttribute('tabindex') === '-1' && (r.right <= 0 || r.bottom <= 0)) continue;
         const id = el.getAttribute('id');
         const labelled =
           !!el.getAttribute('aria-label') ||
@@ -850,19 +897,28 @@ async function captureOne(
           !!el.getAttribute('title') ||
           !!el.closest('label') ||
           (!!id && !!document.querySelector(`label[for="${CSS.escape(id)}"]`));
-        if (!labelled) inputsWithoutLabel++;
+        if (labelled) continue;
+        // A placeholder-only field is its own finding ("Placeholder used instead of label").
+        if (el.getAttribute('placeholder')?.trim()) inputsPlaceholderOnly++;
+        else inputsWithoutLabel++;
       }
 
-      // Duplicate hreflang declarations in the head.
-      const hreflangs = Array.from(document.querySelectorAll('link[rel="alternate" i][hreflang]')).map((l) =>
-        (l.getAttribute('hreflang') ?? '').trim().toLowerCase(),
-      );
+      // Duplicate hreflang declarations in the head: the same (hreflang, URL) pair
+      // twice. One URL under several languages (`en-gb` + `x-default`) is valid.
       const seenHreflang = new Set<string>();
       let duplicateHreflang = 0;
-      for (const h of hreflangs) {
+      for (const l of Array.from(document.querySelectorAll('link[rel="alternate" i][hreflang]'))) {
+        const h = (l.getAttribute('hreflang') ?? '').trim().toLowerCase();
         if (!h) continue;
-        if (seenHreflang.has(h)) duplicateHreflang++;
-        else seenHreflang.add(h);
+        let href = l.getAttribute('href') ?? '';
+        try {
+          href = new URL(href, location.href).href;
+        } catch {
+          /* keep as written */
+        }
+        const key = `${h} ${href}`;
+        if (seenHreflang.has(key)) duplicateHreflang++;
+        else seenHreflang.add(key);
       }
 
       // Structured data: JSON-LD blocks + whether any declares a VideoObject.
@@ -964,9 +1020,7 @@ async function captureOne(
       // JSON-LD datePublished/dateModified.
       const hasFreshnessSignal =
         !!document.querySelector('time[datetime]') ||
-        !!document.querySelector(
-          'meta[property="article:published_time"], meta[property="article:modified_time"]',
-        ) ||
+        !!document.querySelector('meta[property="article:published_time"], meta[property="article:modified_time"]') ||
         ldBlocks.some((s) => /"date(Published|Modified)"\s*:/.test(s.textContent ?? ''));
 
       // Same-origin (internal) anchors — for the dead-end-page check. Also count
@@ -1016,7 +1070,7 @@ async function captureOne(
         emptyAnchorCount,
         inputsWithoutAutocomplete,
         selfPostGetForms,
-        scriptsNoSri,
+        scriptsWithoutIntegrity,
         maxChildren,
         jpgPngImages,
         modernImages,
@@ -1031,6 +1085,7 @@ async function captureOne(
         hasAuthorByline,
         inlineCssBytes,
         inputsWithoutLabel,
+        inputsPlaceholderOnly,
         duplicateHreflang,
         jsonLdBlocks,
         hasVideoObjectSchema,
@@ -1115,7 +1170,13 @@ async function captureOne(
       emptyAnchorCount: dom.emptyAnchorCount,
       inputsWithoutAutocomplete: dom.inputsWithoutAutocomplete,
       selfPostGetForms: dom.selfPostGetForms,
-      scriptsNoSri: dom.scriptsNoSri,
+      // The analyzer reads the served HTML (scripts a tag manager injects are not the page's
+      // markup); so does this check when the document body is available.
+      // Resolved and judged against the URL the page was served from (after redirects).
+      scriptsNoSri: (servedHtml
+        ? servedScriptsWithoutIntegrity(servedHtml, finalUrl)
+        : dom.scriptsWithoutIntegrity
+      ).filter((src) => needsSri(src, finalUrl)).length,
       maxChildren: dom.maxChildren,
       jpgPngImages: dom.jpgPngImages,
       modernImages: dom.modernImages,
@@ -1145,6 +1206,7 @@ async function captureOne(
       htmlLang: dom.htmlLang,
       inlineCssBytes: dom.inlineCssBytes,
       inputsWithoutLabel: dom.inputsWithoutLabel,
+      inputsPlaceholderOnly: dom.inputsPlaceholderOnly,
       duplicateHreflang: dom.duplicateHreflang,
       jsonLdBlocks: dom.jsonLdBlocks,
       hasSocialTags: dom.hasSocialTags,
@@ -1254,9 +1316,7 @@ async function captureWithRetry(
     }
     if (n < LIVE_NAV_ATTEMPTS) {
       if (verbose)
-        console.log(
-          `  … retry ${n}/${LIVE_NAV_ATTEMPTS - 1} for ${url} (${liveFetchErrors.get(url) ?? 'unknown'})`,
-        );
+        console.log(`  … retry ${n}/${LIVE_NAV_ATTEMPTS - 1} for ${url} (${liveFetchErrors.get(url) ?? 'unknown'})`);
       await sleep(LIVE_NAV_BACKOFF_MS * n);
     }
   }
@@ -2187,12 +2247,18 @@ const CHECKERS: LiveChecker[] = [
       /inputs?.*missing label|missing label|placeholder used instead of label|placeholder as [^.]*label|labels? are missing|(field|input|control)s?[^.]*lack[^.]*label/.test(
         t,
       ),
-    check: (s) =>
-      presentOrUnsure(
-        s.inputsWithoutLabel > 0,
-        `${s.inputsWithoutLabel} form control(s) with no associated label`,
-        'no unlabelled form controls at load — forms may hydrate; not dropping',
-      ),
+    check: (s, f) =>
+      /placeholder/i.test(f.title)
+        ? presentOrUnsure(
+            s.inputsPlaceholderOnly > 0,
+            `${s.inputsPlaceholderOnly} form control(s) named only by a placeholder`,
+            'no placeholder-only form controls at load — forms may hydrate; not dropping',
+          )
+        : presentOrUnsure(
+            s.inputsWithoutLabel > 0,
+            `${s.inputsWithoutLabel} form control(s) with no associated label`,
+            'no unlabelled form controls at load — forms may hydrate; not dropping',
+          ),
   },
   {
     // Inline CSS bytes vs the analyzer's warning threshold. Confirm-only: more
@@ -2270,9 +2336,7 @@ const CHECKERS: LiveChecker[] = [
     kind: 'noscript',
     match: (t) => /noscript fallback|no noscript/.test(t),
     check: (s) =>
-      s.hasNoscript
-        ? refuted('a <noscript> element is present')
-        : confirmed('no <noscript> fallback in the document'),
+      s.hasNoscript ? refuted('a <noscript> element is present') : confirmed('no <noscript> fallback in the document'),
   },
   {
     // "Videos without poster image" — confirm-only (videos can lazy-mount, so
@@ -2344,7 +2408,8 @@ const CHECKERS: LiveChecker[] = [
     // "Skipped heading level" / "incorrect h tags structure" — heading sequence is
     // server-rendered, so confirm AND refute.
     kind: 'skipped-heading',
-    match: (t) => /skipped heading|incorrect h tags? structure|heading.*level.*(skip|missing)|preceding tag h\d/.test(t),
+    match: (t) =>
+      /skipped heading|incorrect h tags? structure|heading.*level.*(skip|missing)|preceding tag h\d/.test(t),
     check: (s) =>
       s.hasHeadingSkip
         ? confirmed('a heading level is skipped (e.g. h1→h3)')
@@ -2625,10 +2690,7 @@ const CHECKERS: LiveChecker[] = [
         t,
       ),
     check: () =>
-      unverifiable(
-        'cross-page / site-wide aggregate — needs the whole crawl, not a single live page',
-        'site-level',
-      ),
+      unverifiable('cross-page / site-wide aggregate — needs the whole crawl, not a single live page', 'site-level'),
   },
 ];
 
@@ -3175,11 +3237,35 @@ const TITLE_STOPWORDS = new Set([
 /**
  * First non-trivial word (≥4 chars, not a stopword) shared by two titles, or
  * null when they share none. Pure → unit-tested. The match is the live evidence
- * that two pages still compete for the same keyword in their titles.
+ * that two pages still compete for the same keyword in their titles. Like the
+ * analyzer, the brand is not a keyword: a title segment both titles carry
+ * ("| Acme - Property Software") and the words of the site's host are ignored.
  */
-export function sharedTitleKeyword(a: string, b: string): string | null {
+export function sharedTitleKeyword(a: string, b: string, host?: string): string | null {
+  const segments = (s: string) =>
+    s
+      .toLowerCase()
+      .split(/\s+[|–—:-]\s+/)
+      .map((x) => x.trim())
+      .filter(Boolean);
+  const segB = new Set(segments(b));
+  const common = new Set(segments(a).filter((x) => segB.has(x)));
+  const hostWords = new Set(
+    (host ?? '')
+      .toLowerCase()
+      .replace(/^www\./, '')
+      .split('.')
+      .slice(0, -1)
+      .flatMap((label) => label.split('-')),
+  );
   const toks = (s: string): Set<string> =>
-    new Set((s.toLowerCase().match(/[a-z0-9]{4,}/g) ?? []).filter((w) => !TITLE_STOPWORDS.has(w)));
+    new Set(
+      segments(s)
+        .filter((x) => !common.has(x))
+        .join(' ')
+        .match(/[a-z0-9]{4,}/g)
+        ?.filter((w) => !TITLE_STOPWORDS.has(w) && !hostWords.has(w)) ?? [],
+    );
   const tb = toks(b);
   for (const w of toks(a)) if (tb.has(w)) return w;
   return null;
@@ -3213,7 +3299,13 @@ async function verifyKeywordCannibalisation(
     fetchLight(browser, f.exampleUrls[1], timeoutMs),
   ]);
   if (!a || !b) return unverifiable('could not load both example pages');
-  const shared = sharedTitleKeyword(onH1 ? a.h1 : a.title, onH1 ? b.h1 : b.title);
+  let host: string | undefined;
+  try {
+    host = new URL(f.exampleUrls[0]).hostname;
+  } catch {
+    host = undefined;
+  }
+  const shared = sharedTitleKeyword(onH1 ? a.h1 : a.title, onH1 ? b.h1 : b.title, host);
   return shared
     ? confirmed(`2 cited pages still share the ${label} keyword "${shared}"`)
     : unverifiable(

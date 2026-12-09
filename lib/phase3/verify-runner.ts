@@ -205,7 +205,7 @@ async function runOfflineVerification(artifacts: AuditArtifacts, state: Resolved
   // Stage 1 — deterministic. Verify over exactly the set the main report
   // rendered (post LLM-suppression). `loadSiteData` adds the link graph + robots
   // + sitemap (from incoming-links/metadata) so site-level findings are checkable.
-  const baseDetails = preparedDetails(artifacts, state.suppressed, state.selection.checks);
+  const baseDetails = preparedDetails(artifacts, state.suppressed, state.selection.checks, state.selection.sections);
   const site = loadSiteData(artifacts.runDir, pages) ?? undefined;
   const summary = verifyDetails(baseDetails, pages, site);
   for (const message of summary.refuted) {
@@ -731,7 +731,7 @@ async function runLiveVerification(artifacts: AuditArtifacts, state: ResolvedSta
   // URLs) — NOT just the findings the curated report renders as blocks (capped per
   // section). This is what lets the live pass confirm far more than the dozen-odd
   // per section the PDF shows, shrinking the "unverified" remainder.
-  const baseDetails = preparedDetails(artifacts, state.suppressed, state.selection.checks);
+  const baseDetails = preparedDetails(artifacts, state.suppressed, state.selection.checks, state.selection.sections);
   const findings = findingsFromDetails(baseDetails);
 
   console.log(

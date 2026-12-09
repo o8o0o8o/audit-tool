@@ -12,25 +12,39 @@ import { nextjsOverrideFor, isNextjsAudit } from '../../scoring/nextjs-recommend
 import { ScoreCalculator } from '../../scoring/score-calculator';
 import { extractComparisonLabels } from '../comparison-helpers';
 import { isVisualFinding } from '../../phase2/categorize';
+import { consolidateFindings } from '../../phase2/consolidate';
+import { countUnit } from '../../phase2/finding-reach';
+import { auditedHost, siteNextjsFingerprints } from '../../phase2/nextjs-fingerprint';
+import { isAgenticFinding } from '../../analyzers/agentic/agentic-checks';
 import type { ReportSectionData, AnalysisDetail, FixRecommendation, ComparisonData } from '../../types';
 
 export const NO_UI_ISSUES_TEXT = 'No UI issues found';
 
 /**
- * The "No UI issues found" line with what the visual check looked for. A platform public scan
- * (`jsonData.publicProfile`) shows only the headline: no CLI flag, no list of checks.
+ * What the visual check looks for, in the reader's words: the media and text
+ * checks, the layout checks and the click probes.
  */
-export function noUiIssuesHtml(jsonData: Record<string, unknown>, opts: { flag: boolean }): string {
+export const VISUAL_CHECK_SCOPE =
+  'broken images or media, unrendered template text, placeholder copy, garbled characters, clipped or overlapping text, stretched images, links to missing sections, repeated list entries, large empty areas, pages that scroll sideways, and menus, tabs, buttons or site search that did not respond when clicked';
+
+/**
+ * The "No UI issues found" line with what the visual check looked for. A platform public scan
+ * (`jsonData.publicProfile`) shows only the headline. No command-line flag: the report is for the
+ * site owner (docs/report-rules.md §0).
+ */
+export function noUiIssuesHtml(jsonData: Record<string, unknown>): string {
   if (jsonData.publicProfile === true) return `<strong>${NO_UI_ISSUES_TEXT}</strong>`;
-  const check = opts.flag ? 'The visual check (<code>--visual</code>)' : 'The visual check';
-  return `<strong>${NO_UI_ISSUES_TEXT}.</strong> ${check} found no broken images or media, unrendered template text, placeholder copy, garbled characters or clipped text.`;
+  return `<strong>${NO_UI_ISSUES_TEXT}.</strong> The visual check found no ${escapeHtml(VISUAL_CHECK_SCOPE)}.`;
 }
 
 /** Empty-state note shown when the `--visual` check ran and raised nothing, so a clean result reads as checked. */
-export function getVisualNote(jsonData: Record<string, unknown>, details: Iterable<[string, { kind?: unknown }]>): string {
+export function getVisualNote(
+  jsonData: Record<string, unknown>,
+  details: Iterable<[string, { kind?: unknown }]>,
+): string {
   if (jsonData.visual !== true) return '';
   for (const [m, d] of details) if (isVisualFinding(m, d.kind)) return '';
-  return `<div class="visual-check-note" style="border:1px solid var(--color-success);border-radius:var(--radius-lg);padding:10px 14px;margin-bottom:16px;font-size:var(--font-size-sm);">${noUiIssuesHtml(jsonData, { flag: true })}</div>`;
+  return `<div class="visual-check-note" style="border:1px solid var(--color-success);border-radius:var(--radius-lg);padding:10px 14px;margin-bottom:16px;font-size:var(--font-size-sm);">${noUiIssuesHtml(jsonData)}</div>`;
 }
 
 /** Shared inline script for issue table filtering/expanding (used in both main and comparison reports) */
@@ -115,7 +129,7 @@ const SEVERITY_STYLES: Record<string, { bg: string; text: string; dot: string }>
 function countBySeverity(issues: { detail: { severity: string } }[]) {
   const counts = { critical: 0, high: 0, medium: 0, low: 0 };
   for (const issue of issues) {
-    const sev = issue.detail.severity as keyof typeof counts;
+    const sev = String(issue.detail.severity).toLowerCase() as keyof typeof counts;
     if (sev in counts) counts[sev]++;
   }
   return counts;
@@ -132,24 +146,41 @@ interface IssueEntry {
 }
 
 /**
- * The rows of the Issues table: numeric variants merged, crawler errors and
- * zero-count findings dropped. Shared with the panel header so its counts match the table.
+ * The findings the report lists: numeric variants merged (e.g. "Element with
+ * too many children (87)" / "(65)" become one row with the summed count and
+ * merged examples), then the same problem reported by several checks folded
+ * into one entry, as in the Phase 2 report (`consolidateFindings`). Scores are
+ * not recomputed from it: they count every raw finding.
  */
-function collectIssues(jsonData: Record<string, unknown>): { issues: IssueEntry[]; details: Record<string, AnalysisDetail> } {
-  // Group numeric-variant findings (e.g. "Element with too many children (87)"
-  // / "(65)") into one row with the summed count and merged examples, instead
-  // of one row per variant.
-  const details = mergeNumericVariants(extractDetails(jsonData));
+export function reportDetails(jsonData: Record<string, unknown>): Record<string, AnalysisDetail> {
+  return consolidateFindings(mergeNumericVariants(extractDetails(jsonData)));
+}
+
+/**
+ * Set on `jsonData` by the HTML report when it renders the Agentic Browsing
+ * block: agentic findings are then listed there and left out of the Issues table.
+ */
+export const AGENTIC_SHOWN_APART = 'agenticShownApart';
+
+/**
+ * The rows of the Issues table: {@link reportDetails} without crawler errors,
+ * zero-count findings and (when the Agentic Browsing block lists them) agentic
+ * findings. Shared with the panel header so its counts match the table.
+ */
+function collectIssues(jsonData: Record<string, unknown>): {
+  issues: IssueEntry[];
+  details: Record<string, AnalysisDetail>;
+} {
+  const details = reportDetails(jsonData);
+  const agenticApart = jsonData[AGENTIC_SHOWN_APART] === true;
   const fixes = ScoreCalculator.getFixRecommendations();
-  const isNextjs = isNextjsAudit(
-    (jsonData.repoAnalysis as { framework?: string } | undefined)?.framework,
-    Object.values(details).flatMap((d) => d.examples ?? []),
-  );
+  const isNextjs = reportIsNextjs(jsonData, details);
 
   // Build issue list
   const issues: IssueEntry[] = [];
   for (const [key, detail] of Object.entries(details)) {
     if (isCrawlerError(key)) continue;
+    if (agenticApart && isAgenticFinding(key.replace(/<[^>]*>/g, ''), detail.kind)) continue;
     const count = detail.count ?? detail.examples?.length ?? 0;
     if (count === 0) continue;
 
@@ -171,6 +202,21 @@ function collectIssues(jsonData: Record<string, unknown>): { issues: IssueEntry[
   }
 
   return { issues, details };
+}
+
+/**
+ * Next.js fix advice: the `--repo` framework, else the Next.js build fingerprint in the
+ * findings' examples, counted only on the audited site (a Next.js-built embed is not the site).
+ */
+function reportIsNextjs(jsonData: Record<string, unknown>, details: Record<string, AnalysisDetail>): boolean {
+  const pages = (jsonData.pageData as { pages?: Record<string, unknown> } | undefined)?.pages ?? {};
+  return isNextjsAudit(
+    (jsonData.repoAnalysis as { framework?: string } | undefined)?.framework,
+    siteNextjsFingerprints(
+      Object.values(details).flatMap((d) => d.examples ?? []),
+      auditedHost(Object.keys(pages)),
+    ),
+  );
 }
 
 /** Severity counts of the Issues table rows (what the reader sees, not the raw scoring summary). */
@@ -214,7 +260,7 @@ function getIssuesDetail(data: ReportSectionData) {
         </div>
       </div>
 
-      ${visualNote}${counts.critical > 0 ? `<div style="background:var(--color-error-bg);border:1px solid var(--color-error-border);border-radius:var(--radius-lg);padding:10px 14px;margin-bottom:16px;font-size:var(--font-size-sm);color:var(--color-error-text);"><strong>${counts.critical} critical issue${counts.critical > 1 ? 's' : ''}</strong> require immediate attention.</div>` : ''}
+      ${visualNote}${counts.critical > 0 ? `<div style="background:var(--color-error-bg);border:1px solid var(--color-error-border);border-radius:var(--radius-lg);padding:10px 14px;margin-bottom:16px;font-size:var(--font-size-sm);color:var(--color-error-text);"><strong>${counts.critical} critical issue${counts.critical > 1 ? 's' : ''}</strong> ${counts.critical > 1 ? 'require' : 'requires'} immediate attention.</div>` : ''}
 
       <table class="issues-table" style="table-layout:fixed;width:100%;">
         <colgroup>
@@ -304,7 +350,7 @@ function renderIssueDetail(
     examples.length > 0
       ? `
     <div>
-      <div style="font-size:var(--font-size-xs);font-weight:var(--font-weight-semibold);color:var(--color-text-muted);margin-bottom:4px;">Affected pages (${count})</div>
+      <div style="font-size:var(--font-size-xs);font-weight:var(--font-weight-semibold);color:var(--color-text-muted);margin-bottom:4px;">${countUnit(detail) === 'pages' ? 'Affected pages' : 'Occurrences'} (${count})</div>
       <div style="display:flex;flex-direction:column;gap:2px;">
         ${renderExpandableList(
           examples,
@@ -339,14 +385,11 @@ interface ComparisonIssueEntry extends IssueEntry {
 }
 
 function getComparisonIssuesDetail(jsonData: Record<string, unknown>, comparison: ComparisonData) {
-  const originDetails = mergeNumericVariants(extractDetails(jsonData));
-  const compareDetails = mergeNumericVariants(extractDetails(comparison.compareJsonData));
+  const originDetails = reportDetails(jsonData);
+  const compareDetails = reportDetails(comparison.compareJsonData);
 
   const fixes = ScoreCalculator.getFixRecommendations();
-  const isNextjs = isNextjsAudit(
-    (jsonData.repoAnalysis as { framework?: string } | undefined)?.framework,
-    Object.values(originDetails).flatMap((d) => d.examples ?? []),
-  );
+  const isNextjs = reportIsNextjs(jsonData, originDetails);
 
   // Merge issues from both origins
   const allKeys = new Set([...Object.keys(originDetails), ...Object.keys(compareDetails)]);

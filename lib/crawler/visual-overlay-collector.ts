@@ -272,13 +272,26 @@ export async function collectVisualOverlays(
             'input:not([type="hidden"]):not([type="submit"]):not([type="button"]), select, textarea',
           ),
         )) {
+          // Hidden fields and honeypots are not boxed (the analyzer skips them too).
+          if (!visible(input)) continue;
+          if (
+            /(^|[\s_-])(hp|honeypot|honey[-_]?pot|bot[-_]?field|_?gotcha|ohnohoney|leave[-_]?blank)([\s_-]|$)/i.test(
+              `${input.getAttribute('name') ?? ''} ${input.getAttribute('id') ?? ''}`,
+            )
+          )
+            continue;
+          const box = input.getBoundingClientRect();
+          if (input.getAttribute('tabindex') === '-1' && (box.right <= 0 || box.bottom <= 0)) continue;
           const id = input.getAttribute('id');
           const hasLabel =
             (id && document.querySelector(`label[for="${CSS.escape(id)}"]`)) ||
             input.closest('label') ||
             input.getAttribute('aria-label') ||
-            input.getAttribute('aria-labelledby');
-          if (!hasLabel) add('form-label', input, 'no label');
+            input.getAttribute('aria-labelledby') ||
+            input.getAttribute('title');
+          // A placeholder-only field is boxed as such ("Placeholder used instead of label").
+          if (!hasLabel)
+            add('form-label', input, input.getAttribute('placeholder')?.trim() ? 'placeholder only' : 'no label');
           const type = (input.getAttribute('type') ?? 'text').toLowerCase();
           if (
             input.tagName === 'INPUT' &&

@@ -1,25 +1,19 @@
 /**
- * Score-impact estimation for the curated report.
+ * Score-impact figures for the curated report.
  *
- * Turns the five measured category scores (from the scoring layer) into a
- * "clear path to improve the scores": each category section header shows
- * `current → projected if addressed`, and each finding is annotated with the
- * rough number of points fixing it would recover in its category.
+ * Each category section header shows its current 0–100 score; the SEO header
+ * also shows the score once the section's scored issues are fixed
+ * (`current → projected`), and each finding that counts toward SEO or
+ * Technical shows the points fixing it is worth (`+N pts`). Both come from
+ * re-running the scoring formula without the findings concerned, so they agree
+ * with the score itself. Performance, Accessibility and Security are means of
+ * per-page measurements (Core Web Vitals, accessibility scans, security
+ * headers) that fixing one finding does not change in a way the report can
+ * compute, so they carry no projection and no per-finding points.
  *
- * Why a dedicated classifier here instead of reusing `classifyIssue` from the
- * scoring catalog: that catalog's *category* field is unreliable for newer /
- * uncatalogued findings — it routes "Missing Permissions-Policy header" to SEO
- * and "Third-party cookies without consent" to Performance via a severity-only
- * fallback. Attributing a security header to the SEO score would be actively
- * misleading in a client deliverable, so we keep an explicit keyword map for
- * the *scored* categories and own its correctness.
- *
- * The projection is an estimate, not a guarantee: only SEO and Technical are
- * literal functions of the findings (URL-pass ratio over error-tier issues);
- * Performance, Accessibility and Security are computed from continuous per-page
- * metrics (CWV / axe / Observatory), so "fix this finding → +N pts" is a
- * reasoned approximation of resolving the *class* of problem it represents. The
- * report labels every number with `~` and explains the method in Methodology.
+ * `scoredCategoryOf` is a keyword classifier kept for routing checks; the
+ * figures use the scoring catalog's own classification (`scoredFindings` in
+ * `lib/scoring/score-calculator.ts`), the one the score is computed with.
  */
 
 /** The five categories the scoring layer actually produces a 0–100 score for. */
@@ -27,16 +21,16 @@ export type ScoredCategory = 'seo' | 'performance' | 'accessibility' | 'security
 
 export interface CategoryStatus {
   current: number;
-  /** Score we'd expect once the section's issues are addressed (estimate). */
+  /** Score once the section's scored issues are fixed; `current` when it cannot be computed. */
   projected: number;
-  /** projected − current, rounded. 0 when the category is already at ceiling. */
+  /** projected − current. 0 when nothing can be computed or the category is at ceiling. */
   gain: number;
 }
 
 export interface ScoreImpact {
   /** Per-category current/projected, only for categories with a finite score. */
   categories: Partial<Record<ScoredCategory, CategoryStatus>>;
-  /** message → { category, points } — only findings worth ≥1 point. */
+  /** report finding → { category, points } — only SEO / Technical findings worth ≥1 point. */
   findingLift: Map<string, { category: ScoredCategory; points: number }>;
 }
 
@@ -197,92 +191,78 @@ export function scoredCategoryOf(message: string): ScoredCategory {
   return 'technical';
 }
 
-// ─── Weighting ────────────────────────────────────────────────────────────────
+// ─── Formula re-run ───────────────────────────────────────────────────────────
 
-const SEVERITY_WEIGHT: Record<string, number> = {
-  critical: 1.0,
-  high: 0.6,
-  medium: 0.3,
-  low: 0.12,
-};
-
-/** Severities we expect a team to actually resolve — drive the projection. */
-const RECOVERABLE = new Set(['critical', 'high', 'medium']);
-
-function severityWeight(severity: string | undefined): number {
-  return SEVERITY_WEIGHT[(severity ?? 'medium').toLowerCase()] ?? 0.2;
+/** One raw finding the SEO or Technical score is built from (`scoredFindings`). */
+export interface ScoredInput {
+  title: string;
+  category: 'seo' | 'technical';
+  /** What it multiplies its category's 0–1 score by. */
+  factor: number;
 }
 
-/** Broad issues weigh more, with diminishing returns (1× … 2×). */
-function breadthFactor(count: number): number {
-  return 1 + Math.min(1, Math.log2(1 + Math.max(0, count)) / 6);
+export interface ScoreImpactInput {
+  /** The category scores the report shows. */
+  categoryScores: Record<string, number> | undefined;
+  /** The formula's inputs: every Error-tier SEO / Technical raw finding the report's score counts. */
+  scored: ScoredInput[];
+  /** Report finding → the raw finding titles it stands for (merged variants, folded duplicates). */
+  sources: Record<string, string[]>;
+  /** Report findings listed in the section that shows each category's projection. */
+  sectionFindings?: Partial<Record<ScoredCategory, string[]>>;
 }
 
-function findingWeight(severity: string | undefined, count: number): number {
-  return severityWeight(severity) * breadthFactor(count || 1);
-}
-
-interface FindingLike {
-  severity?: string;
-  count?: number;
+/** Product of the factors of `category`'s scored findings, leaving out `without`. */
+function product(scored: ScoredInput[], category: string, without: ReadonlySet<string>): number {
+  let p = 1;
+  for (const f of scored) if (f.category === category && !without.has(f.title)) p *= f.factor;
+  return p;
 }
 
 /**
- * Build the score-impact model from the measured category scores and the
- * report's working finding set.
+ * Build the score-impact model by re-running the scoring formula.
  *
- * For each category with a finite score < 100:
- *   gap          = 100 − current
- *   denom        = Σ weight over ALL findings in the category (every severity)
- *   liftₓ        = gap · weightₓ / denom            (per finding)
- *   projected    = current + Σ liftₓ over recoverable (critical/high/medium)
+ * SEO and Technical are `100 × Π factor` over their Error-tier findings, so
+ * what fixing a finding is worth is exact: the score with that finding's raw
+ * findings left out, minus the score with them. A finding with no scored raw
+ * finding (a warning, a notice, another category) gets no chip. A section's
+ * projection is the score with every scored finding listed in it left out.
  *
- * Leaving the low-severity long tail in the denominator but out of the
- * projected sum keeps `projected` below 100 — honest about residual debt you
- * won't realistically clear. Per-finding `liftₓ` and the projected gain stay
- * internally consistent (they share one denominator).
+ * Performance, Accessibility and Security are means of per-page measurements;
+ * removing a finding does not change them, so they show their current score
+ * only: no projection, no per-finding points.
+ *
+ * The change the formula measures is added to the score the report shows, so a
+ * run scored by older code still gets consistent figures.
  */
-export function buildScoreImpact(
-  categoryScores: Record<string, number> | undefined,
-  details: Record<string, FindingLike>,
-): ScoreImpact {
+export function buildScoreImpact(input: ScoreImpactInput): ScoreImpact {
   const out: ScoreImpact = { categories: {}, findingLift: new Map() };
+  const { categoryScores, scored, sources } = input;
   if (!categoryScores) return out;
+  const none = new Set<string>();
 
-  // Group findings by scored category, retaining per-finding weight.
-  const grouped = new Map<ScoredCategory, Array<{ message: string; severity?: string; weight: number }>>();
-  for (const [message, detail] of Object.entries(details)) {
-    const cat = scoredCategoryOf(message);
-    const weight = findingWeight(detail.severity, detail.count ?? 1);
-    const list = grouped.get(cat) ?? [];
-    list.push({ message, severity: detail.severity, weight });
-    grouped.set(cat, list);
-  }
-
-  for (const [cat, findings] of grouped) {
+  for (const cat of Object.keys(LABELS) as ScoredCategory[]) {
     const current = categoryScores[cat];
     if (typeof current !== 'number' || !Number.isFinite(current)) continue;
-    const gap = Math.max(0, 100 - current);
-    const denom = findings.reduce((s, f) => s + f.weight, 0);
-    if (gap <= 0 || denom <= 0) {
-      // Already at ceiling (or no weighted findings): record status, no lift.
-      out.categories[cat] = { current: Math.round(current), projected: Math.round(current), gain: 0 };
-      continue;
+    const shown = Math.round(current);
+    let projected = shown;
+    if (cat === 'seo' || cat === 'technical') {
+      const fixed = new Set((input.sectionFindings?.[cat] ?? []).flatMap((m) => sources[m] ?? [m]));
+      const delta = 100 * (product(scored, cat, fixed) - product(scored, cat, none));
+      projected = Math.min(100, Math.max(shown, Math.round(current + delta)));
     }
+    out.categories[cat] = { current: shown, projected, gain: projected - shown };
+  }
 
-    let recoveredGain = 0;
-    for (const f of findings) {
-      const liftRaw = (gap * f.weight) / denom;
-      if (RECOVERABLE.has((f.severity ?? 'medium').toLowerCase())) recoveredGain += liftRaw;
-      const points = Math.round(liftRaw);
-      if (points >= 1) out.findingLift.set(f.message, { category: cat, points });
+  for (const [message, raw] of Object.entries(sources)) {
+    const without = new Set(raw);
+    let best: { category: ScoredCategory; points: number } | null = null;
+    for (const cat of ['seo', 'technical'] as const) {
+      if (!out.categories[cat] || !scored.some((f) => f.category === cat && without.has(f.title))) continue;
+      const points = Math.round(100 * (product(scored, cat, without) - product(scored, cat, none)));
+      if (points >= 1 && (!best || points > best.points)) best = { category: cat, points };
     }
-    const projected = Math.min(99, Math.round(current + recoveredGain));
-    out.categories[cat] = {
-      current: Math.round(current),
-      projected,
-      gain: Math.max(0, projected - Math.round(current)),
-    };
+    if (best) out.findingLift.set(message, best);
   }
 
   return out;
@@ -291,14 +271,13 @@ export function buildScoreImpact(
 // ─── Rendering helpers ────────────────────────────────────────────────────────
 
 /**
- * The ` — Security 44/100 → ~58 · Technical 100/100` suffix for a section
- * header, built from the distinct scored categories present in that section.
+ * The ` — SEO 60/100 → 80 · Security 44/100` suffix for a section header,
+ * built from the distinct scored categories present in that section.
  * Categories are ordered by improvement headroom (biggest gain first) so the
  * actionable score leads. Returns '' when no category has a known score.
  */
 export function sectionScoreSuffix(categories: ScoredCategory[], impact: ScoreImpact): string {
   const seen = new Set<ScoredCategory>();
-  const entries: CategoryStatus[] = [];
   const ordered: Array<{ cat: ScoredCategory; status: CategoryStatus }> = [];
   for (const cat of categories) {
     if (seen.has(cat)) continue;
@@ -306,21 +285,20 @@ export function sectionScoreSuffix(categories: ScoredCategory[], impact: ScoreIm
     const status = impact.categories[cat];
     if (!status) continue;
     ordered.push({ cat, status });
-    entries.push(status);
   }
   if (ordered.length === 0) return '';
   ordered.sort((a, b) => b.status.gain - a.status.gain || a.status.current - b.status.current);
 
   const parts = ordered.map(({ cat, status }) => {
     const base = `${categoryLabel(cat)} ${status.current}/100`;
-    return status.gain >= 1 ? `${base} → ~${status.projected}` : base;
+    return status.gain >= 1 ? `${base} → ${status.projected}` : base;
   });
   return `  —  ${parts.join(' · ')}`;
 }
 
-/** Inline header chip for a single finding, e.g. `+~8 pts to Security`. */
+/** Inline header chip for a single finding, e.g. `+8 pts to SEO`. */
 export function findingLiftChip(message: string, impact: ScoreImpact): string | null {
   const lift = impact.findingLift.get(message);
   if (!lift) return null;
-  return `+~${lift.points} ${lift.points === 1 ? 'pt' : 'pts'} to ${categoryLabel(lift.category)}`;
+  return `+${lift.points} ${lift.points === 1 ? 'pt' : 'pts'} to ${categoryLabel(lift.category)}`;
 }

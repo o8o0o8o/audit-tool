@@ -13,8 +13,10 @@ import path from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { templateKey } from '../../leads/page-selector';
 import { categorize } from '../../phase2/categorize';
+import { consolidateFindings } from '../../phase2/consolidate';
 import { deriveCode, findingId } from '../finding-codes';
 import { pgSafe } from '../pg-safe';
+import { computePageCounts } from '../../utils/page-counts';
 import { computeScanQuality, wasRead } from '../scan-quality';
 import { SiteDocument, type Finding } from '../site';
 import { MODEL_VERSION } from '../version';
@@ -200,7 +202,10 @@ export function buildAuditModel(input: BuildInput, source?: RunSource): SiteDocu
   const blocked = scanQuality.state === 'blocked';
 
   // ── Findings ───────────────────────────────────────────────────────────────
-  const details = (analysis.details ?? {}) as Record<string, Json>;
+  const rawDetails = (analysis.details ?? {}) as Record<string, Json>;
+  // The same problem reported by several checks is one finding, as in both reports
+  // (docs/report-rules.md §5). Scores were computed from the raw findings and are kept as they are.
+  const details = consolidateFindings(rawDetails as Record<string, Json & { severity: string }>);
   const findings: Finding[] = [];
   const seen = new Set<string>();
   for (const [title, d] of Object.entries(details)) {
@@ -276,7 +281,7 @@ export function buildAuditModel(input: BuildInput, source?: RunSource): SiteDocu
       return [bot, !rule ? 'not set' : (rule.disallow ?? []).includes('/') ? 'disallowed' : 'allowed'];
     }),
   );
-  const titles = Object.keys(details).join('\n');
+  const titles = Object.keys(rawDetails).join('\n');
   // The run stores the llms.txt result only as a finding (missing / invalid). Without one the check
   // may have passed, been off (--no-agentic), or its fetch may have failed: not known, so null,
   // unless the run recorded the result (`metadata.aeo.llmsTxt`).
@@ -556,7 +561,13 @@ export function buildAuditModel(input: BuildInput, source?: RunSource): SiteDocu
     fieldMetrics,
     robots: { sitemaps: (metadata.robots?.sitemaps ?? []) as string[], userAgents: Object.keys(ua) },
     sitemaps: { total: typeof metadata.sitemaps?.total === 'number' ? metadata.sitemaps.total : null },
-    pages: { crawled: pages.length, ok: okPages.length },
+    // Pages crawled as every report counts them: loaded pages, error responses included; redirect
+    // sources and non-HTML files are records of a URL, not pages. The platform's progress count
+    // (processed + skipped) is URLs processed, a different number.
+    pages: {
+      crawled: computePageCounts(Object.fromEntries(pages.map((p) => [p.url, p])), {}).crawled,
+      ok: okPages.length,
+    },
     leadScan: ls
       ? {
           cap: ls.cap ?? null,

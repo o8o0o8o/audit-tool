@@ -18,19 +18,22 @@ import * as path from 'path';
 import * as zlib from 'zlib';
 import { SCORING, THRESHOLDS, isFindingKind } from '../constants';
 import type { VisualOverlays, OverlayItem, OverlayRect } from '../crawler/visual-overlay-collector';
-import { compareExamplesWorstFirst, formatBytes } from '../utils';
+import { compareExamplesWorstFirst, formatBytes, stripIssueSeverity } from '../utils';
 import { renderMarkdownToPdf } from '../reports/pdf-renderer';
 import { pdfRequested } from '../reports/pdf-policy';
-import { ScoreCalculator } from '../scoring/score-calculator';
+import { ScoreCalculator, scoredFindings, type ScoredFinding } from '../scoring/score-calculator';
 import { classifyIssue, isCataloguedErrorTier } from '../scoring/seo-catalog';
 import { nextjsOverrideFor, isNextjsAudit } from '../scoring/nextjs-recommendations';
-import type { FindingKind, FixRecommendation } from '../types';
+import type { AnalysisDetail, FindingKind, FixRecommendation } from '../types';
 import { normalizeMessage as _normalizeMessage, normalizeMessageForLookup } from '../utils/finding-id';
 import { VISUAL_FINDING_MESSAGES, categorize, isVisualFinding, type Section } from './categorize';
 import { auditTypeLabel, matchesChecks, type CheckName } from '../presets';
 import { benchmarkFor } from './benchmarks';
+import { countLabel } from './finding-reach';
+import { VISUAL_CHECK_SCOPE } from '../reports/sections/issues-detail';
+import { siteNextjsFingerprints } from './nextjs-fingerprint';
 import { mergeNumericVariants } from '../scoring/merge-variants';
-import { consolidateFindings, findingGroupKey } from './consolidate';
+import { consolidateFindings, consolidateFindingsTraced, findingGroupKey } from './consolidate';
 import {
   buildScoreImpact,
   sectionScoreSuffix,
@@ -50,7 +53,7 @@ import { generateSectionAnalysis } from './llm-narrative';
 import { verifyFindings } from './llm-verify';
 import { isClaudeCliAvailable } from './claude-cli';
 import { PhaseProgress, timedStep } from '../utils/phase-progress';
-import { computePageCounts, type PageCounts } from '../utils/page-counts';
+import { computePageCounts, pageCountsLine, type PageCounts } from '../utils/page-counts';
 import { loadAllPages } from '../phase3/finding-verifier';
 import type {
   AnalysisData,
@@ -73,8 +76,8 @@ export interface Phase2Options {
    *  confirmed duplicates / false positives before the final report. */
   llmVerify?: boolean;
   /** When true, strip every score from the report — the per-category header
-   *  projections (`current → ~projected`), the per-finding point chips
-   *  (`+~N pts`), and the methodology paragraph that explains them. Findings,
+   *  scores and projections (`current → projected`), the per-finding point chips
+   *  (`+N pts`), and the methodology paragraph that explains them. Findings,
    *  severities, counts and fixes are all unaffected. */
   noScore?: boolean;
   /** Report sections to render, in this order; `undefined` ⇒ every section in default order. */
@@ -418,6 +421,99 @@ function applySuppression(
   return out;
 }
 
+/**
+ * The raw finding titles behind each prepared finding: numeric variants merged
+ * into it, then duplicates folded into it. The variant merge is re-run on index
+ * markers (each raw finding's only example is its index), so the grouping is
+ * the merge's own.
+ */
+export function preparedSources(raw: Record<string, IssueDetail>): Record<string, string[]> {
+  const keys = Object.keys(raw);
+  const markers = Object.fromEntries(
+    keys.map((k, i) => [k, { severity: raw[k].severity, count: 0, examples: [`#${i}`] }]),
+  );
+  const byVariant: Record<string, string[]> = {};
+  for (const [merged, d] of Object.entries(mergeNumericVariants(markers))) {
+    byVariant[merged] = (d.examples ?? []).map((e) => keys[Number(e.slice(1))]);
+  }
+  const { sources } = consolidateFindingsTraced(mergeNumericVariants(raw));
+  return Object.fromEntries(
+    Object.entries(sources).map(([k, merged]) => [k, merged.flatMap((m) => byVariant[m] ?? [m])]),
+  );
+}
+
+/** What the report's score figures are computed from. */
+export interface ReportScoring {
+  /** The category scores the report shows. */
+  categoryScores: Record<string, number> | undefined;
+  /** Error-tier SEO / Technical raw findings those scores count, with their factors. */
+  scored: ScoredFinding[];
+  /** Prepared finding → raw finding titles. */
+  sources: Record<string, string[]>;
+}
+
+/**
+ * The scores of the findings this report keeps. The run's saved scores count
+ * every finding; with a checks filter, or findings dropped by a verification
+ * pass, SEO and Technical (the scores built from findings) are recomputed from
+ * the raw findings that remain, so the report never scores a finding it does
+ * not show. The checks filter matches the HTML report's, raw finding by raw
+ * finding, so both reports show the same scores. Performance, Accessibility and
+ * Security are per-page measurements and keep their saved values.
+ */
+export function reportScoring(
+  artifacts: AuditArtifacts,
+  suppressed: ReadonlySet<string>,
+  checks?: readonly CheckName[],
+): ReportScoring {
+  const raw = artifacts.analysis.details ?? {};
+  const sources = preparedSources(raw);
+  const dropped = new Set([...suppressed].flatMap((m) => sources[m] ?? [m]));
+  const keep = (title: string) =>
+    !dropped.has(title) && (!checks || matchesChecks(title, categorize(title, raw[title]?.kind), checks));
+  const details = Object.fromEntries(Object.entries(raw).filter(([title]) => keep(title)));
+  const bySeverity = Object.fromEntries(
+    Object.entries(artifacts.analysis.bySeverity ?? {}).map(([sev, list]) => [
+      sev,
+      (list ?? []).filter((labelled) => keep(stripIssueSeverity(labelled))),
+    ]),
+  );
+  const totalPages = Math.max(1, crawlCounts(artifacts).crawled);
+  const scored = scoredFindings(
+    { bySeverity, details: details as unknown as Record<string, AnalysisDetail> },
+    totalPages,
+  );
+  const saved = artifacts.analysis.summary?.categoryScores;
+  if (!saved || (!checks && dropped.size === 0)) return { categoryScores: saved, scored, sources };
+  const score = (cat: 'seo' | 'technical') =>
+    Math.round(100 * scored.filter((f) => f.category === cat).reduce((p, f) => p * f.factor, 1));
+  return { categoryScores: { ...saved, seo: score('seo'), technical: score('technical') }, scored, sources };
+}
+
+/**
+ * Section score projections and per-finding points for the report: the scoring
+ * formula re-run without the findings concerned (`buildScoreImpact`). Each
+ * category's projection leaves out the findings listed in the section that owns
+ * it; Technical has no such section, so its own section's findings are used.
+ */
+function buildReportScoreImpact(
+  artifacts: AuditArtifacts,
+  details: Record<string, IssueDetail>,
+  buckets: Record<Section, Array<[string, IssueDetail]>>,
+  suppressed: ReadonlySet<string>,
+  checks?: readonly CheckName[],
+): ScoreImpact {
+  const { categoryScores, scored, sources } = reportScoring(artifacts, suppressed, checks);
+  const sectionFindings: Partial<Record<ScoredCategory, string[]>> = {
+    technical: buckets.technical.map(([m]) => m),
+  };
+  for (const [section, cat] of Object.entries(SECTION_HOME_CATEGORY) as Array<[Section, ScoredCategory]>) {
+    sectionFindings[cat] = buckets[section].map(([m]) => m);
+  }
+  const reportSources = Object.fromEntries(Object.keys(details).map((m) => [m, sources[m] ?? [m]]));
+  return buildScoreImpact({ categoryScores, scored, sources: reportSources, sectionFindings });
+}
+
 /** Prepared details with verification suppression already applied. Exported
  *  for the Phase 3 verify runner, which must verify and re-render over exactly
  *  the set the main report rendered. */
@@ -475,6 +571,37 @@ export function sanitizeProse(s: string): string {
   );
 }
 
+/** Words ending in a period that do not end a sentence. */
+const ABBREVIATION = /(?:^|[\s(])(?:e\.g|i\.e|etc|vs|approx|incl|cf|no|fig)\.$/i;
+
+/**
+ * The first `n` sentences of a fix text, ending in exactly one full stop (or
+ * the text's own `!` / `?`). A sentence ends at `.`, `!` or `?` followed by
+ * whitespace and a capital letter, outside parentheses and not after an
+ * abbreviation (e.g., i.e., etc.); a period inside a word, a file name or a
+ * version number (`next.config.js`, `.env`, `TLS 1.0`) never ends one.
+ */
+export function leadingSentences(text: string, n: number): string {
+  const t = text.replace(/\s+/g, ' ').trim();
+  let depth = 0;
+  let found = 0;
+  let end = t.length;
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (c === '(' || c === '[') depth++;
+    else if ((c === ')' || c === ']') && depth > 0) depth--;
+    else if ((c === '.' || c === '!' || c === '?') && depth === 0 && /^\s+[A-Z]/.test(t.slice(i + 1))) {
+      if (c === '.' && ABBREVIATION.test(t.slice(0, i + 1))) continue;
+      if (++found === n) {
+        end = i + 1;
+        break;
+      }
+    }
+  }
+  const out = t.slice(0, end).trim();
+  return /[.!?]$/.test(out) ? out : `${out.replace(/[\s,;:]+$/, '')}.`;
+}
+
 // Re-export the shared utility so existing imports keep working.
 export const normalizeMessage = _normalizeMessage;
 
@@ -518,13 +645,15 @@ export function loadArtifacts(runDir: string): AuditArtifacts {
  */
 function detectNextjs(artifacts: AuditArtifacts): boolean {
   const examples = Object.values(artifacts.analysis.details ?? {}).flatMap((d) => d.examples ?? []);
-  return isNextjsAudit(artifacts.repoAnalysis?.framework, examples);
+  // Only the audited site's own /_next/ URLs count: a Next.js-built embed is not the site.
+  return isNextjsAudit(artifacts.repoAnalysis?.framework, siteNextjsFingerprints(examples, artifacts.manifest.domain));
 }
 
 /** Render a severity as an inline span the PDF renderer can colour. */
 function sevSpan(sev: string): string {
   const s = sev.toLowerCase();
-  if (s === 'critical' || s === 'high') return `<span class="sev-high">${s.toUpperCase()}</span>`;
+  if (s === 'critical') return `<span class="sev-critical">CRITICAL</span>`;
+  if (s === 'high') return `<span class="sev-high">HIGH</span>`;
   if (s === 'medium') return `<span class="sev-medium">MEDIUM</span>`;
   if (s === 'low') return `<span class="sev-low">LOW</span>`;
   return s;
@@ -727,7 +856,7 @@ function crawlCounts(artifacts: AuditArtifacts): PageCounts {
   if (index.size === 0) {
     const ok = progress.totalWithoutError ?? 0;
     const err = progress.totalWithError ?? 0;
-    counts = { crawled: ok + err, successful: ok, withErrors: err, failedToLoad: 0 };
+    counts = { crawled: ok + err, successful: ok, withErrors: err, failedToLoad: 0, redirectsOrFiles: 0 };
   }
   pageCountsCache.set(artifacts, counts);
   return counts;
@@ -754,12 +883,10 @@ function buildCover(artifacts: AuditArtifacts, preset?: string): string {
   lines.push('');
   lines.push(`**Generated:** ${date}  `);
   // Avoid the confusing "354 of 314" framing — crawled count includes pages
-  // discovered outside the sitemap. Report each number plainly.
-  const ok = counts.successful;
-  const err = counts.withErrors + counts.failedToLoad;
-  const crawledLine = err > 0 ? `${ok} crawled, ${err} errored` : `${ok} crawled`;
+  // discovered outside the sitemap. Report each number plainly, in the wording
+  // every report uses (`pageCountsLine`).
   const sitemapLine = sitemapCount && !singleUrl ? ` (sitemap listed ${sitemapCount})` : '';
-  lines.push(`**Pages:** ${crawledLine}${sitemapLine}  `);
+  lines.push(`**Pages:** ${pageCountsLine(counts)}${sitemapLine}  `);
   if (metadata.isMultiLang) lines.push(`**Multilingual:** yes  `);
   lines.push('');
   return lines.join('\n');
@@ -823,7 +950,7 @@ function buildPurpose(artifacts: AuditArtifacts, noScore = false): string {
   // gone, so the paragraph explaining them would dangle — drop it.
   if (!noScore) {
     lines.push(
-      'Each category section header shows the current 0–100 score and, where there is room to improve, the score we would expect once that category’s issues are addressed across the site (`current → ~projected`). Because a category’s findings can appear in more than one section, the projection is shown once — on the section that owns the score — while individual findings everywhere carry the rough number of points fixing them recovers in their category (`+~N pts`). These projections are estimates — the `~` is deliberate: SEO and Technical scores are direct functions of the findings, while Performance, Accessibility and Security derive from measured per-page signals (Core Web Vitals, axe-core, security headers), so a per-finding figure approximates resolving the class of problem it represents.',
+      'Each category section header shows the current 0–100 score. The SEO header also shows the score we would expect once every issue in that section that counts toward it is fixed (`current → projected`), and each finding that counts toward the SEO or Technical score shows the points fixing it is worth (`+N pts`). Both are worked out with the scoring formula below, leaving those findings out. Issues compound, so fixing several is worth more than the sum of their points. Performance, Accessibility and Security are averages of measurements taken on each page (Core Web Vitals, accessibility scans, security headers); fixing one finding has no exact point value there, so those findings show none.',
       '',
       scoringRulesMarkdown(),
       '',
@@ -840,7 +967,7 @@ function buildPurpose(artifacts: AuditArtifacts, noScore = false): string {
   const axeCaptured = evidence ? Object.values(evidence).filter((e) => e.files.includes('axe.json')).length : 0;
 
   const stats: string[] = [];
-  stats.push(`- **Pages crawled:** ${crawlCounts(artifacts).successful}`);
+  stats.push(`- **Pages:** ${pageCountsLine(crawlCounts(artifacts))}`);
   if (artifacts.metadata.sitemaps?.total) {
     stats.push(`- **Sitemap entries:** ${artifacts.metadata.sitemaps.total}`);
   }
@@ -857,7 +984,7 @@ function buildPurpose(artifacts: AuditArtifacts, noScore = false): string {
     if (psiCaptured > 0) evidenceParts.push(`PSI lab scores (${psiCaptured})`);
     stats.push(`- **Representative-page evidence:** ${sampledCount} page(s) — ${evidenceParts.join(', ')}`);
   } else {
-    stats.push(`- **Representative-page evidence:** not captured (\`--no-evidence\` or no sampled pages)`);
+    stats.push('- **Representative-page evidence:** not captured for this run');
   }
   if (artifacts.metadata.isMultiLang) {
     stats.push('- **Multilingual:** detected (hreflang reciprocity checks applied)');
@@ -958,7 +1085,7 @@ function buildSummary(
     ranked.forEach(([message, d], i) => {
       seen.add(summaryIdentity(message));
       lines.push(
-        `${i + 1}. ${sevSpan(d.severity)} — ${sanitizeProse(message)} *(${d.count} occurrence${d.count === 1 ? '' : 's'})*`,
+        `${i + 1}. ${sevSpan(d.severity)} — ${sanitizeProse(message)} *(${countLabel(d)})*`,
       );
     });
     lines.push('');
@@ -979,7 +1106,7 @@ function buildSummary(
       seen.add(summaryIdentity(q.issue));
       const rw = resolveQuickWin(q, isNextjs);
       lines.push(
-        `- **${sanitizeProse(q.issue)}** — ${sanitizeProse(rw.fix.split('.').slice(0, 1).join('.'))}. *(effort: ${effortLevel(q.effort, q.effortMinutes)})*`,
+        `- **${sanitizeProse(q.issue)}** — ${sanitizeProse(leadingSentences(rw.fix, 1))} *(effort: ${effortLevel(q.effort, q.effortMinutes)})*`,
       );
       if (rw.example && rw.example.trim()) {
         lines.push(...renderIndentedExample(rw.example, rw.lang));
@@ -1001,7 +1128,7 @@ function buildSummary(
       fallback.forEach(([message, d]) => {
         seen.add(summaryIdentity(message));
         lines.push(
-          `- ${sevSpan(d.severity)} **${sanitizeProse(message)}** *(${d.count} occurrence${d.count === 1 ? '' : 's'} — contained)*`,
+          `- ${sevSpan(d.severity)} **${sanitizeProse(message)}** *(${countLabel(d)} — contained)*`,
         );
       });
       lines.push('');
@@ -1021,7 +1148,7 @@ function buildSummary(
       seen.add(summaryIdentity(q.issue));
       const rw = resolveQuickWin(q, isNextjs);
       lines.push(
-        `- ${sanitizeProse(q.issue)} — ${sanitizeProse(rw.fix.split('.').slice(0, 2).join('.'))}. *(effort: ${effortLevel(q.effort, q.effortMinutes)})*`,
+        `- ${sanitizeProse(q.issue)} — ${sanitizeProse(leadingSentences(rw.fix, 2))} *(effort: ${effortLevel(q.effort, q.effortMinutes)})*`,
       );
       if (rw.example && rw.example.trim()) {
         lines.push(...renderIndentedExample(rw.example, rw.lang));
@@ -1050,7 +1177,7 @@ function buildSummary(
       fallback.forEach(([message, d]) => {
         seen.add(summaryIdentity(message));
         const count = d.count ?? 0;
-        const scope = count > 20 ? `${count} occurrences — systemic` : `${count} occurrence${count === 1 ? '' : 's'}`;
+        const scope = count > 20 ? `${countLabel(d)} — systemic` : countLabel(d);
         lines.push(`- ${sevSpan(d.severity)} **${sanitizeProse(message)}** *(${scope})*`);
       });
       lines.push('');
@@ -1108,6 +1235,8 @@ function buildFindingBlock(
 
   const headerParts: string[] = [
     sevSpan(detail.severity),
+    // Kept as "occurrence(s)" whatever the count counts: Phase 3 parses this
+    // header (`parseReportFindings` matches /affects\s+(\d+)\s+occurrence/).
     `affects ${detail.count} occurrence${detail.count === 1 ? '' : 's'}${detail.truncated ? ' (truncated)' : ''}`,
   ];
   // Label LLM-discovered findings so they're auditable and clearly distinct
@@ -1402,7 +1531,7 @@ function buildSection(
     lines.push('');
     for (const [message, detail] of minor) {
       const c = detail.count ?? 0;
-      lines.push(`- ${sanitizeProse(message)}${c > 1 ? ` *(${c} pages)*` : ''}`);
+      lines.push(`- ${sanitizeProse(message)}${c > 1 ? ` *(${countLabel(detail)})*` : ''}`);
     }
     lines.push('');
   }
@@ -1432,12 +1561,11 @@ export function buildReportMarkdown(
     buckets,
     anomalies.filter((a) => matchesChecks(a.title, a.section, selection.checks)),
   );
-  // Score-impact model: ties every category section and finding to the score it
-  // moves. Built from the same prepared details the sections render, so the
-  // annotations and the findings can never disagree. With --no-score we leave it
-  // undefined, which suppresses both the section header projections and the
-  // per-finding point chips downstream.
-  const impact = noScore ? undefined : buildScoreImpact(artifacts.analysis.summary?.categoryScores, details);
+  // Score-impact model: the scoring formula re-run on the findings this report
+  // keeps, so the header projections and the per-finding points agree with the
+  // scores. With --no-score we leave it undefined, which suppresses both the
+  // section header projections and the per-finding point chips downstream.
+  const impact = noScore ? undefined : buildReportScoreImpact(artifacts, details, buckets, suppressed, selection.checks);
   // Screenshot evidence — index the sampled-page captures so findings can embed
   // them. `embedded` is mutated as sections render (deterministic traversal) so
   // each unique page's screenshots appear once across the whole report.
@@ -1481,8 +1609,8 @@ export function resolveReportAgentic(artifacts: AuditArtifacts, selection: Repor
   return agenticStateFromSummary(metadata.agentic, summary?.agenticCoverage, artifacts.manifest.progress?.processedPages?.length ?? 0);
 }
 
-export const NO_UI_ISSUES_NOTE = '**No UI issues found.** The visual check (`--visual`) found no broken images or media, unrendered template text, placeholder copy, garbled characters or clipped text.';
-/** The same note on a platform public scan: the headline only, no CLI flag or list of checks. */
+export const NO_UI_ISSUES_NOTE = `**No UI issues found.** The visual check found no ${VISUAL_CHECK_SCOPE}.`;
+/** The same note on a platform public scan: the headline only, no list of checks. */
 export const NO_UI_ISSUES_NOTE_PUBLIC = '**No UI issues found**';
 
 /**

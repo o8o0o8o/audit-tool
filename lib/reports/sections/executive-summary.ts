@@ -12,6 +12,7 @@ import { extractSummary, extractPageInsights } from '../data-processor';
 import { getLetterGrade, estimateScoreAfterFixes, escapeHtml } from '../../utils';
 import { SCORING } from '../../constants';
 import { scoringRulesHtml } from '../../scoring/scoring-rules';
+import { computePageCounts } from '../../utils/page-counts';
 import type { PageInfo, ReportSectionData, CategoryScores, ComparisonData } from '../../types';
 
 /**
@@ -38,14 +39,19 @@ function getRealSitemapTotal(sitemaps: Record<string, unknown>): number {
   return summed > 0 ? summed : ((sitemaps.total as number) ?? 0);
 }
 
-/** Pages crawled vs. the sitemap total (`total: null` = no sitemap, size unknown); null when nothing was crawled. */
+/**
+ * Pages crawled (`computePageCounts`: loaded pages, error responses included, no redirects or
+ * files) vs. the sitemap total (`total: null` = no sitemap, size unknown); null when nothing was crawled.
+ */
 function getCrawlScope(
   jsonData: Record<string, unknown>,
-  pages: PageInfo[],
+  data: ReportSectionData,
 ): { crawled: number; total: number | null } | null {
-  if (pages.length === 0) return null;
+  const records = data.pageData?.pages ?? Object.fromEntries((data.pages ?? []).map((p) => [p.url, p]));
+  const crawled = computePageCounts(records, data.pageData?.byError ?? {}).crawled;
+  if (crawled === 0) return null;
   const total = getRealSitemapTotal((jsonData.sitemaps ?? {}) as Record<string, unknown>);
-  return { crawled: pages.length, total: total > 0 ? total : null };
+  return { crawled, total: total > 0 ? total : null };
 }
 
 const ISSUE_TYPES_HINT = 'distinct kinds of issue, not pages';
@@ -54,7 +60,7 @@ const PAGES_OK_HINT = 'share of crawled pages that loaded without errors';
 
 /** Single-origin executive summary (original behavior) */
 function getSingleExecutiveSummary(data: ReportSectionData) {
-  const { jsonData, pages } = data;
+  const { jsonData } = data;
   const noScore = data.noScore === true;
   const summary = extractSummary(jsonData);
   const overallScore = (summary.overallScore ?? 0) as number;
@@ -65,7 +71,7 @@ function getSingleExecutiveSummary(data: ReportSectionData) {
   const letterGrade = getLetterGrade(overallScore);
 
   // A capped run (--limit) or a sitemap-less crawl isn't a whole-site verdict: say "Score" and how many pages it covers.
-  const scope = getCrawlScope(jsonData, pages ?? []);
+  const scope = getCrawlScope(jsonData, data);
   const isBounded = scope !== null && (scope.total === null || scope.crawled < scope.total);
   const scoreLabel = isBounded ? 'Score' : 'Site Health';
   const scopeNoteText = !scope
@@ -386,17 +392,16 @@ function getCategoryBars(categoryScores: Partial<CategoryScores>, performanceSou
   // Agentic and Performance are optional: a run that did not measure them has no bar rather than a false 0.
   const categories = CATEGORY_KEYS.filter(
     (key) => (key !== 'agentic' && key !== 'performance') || categoryScores[key] !== undefined,
-  ).map(
-    (key) => ({
-      key,
-      name: CATEGORY_NAMES[key],
-      score: categoryScores[key] ?? 0,
-    }),
-  );
+  ).map((key) => ({
+    key,
+    name: CATEGORY_NAMES[key],
+    score: categoryScores[key] ?? 0,
+  }));
 
   return categories
     .map((cat) => {
-      const sourceNote = cat.key === 'performance' && performanceSource ? PERFORMANCE_SOURCE_NOTE[performanceSource] : undefined;
+      const sourceNote =
+        cat.key === 'performance' && performanceSource ? PERFORMANCE_SOURCE_NOTE[performanceSource] : undefined;
       const description = sourceNote?.title ?? CATEGORY_DESCRIPTIONS[cat.key] ?? '';
       const name = sourceNote
         ? `${cat.name} <span style="color: var(--color-text-muted); font-weight: 400;">(${sourceNote.label})</span>`
@@ -429,19 +434,20 @@ function getDualCategoryBars(
   const keys = CATEGORY_KEYS.filter(
     (key) => key !== 'agentic' || (originScores.agentic !== undefined && compareScores.agentic !== undefined),
   );
-  return keys.map((key) => {
-    const name = CATEGORY_NAMES[key];
-    const originScore = originScores[key] || 0;
-    const compareScore = compareScores[key] || 0;
-    const delta = compareScore - originScore;
-    const config = (CATEGORY_CONFIG as Record<string, { name: string; icon: string; color: string }>)[key] || {};
-    const icon = config.icon || '';
-    const description = CATEGORY_DESCRIPTIONS[key] || '';
+  return keys
+    .map((key) => {
+      const name = CATEGORY_NAMES[key];
+      const originScore = originScores[key] || 0;
+      const compareScore = compareScores[key] || 0;
+      const delta = compareScore - originScore;
+      const config = (CATEGORY_CONFIG as Record<string, { name: string; icon: string; color: string }>)[key] || {};
+      const icon = config.icon || '';
+      const description = CATEGORY_DESCRIPTIONS[key] || '';
 
-    const deltaColor = getDeltaCssColor(delta);
-    const deltaText = delta !== 0 ? `${delta > 0 ? '+' : ''}${delta}` : '—';
+      const deltaColor = getDeltaCssColor(delta);
+      const deltaText = delta !== 0 ? `${delta > 0 ? '+' : ''}${delta}` : '—';
 
-    return `
+      return `
       <div class="mb-5" title="${description}">
         <div class="flex justify-between mb-2 text-sm">
           <span>${icon} ${name}</span>
@@ -465,7 +471,8 @@ function getDualCategoryBars(
         </div>
       </div>
     `;
-  }).join('');
+    })
+    .join('');
 }
 
 /**

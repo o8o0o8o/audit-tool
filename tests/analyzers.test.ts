@@ -3582,51 +3582,31 @@ void describe('score-impact', () => {
     assert.strictEqual(scoredCategoryOf('Missing Permissions-Policy header — https://example.com/'), 'security');
   });
 
-  void it('projects a higher score and attributes per-finding points within the gap', () => {
-    const impact = buildScoreImpact(
-      { security: 50, seo: 80, performance: 100 },
-      {
-        'Missing Permissions-Policy header': { severity: 'high', count: 52 },
-        'External scripts missing Subresource Integrity (SRI)': { severity: 'medium', count: 12 },
-        'Duplicate page titles found': { severity: 'high', count: 5 },
-      },
-    );
-    const sec = impact.categories.security;
-    assert.ok(sec, 'security status present');
-    assert.strictEqual(sec!.current, 50);
-    // Projection improves but never reaches a perfect 100.
-    assert.ok(sec!.projected > 50 && sec!.projected <= 99, `projected ${sec!.projected}`);
-    assert.strictEqual(sec!.gain, sec!.projected - sec!.current);
-    // The high-severity, broad header finding earns the larger share.
-    const header = impact.findingLift.get('Missing Permissions-Policy header');
-    const sri = impact.findingLift.get('External scripts missing Subresource Integrity (SRI)');
-    assert.ok(header?.category === 'security' && header.points >= 1);
-    assert.ok(sri && sri.points >= 1);
-    assert.ok(header!.points >= sri!.points);
-  });
-
   void it('emits no lift or projection for a category already at 100', () => {
-    const impact = buildScoreImpact(
-      { technical: 100 },
-      { 'Element with too many children': { severity: 'medium', count: 3 } },
-    );
+    const impact = buildScoreImpact({
+      categoryScores: { technical: 100 },
+      scored: [],
+      sources: { 'Element with too many children': ['Element with too many children'] },
+    });
     assert.strictEqual(impact.categories.technical?.gain, 0);
     assert.strictEqual(impact.findingLift.size, 0);
   });
 
   void it('builds a headroom-first section suffix and is empty when scores are unknown', () => {
-    const impact = buildScoreImpact(
-      { security: 44, technical: 100 },
-      {
-        'Missing Permissions-Policy header': { severity: 'high', count: 50 },
-        'Element with too many children': { severity: 'medium', count: 3 },
-      },
+    const impact = buildScoreImpact({
+      categoryScores: { seo: 50, technical: 100 },
+      scored: [{ title: 'Missing canonical URL', category: 'seo', factor: 0.5 }],
+      sources: { 'Missing canonical URL': ['Missing canonical URL'] },
+      sectionFindings: { seo: ['Missing canonical URL'] },
+    });
+    const suffix = sectionScoreSuffix(['technical', 'seo'], impact);
+    // SEO (with headroom) must lead Technical (at ceiling).
+    assert.ok(suffix.includes('SEO 50/100 → 100'), suffix);
+    assert.ok(suffix.indexOf('SEO') < suffix.indexOf('Technical'), suffix);
+    assert.strictEqual(
+      sectionScoreSuffix(['seo'], buildScoreImpact({ categoryScores: undefined, scored: [], sources: {} })),
+      '',
     );
-    const suffix = sectionScoreSuffix(['technical', 'security'], impact);
-    // Security (with headroom) must lead Technical (at ceiling).
-    assert.ok(suffix.includes('Security 44/100 → ~'), suffix);
-    assert.ok(suffix.indexOf('Security') < suffix.indexOf('Technical'), suffix);
-    assert.strictEqual(sectionScoreSuffix(['seo'], buildScoreImpact(undefined, {})), '');
   });
 });
 
@@ -8307,7 +8287,7 @@ void describe('page counts', () => {
     assert.strictEqual(results.pageData.byError.totalCrashed, 0);
 
     const c = computePageCounts(results.pageData.pages, results.pageData.byError);
-    assert.deepStrictEqual(c, { crawled: 1, successful: 1, withErrors: 0, failedToLoad: 0 });
+    assert.deepStrictEqual(c, { crawled: 1, successful: 1, withErrors: 0, failedToLoad: 0, redirectsOrFiles: 0 });
   });
 
   void it('counts a failure whose earlier attempt bypassed handlePageError (outer timeout)', () => {
@@ -8354,13 +8334,13 @@ void describe('page counts', () => {
       total404: 1,
     };
     const c = computePageCounts(pages, byError);
-    assert.deepStrictEqual(c, { crawled: 4, successful: 2, withErrors: 2, failedToLoad: 2 });
+    assert.deepStrictEqual(c, { crawled: 4, successful: 2, withErrors: 2, failedToLoad: 2, redirectsOrFiles: 0 });
     assert.strictEqual(c.successful + c.withErrors, c.crawled);
   });
 
   void it('handles legacy pageData without byError', () => {
     const c = computePageCounts({ a: { status: 200 }, b: { status: 500 } }, undefined);
-    assert.deepStrictEqual(c, { crawled: 2, successful: 1, withErrors: 1, failedToLoad: 0 });
+    assert.deepStrictEqual(c, { crawled: 2, successful: 1, withErrors: 1, failedToLoad: 0, redirectsOrFiles: 0 });
   });
 });
 

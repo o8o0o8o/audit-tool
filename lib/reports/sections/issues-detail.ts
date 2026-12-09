@@ -14,6 +14,7 @@ import { extractComparisonLabels } from '../comparison-helpers';
 import { isVisualFinding } from '../../phase2/categorize';
 import { consolidateFindings } from '../../phase2/consolidate';
 import { countUnit } from '../../phase2/finding-reach';
+import { auditedHost, siteNextjsFingerprints } from '../../phase2/nextjs-fingerprint';
 import { isAgenticFinding } from '../../analyzers/agentic/agentic-checks';
 import type { ReportSectionData, AnalysisDetail, FixRecommendation, ComparisonData } from '../../types';
 
@@ -166,10 +167,7 @@ function collectIssues(jsonData: Record<string, unknown>): {
   const details = reportDetails(jsonData);
   const agenticApart = jsonData[AGENTIC_SHOWN_APART] === true;
   const fixes = ScoreCalculator.getFixRecommendations();
-  const isNextjs = isNextjsAudit(
-    (jsonData.repoAnalysis as { framework?: string } | undefined)?.framework,
-    Object.values(details).flatMap((d) => d.examples ?? []),
-  );
+  const isNextjs = reportIsNextjs(jsonData, details);
 
   // Build issue list
   const issues: IssueEntry[] = [];
@@ -197,6 +195,21 @@ function collectIssues(jsonData: Record<string, unknown>): {
   }
 
   return { issues, details };
+}
+
+/**
+ * Next.js fix advice: the `--repo` framework, else the Next.js build fingerprint in the
+ * findings' examples, counted only on the audited site (a Next.js-built embed is not the site).
+ */
+function reportIsNextjs(jsonData: Record<string, unknown>, details: Record<string, AnalysisDetail>): boolean {
+  const pages = (jsonData.pageData as { pages?: Record<string, unknown> } | undefined)?.pages ?? {};
+  return isNextjsAudit(
+    (jsonData.repoAnalysis as { framework?: string } | undefined)?.framework,
+    siteNextjsFingerprints(
+      Object.values(details).flatMap((d) => d.examples ?? []),
+      auditedHost(Object.keys(pages)),
+    ),
+  );
 }
 
 /** Severity counts of the Issues table rows (what the reader sees, not the raw scoring summary). */
@@ -369,10 +382,7 @@ function getComparisonIssuesDetail(jsonData: Record<string, unknown>, comparison
   const compareDetails = reportDetails(comparison.compareJsonData);
 
   const fixes = ScoreCalculator.getFixRecommendations();
-  const isNextjs = isNextjsAudit(
-    (jsonData.repoAnalysis as { framework?: string } | undefined)?.framework,
-    Object.values(originDetails).flatMap((d) => d.examples ?? []),
-  );
+  const isNextjs = reportIsNextjs(jsonData, originDetails);
 
   // Merge issues from both origins
   const allKeys = new Set([...Object.keys(originDetails), ...Object.keys(compareDetails)]);

@@ -30,6 +30,7 @@ import { VISUAL_FINDING_MESSAGES, categorize, isVisualFinding, type Section } fr
 import { auditTypeLabel, matchesChecks, type CheckName } from '../presets';
 import { benchmarkFor } from './benchmarks';
 import { countLabel } from './finding-reach';
+import { siteNextjsFingerprints } from './nextjs-fingerprint';
 import { mergeNumericVariants } from '../scoring/merge-variants';
 import { consolidateFindings, consolidateFindingsTraced, findingGroupKey } from './consolidate';
 import {
@@ -643,7 +644,8 @@ export function loadArtifacts(runDir: string): AuditArtifacts {
  */
 function detectNextjs(artifacts: AuditArtifacts): boolean {
   const examples = Object.values(artifacts.analysis.details ?? {}).flatMap((d) => d.examples ?? []);
-  return isNextjsAudit(artifacts.repoAnalysis?.framework, examples);
+  // Only the audited site's own /_next/ URLs count: a Next.js-built embed is not the site.
+  return isNextjsAudit(artifacts.repoAnalysis?.framework, siteNextjsFingerprints(examples, artifacts.manifest.domain));
 }
 
 /** Render a severity as an inline span the PDF renderer can colour. */

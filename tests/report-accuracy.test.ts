@@ -12,6 +12,8 @@ import { computePageCounts, pageCountsLine, sitemapUrlsLoaded } from '../lib/uti
 import { getConfigInfo } from '../lib/reports/sections';
 import { countLabel } from '../lib/phase2/finding-reach';
 import { DEFAULT_CSS } from '../lib/reports/pdf-renderer';
+import { isNextjsAudit } from '../lib/scoring/nextjs-recommendations';
+import { auditedHost, siteNextjsFingerprints } from '../lib/phase2/nextjs-fingerprint';
 import { consolidateFindings, consolidateFindingsTraced } from '../lib/phase2/consolidate';
 import { AGENTIC_SHOWN_APART, getIssueTableCounts } from '../lib/reports/sections/issues-detail';
 import { buildAuditModel } from '../lib/model/build/build-audit-model';
@@ -416,5 +418,35 @@ void describe('CRITICAL has its own colour in the Phase 2 HTML and PDF', () => {
     assert.doesNotMatch(md, /class="sev-high">CRITICAL/);
     assert.match(DEFAULT_CSS, /\.sev-critical \{[^}]*background: var\(--critical\)/);
     assert.match(DEFAULT_CSS, /--critical: #[0-9a-f]{6}/);
+  });
+});
+
+void describe('Next.js advice needs the audited site to be Next.js', () => {
+  void it('ignores /_next/ URLs and __NEXT_DATA__ from other hosts', () => {
+    const embed = [
+      'GET https://widget.vendor.io/_next/static/chunk.js 200',
+      '__NEXT_DATA__ in https://widget.vendor.io/embed',
+    ];
+    assert.equal(isNextjsAudit(null, siteNextjsFingerprints(embed, 'e.com')), false);
+    const own = ['GET https://www.e.com/_next/static/chunk.js 200'];
+    assert.equal(isNextjsAudit(null, siteNextjsFingerprints(own, 'e.com')), true);
+    assert.equal(isNextjsAudit(null, siteNextjsFingerprints(['__NEXT_DATA__ on https://e.com/a'], 'e.com')), true);
+  });
+
+  void it('finds the audited host from the page URLs', () => {
+    assert.equal(auditedHost(['https://e.com/a', 'https://e.com/b', 'https://cdn.x/c']), 'e.com');
+  });
+
+  void it('the Phase 2 report gives no Next.js advice for a third-party Next.js embed', () => {
+    const report = (example: string) => {
+      const artifacts = artifactsWith(
+        { 'Pages have image files larger than recommended': { severity: 'high', count: 1, examples: [example] } },
+        { performance: 50 },
+      );
+      artifacts.manifest.domain = 'e.com';
+      return buildReportMarkdown(artifacts);
+    };
+    assert.doesNotMatch(report('https://e.com/a uses https://widget.vendor.io/_next/static/a.js'), /next\/image/);
+    assert.match(report('https://e.com/a uses https://e.com/_next/static/a.js'), /next\/image/);
   });
 });

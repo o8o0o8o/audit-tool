@@ -87,6 +87,18 @@ export function spaVerdict(navigatedTo: string, newPageViews: number): Issue[] {
   ];
 }
 
+const FULL_PAGE_LOAD_NOTE = 'link caused a full page load';
+
+/**
+ * Page loads the probe made, read from its check rows: the homepage once when it ran (its rows are
+ * there), and the link's page when the click was a full load. A lead scan adds them to its total.
+ */
+export function tagProbePageLoads(checks: Array<{ id: string; note?: string | null }>): number {
+  const spa = checks.find((c) => c.id === 'spa-pageview');
+  if (!spa) return 0;
+  return spa.note === FULL_PAGE_LOAD_NOTE ? 2 : 1;
+}
+
 export class TagBehaviorProbe {
   static async probe(
     browser: ProbeBrowser,
@@ -211,7 +223,7 @@ export class TagBehaviorProbe {
             id: 'spa-pageview',
             label: 'SPA page views',
             status: 'skipped',
-            note: 'link caused a full page load',
+            note: FULL_PAGE_LOAD_NOTE,
           });
         } else {
           const after = Object.fromEntries(Object.entries(hits).slice(before));

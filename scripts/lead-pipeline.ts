@@ -585,7 +585,7 @@ async function scan() {
       String(seconds),
       String(summary?.pagesOk ?? 0),
       String(summary?.pagesFailed ?? 0),
-      String(summary?.leadScan?.pagesLoaded ?? ''),
+      String(summary?.leadScan?.pageLoads?.total ?? summary?.leadScan?.pagesLoaded ?? ''),
       String(summary?.leadScan?.requests?.total ?? ''),
       summary ? (summary.hasFieldData ? 'yes' : 'no') : '',
       note,

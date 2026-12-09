@@ -133,14 +133,18 @@ export function recordUrlsLeft(
   return left;
 }
 
-/** True when the crawl has used its page budget; the queued URLs it will not load are then recorded. */
+/**
+ * True when the crawl has used its page budget; the queued URLs it will not load are then recorded.
+ * `navigationsLeft` is a lead scan's `NavigationBudget.remaining`: page loads it may still start.
+ */
 export function stopAtPageBudget(
   pageData: { processedPages: Set<string>; urlsLeftUnloaded?: number },
   queuedRest: string[],
   maxPages: number | null | undefined,
   isMasked: (url: string) => boolean,
+  navigationsLeft: number = Infinity,
 ): boolean {
-  if (!maxPages || pageData.processedPages.size < maxPages) return false;
+  if (!maxPages || (pageData.processedPages.size < maxPages && navigationsLeft > 0)) return false;
   recordUrlsLeft(pageData, queuedRest, isMasked);
   return true;
 }
@@ -191,4 +195,40 @@ export function isPartialCrawl(crawl: {
   frontierLost: boolean;
 }): boolean {
   return crawl.lead || crawl.sitemapUrlsHeld > 0 || crawl.urlsLeftUnloaded > 0 || crawl.frontierLost;
+}
+
+/** The error a page load past a lead scan's budget fails with. */
+export const NAVIGATION_BUDGET_REACHED = 'Lead scan page budget reached: no further page loads';
+
+/**
+ * Every page load a lead scan starts, counted against its cap: a load that fails, a retry, and each
+ * wait-and-try-again after HTTP 429 count as much as a load that works (the site served each one).
+ * `take()` refuses a load past the cap. Loads the design allows beyond it (the click probes' site
+ * search) are recorded with `record()` so the total the scan reports is the true one. Without a
+ * cap (full audits) it is not used.
+ */
+export class NavigationBudget {
+  #used = 0;
+  #extra = 0;
+  constructor(readonly cap: number | null) {}
+  /** Page loads started by the crawl, within the cap. */
+  get used(): number {
+    return this.#used;
+  }
+  /** Loads recorded outside the cap. */
+  get extra(): number {
+    return this.#extra;
+  }
+  get remaining(): number {
+    return this.cap === null ? Infinity : Math.max(0, this.cap - this.#used);
+  }
+  /** Counts one load; false (nothing counted) once the cap is used up. */
+  take(): boolean {
+    if (this.remaining <= 0) return false;
+    this.#used++;
+    return true;
+  }
+  record(n = 1): void {
+    this.#extra += n;
+  }
 }

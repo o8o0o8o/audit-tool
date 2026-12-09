@@ -25,6 +25,7 @@ import { AEOAnalyzer } from './analyzers/seo/aeo-analyzer';
 import { SiteTextFilesAnalyzer } from './analyzers/seo/site-text-files-analyzer';
 import { runSiteProbes } from './analyzers/site-checks/site-probes';
 import { RequestCounter } from './leads/request-counter';
+import { tagProbePageLoads } from './analyzers/site-checks/tag-behavior-probe';
 import { robotsBlockedPageFinding } from './orchestrators/single-page';
 
 /** Where full audits are written. Lead scans use their own base folder (`LEAD_MODE.resultsBase`). */
@@ -949,6 +950,13 @@ class SEOData {
     // Calculate final summary statistics
     this.#calculateSummary();
 
+    const loads = this.#results.leadScan?.pageLoads;
+    if (loads) {
+      // The tag-behaviour probe loads the homepage again after the crawl (by design): in the total too.
+      loads.probes += tagProbePageLoads(this.#results.siteChecks?.checks ?? []);
+      loads.total = loads.crawl + loads.probes;
+      console.log(`Page loads: ${loads.total} (${loads.crawl} by the crawl, ${loads.probes} by the probes)`);
+    }
     if (this.#requestCounter && this.#results.leadScan) {
       this.#results.leadScan.requests = this.#requestCounter.counts;
       const { browser, node, total } = this.#requestCounter.counts;

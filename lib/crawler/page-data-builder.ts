@@ -345,13 +345,13 @@ function validateCanonicalMatchesSitemap(
 /**
  * Compare the page's hreflang alternates with the sitemap's for the same loc.
  * One URL may carry several hreflang values (`en-gb` and `x-default`), so the
- * hreflang values are compared as a set per URL. The sitemap parser keeps one
- * hreflang per URL, so a mismatch is reported only when that value is not among
- * the page's values for the URL.
+ * hreflang values are compared as a set per URL: a mismatch is a sitemap value
+ * for the URL that the page does not declare. (Runs saved before the parser
+ * kept every value have only `hreflang`.)
  */
 function compareAlternatesWithSitemap(
   pageAlternates: AlternateEntry[],
-  sitemapAlternates: Record<string, { hreflang: string }>,
+  sitemapAlternates: Record<string, { hreflang: string; hreflangs?: string[] }>,
   escapedCanonical: string,
   escapedUrl: string,
   reportIssue: ReportIssueFn,
@@ -373,11 +373,12 @@ function compareAlternatesWithSitemap(
       );
       continue;
     }
-    const sitemapLang = hreflangKey(sitemapAlternate.hreflang);
-    if (sitemapLang && !langs.has(sitemapLang)) {
+    const sitemapLangs = (sitemapAlternate.hreflangs ?? [sitemapAlternate.hreflang]).filter(Boolean);
+    const missing = sitemapLangs.filter((l) => !langs.has(hreflangKey(l)));
+    if (missing.length) {
       reportIssue(
         `Some alternate hreflangs from sitemap don't match alternate hreflangs from pages`,
-        `Alternate hreflangs ${escapeHtml([...langs].join(', '))} doesn't match sitemap hreflang ${escapeHtml(sitemapAlternate.hreflang)} for loc ${escapedCanonical} for this page <a href="${escapedUrl}">${escapedUrl}</a>`,
+        `Alternate hreflangs ${escapeHtml([...langs].join(', '))} doesn't match sitemap hreflang ${escapeHtml(missing.join(', '))} for loc ${escapedCanonical} for this page <a href="${escapedUrl}">${escapedUrl}</a>`,
         SEVERITY.MEDIUM,
       );
     }

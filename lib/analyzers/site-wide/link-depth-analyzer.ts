@@ -79,7 +79,7 @@ class LinkDepthAnalyzer {
       }
 
       // Deep page detection
-      const depth = depths.get(url);
+      const depth = depths.get(normalizeUrlForComparison(url));
       if (depth !== undefined && depth > 4) {
         deepPages.push({ url, depth });
       }

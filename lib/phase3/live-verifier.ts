@@ -743,12 +743,16 @@ async function captureOne(
       }
 
       // Render-blocking head scripts (src, no async/defer) + classify third-party.
+      // Scripts added by other scripts are async by default and nomodule scripts never run
+      // in this browser, so neither blocks; the total prefers Chromium's own
+      // `renderBlockingStatus` (the analyzer's source) when the browser reports it.
       let renderBlockingTotal = 0;
       let renderBlockingThirdParty = 0;
       const head = document.head;
       if (head) {
         for (const s of Array.from(head.querySelectorAll('script[src]'))) {
-          if (s.hasAttribute('async') || s.hasAttribute('defer') || s.getAttribute('type') === 'module') continue;
+          const script = s as HTMLScriptElement;
+          if (script.async || script.defer || script.type === 'module' || script.hasAttribute('nomodule')) continue;
           renderBlockingTotal++;
           try {
             if (new URL(s.getAttribute('src') ?? '', location.href).origin !== origin) renderBlockingThirdParty++;
@@ -756,7 +760,16 @@ async function captureOne(
             /* ignore */
           }
         }
-        renderBlockingTotal += head.querySelectorAll('link[rel="stylesheet"]:not([media="print"])').length;
+        renderBlockingTotal += Array.from(head.querySelectorAll('link[rel="stylesheet"]')).filter((l) => {
+          const media = l.getAttribute('media');
+          return !media || window.matchMedia(media).matches;
+        }).length;
+        const timings = performance.getEntriesByType('resource') as (PerformanceEntry & {
+          renderBlockingStatus?: string;
+        })[];
+        if (timings.some((e) => typeof e.renderBlockingStatus === 'string')) {
+          renderBlockingTotal = timings.filter((e) => e.renderBlockingStatus === 'blocking').length;
+        }
       }
 
       let maxChildren = 0;
@@ -798,7 +811,11 @@ async function captureOne(
       // LCP-image preload: a `<link rel="preload" as="image">` (covers both
       // href and imagesrcset responsive preloads). The "LCP images not preloaded"
       // finding asks whether this exists.
-      const hasImagePreload = !!document.querySelector('link[rel~="preload" i][as="image" i]');
+      // A preloaded image, or an image the browser is told to fetch first (`fetchpriority=high`),
+      // both answer "LCP image not preloaded".
+      const hasImagePreload =
+        !!document.querySelector('link[rel~="preload" i][as="image" i]') ||
+        !!document.querySelector('img[fetchpriority="high" i]');
 
       // Privacy-policy links: href OR visible text mentions "privacy".
       let privacyLinkCount = 0;
@@ -844,26 +861,36 @@ async function captureOne(
       const controls = Array.from(document.querySelectorAll('input, textarea, select'));
       for (const el of controls) {
         if (el.tagName === 'INPUT' && SKIP_INPUT.includes((el.getAttribute('type') ?? 'text').toLowerCase())) continue;
+        // Like the analyzer: hidden fields and honeypots are not form inputs a visitor fills in.
+        if ((el as HTMLElement).getClientRects().length === 0 || el.getAttribute('tabindex') === '-1') continue;
         const id = el.getAttribute('id');
         const labelled =
           !!el.getAttribute('aria-label') ||
           !!el.getAttribute('aria-labelledby') ||
           !!el.getAttribute('title') ||
+          // A placeholder-only field is its own finding ("Placeholder used instead of label").
+          !!el.getAttribute('placeholder')?.trim() ||
           !!el.closest('label') ||
           (!!id && !!document.querySelector(`label[for="${CSS.escape(id)}"]`));
         if (!labelled) inputsWithoutLabel++;
       }
 
-      // Duplicate hreflang declarations in the head.
-      const hreflangs = Array.from(document.querySelectorAll('link[rel="alternate" i][hreflang]')).map((l) =>
-        (l.getAttribute('hreflang') ?? '').trim().toLowerCase(),
-      );
+      // Duplicate hreflang declarations in the head: the same (hreflang, URL) pair
+      // twice. One URL under several languages (`en-gb` + `x-default`) is valid.
       const seenHreflang = new Set<string>();
       let duplicateHreflang = 0;
-      for (const h of hreflangs) {
+      for (const l of Array.from(document.querySelectorAll('link[rel="alternate" i][hreflang]'))) {
+        const h = (l.getAttribute('hreflang') ?? '').trim().toLowerCase();
         if (!h) continue;
-        if (seenHreflang.has(h)) duplicateHreflang++;
-        else seenHreflang.add(h);
+        let href = l.getAttribute('href') ?? '';
+        try {
+          href = new URL(href, location.href).href;
+        } catch {
+          /* keep as written */
+        }
+        const key = `${h} ${href}`;
+        if (seenHreflang.has(key)) duplicateHreflang++;
+        else seenHreflang.add(key);
       }
 
       // Structured data: JSON-LD blocks + whether any declares a VideoObject.
@@ -3168,11 +3195,35 @@ const TITLE_STOPWORDS = new Set([
 /**
  * First non-trivial word (≥4 chars, not a stopword) shared by two titles, or
  * null when they share none. Pure → unit-tested. The match is the live evidence
- * that two pages still compete for the same keyword in their titles.
+ * that two pages still compete for the same keyword in their titles. Like the
+ * analyzer, the brand is not a keyword: a title segment both titles carry
+ * ("| Acme - Property Software") and the words of the site's host are ignored.
  */
-export function sharedTitleKeyword(a: string, b: string): string | null {
+export function sharedTitleKeyword(a: string, b: string, host?: string): string | null {
+  const segments = (s: string) =>
+    s
+      .toLowerCase()
+      .split(/\s+[|–—:-]\s+/)
+      .map((x) => x.trim())
+      .filter(Boolean);
+  const segB = new Set(segments(b));
+  const common = new Set(segments(a).filter((x) => segB.has(x)));
+  const hostWords = new Set(
+    (host ?? '')
+      .toLowerCase()
+      .replace(/^www\./, '')
+      .split('.')
+      .slice(0, -1)
+      .flatMap((label) => label.split('-')),
+  );
   const toks = (s: string): Set<string> =>
-    new Set((s.toLowerCase().match(/[a-z0-9]{4,}/g) ?? []).filter((w) => !TITLE_STOPWORDS.has(w)));
+    new Set(
+      segments(s)
+        .filter((x) => !common.has(x))
+        .join(' ')
+        .match(/[a-z0-9]{4,}/g)
+        ?.filter((w) => !TITLE_STOPWORDS.has(w) && !hostWords.has(w)) ?? [],
+    );
   const tb = toks(b);
   for (const w of toks(a)) if (tb.has(w)) return w;
   return null;
@@ -3206,7 +3257,13 @@ async function verifyKeywordCannibalisation(
     fetchLight(browser, f.exampleUrls[1], timeoutMs),
   ]);
   if (!a || !b) return unverifiable('could not load both example pages');
-  const shared = sharedTitleKeyword(onH1 ? a.h1 : a.title, onH1 ? b.h1 : b.title);
+  let host: string | undefined;
+  try {
+    host = new URL(f.exampleUrls[0]).hostname;
+  } catch {
+    host = undefined;
+  }
+  const shared = sharedTitleKeyword(onH1 ? a.h1 : a.title, onH1 ? b.h1 : b.title, host);
   return shared
     ? confirmed(`2 cited pages still share the ${label} keyword "${shared}"`)
     : unverifiable(

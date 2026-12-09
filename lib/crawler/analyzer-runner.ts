@@ -598,7 +598,7 @@ export async function runAnalyzers(
   ];
 
   // ResourceHintsAnalyzer reads pageData.resourceHints; nothing else fills it.
-  pageData.resourceHints ??= collectResourceHints(parsedPage, url);
+  pageData.resourceHints ??= collectResourceHints(parsedPage, url, servedHtml);
   const syncResultsSettled = await withTimeout(
     Promise.allSettled([
       UrlArchitectureAnalyzer.analyze(url, pageData, options.origin, parsedPage),

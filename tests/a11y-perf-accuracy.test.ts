@@ -504,3 +504,25 @@ void describe('interaction probe: which errors a click or a search is blamed for
     assert.match(clickErrorsFound[0]!.detail!, /notDefinedFn/);
   });
 });
+
+void describe('failed media requests: tracking beacons are not visible images', () => {
+  void it('drops beacons to tracker hosts and beacon paths, keeps real images', async () => {
+    const { classifyFailedMediaRequests } = await import('../lib/analyzers/visual/broken-media-analyzer');
+    const img = (status: number) => ({ resourceType: 'image', status });
+    const failed = classifyFailedMediaRequests({
+      'https://www.google-analytics.com/g/collect?v=2&tid=G-1': img(503),
+      'https://www.facebook.com/tr/?id=1&ev=PageView': img(400),
+      'https://bat.bing.com/action/0?ti=1': img(404),
+      'https://px.ads.linkedin.com/collect/?pid=1': img(403),
+      'https://site.test/pixel.gif?e=view': img(404),
+      'https://site.test/track?e=view': img(500),
+      'https://site.test/img/hero.jpg': img(404),
+      'https://site.test/img/pixel-art.png': img(404),
+      'https://cdn.site.test/logo.png': img(500),
+    });
+    assert.deepStrictEqual(
+      failed.map((f) => f.url),
+      ['https://site.test/img/hero.jpg', 'https://site.test/img/pixel-art.png', 'https://cdn.site.test/logo.png'],
+    );
+  });
+});

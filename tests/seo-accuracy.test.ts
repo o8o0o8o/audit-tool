@@ -22,6 +22,7 @@ import { IndexabilityValidator } from '../lib/analyzers/site-wide/indexability-v
 import { withSitemapMembership } from '../lib/orchestrators/audit-orchestrator';
 import { fullSitemapUrlList } from '../lib/seo-data';
 import { getIncomingLinkCount } from '../lib/utils';
+import { pickLoadMoreControl } from '../lib/analyzers/seo/pagination-analyzer';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -387,5 +388,24 @@ void describe('sitemap membership under --limit / page cap', () => {
     const missing = selectionOnly.issues.find((i) => i.message === 'Indexable pages missing from sitemap');
     assert.equal(missing?.pages, 1);
     assert.equal(withSitemapMembership(selection, undefined), selection);
+  });
+});
+
+// ─── 4. "Load More" needs a visible, in-place control next to a list ──────────
+
+void describe('load-more control', () => {
+  const real = { visible: true, navigatesAway: false, disclosure: false, listItems: 6, hiddenHrefs: [] };
+  void it('a visible in-place control next to repeated items is load-more', () => {
+    assert.equal(pickLoadMoreControl([real]), real);
+  });
+  void it('hidden controls, links to other pages, disclosure toggles and lone buttons are not', () => {
+    assert.equal(pickLoadMoreControl([{ ...real, visible: false }]), null);
+    assert.equal(pickLoadMoreControl([{ ...real, navigatesAway: true }]), null);
+    assert.equal(pickLoadMoreControl([{ ...real, disclosure: true }]), null);
+    assert.equal(pickLoadMoreControl([{ ...real, listItems: 1 }]), null);
+  });
+  void it('the first real control wins over an earlier accordion "Show more"', () => {
+    const accordion = { ...real, disclosure: true, hiddenHrefs: ['/faq'] };
+    assert.equal(pickLoadMoreControl([accordion, real]), real);
   });
 });

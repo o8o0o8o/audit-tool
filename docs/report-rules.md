@@ -152,7 +152,14 @@ the raw findings before it and do not change.
 **A finding about many pages carries its page count.** A site-wide validator
 that reports one entry for "N page(s) …" sets `Issue.pages = N`; the aggregator
 adds N to the finding's count instead of 1, so "affects N pages", the score and
-the platform's occurrence count reflect every page, not one.
+the platform's occurrence count reflect every page, not one. An entry whose
+pages other entries of the same title may already count (a site-wide
+restatement of per-page findings, two validators about the same pages, one
+keyword of several) also sets `pagesOverlap`: the aggregator then keeps the
+larger count, in whichever order the entries arrive. What page-count entries
+added is recorded per finding (`siteReach`) and taken out before a resumed run
+re-runs the site-wide checks, so `--proceed` does not count it twice. Phase 2
+labels such a count "N pages" (`countLabel`).
 
 **Redirect sources are not distinct pages.** When a requested URL redirects to a
 _different_ same-site URL (an old path → new path), the crawler stores a stub under
@@ -161,7 +168,10 @@ runs no analyzers on it, and queues the final URL to be crawled as its own page
 (`crawler-engine.ts`). A trailing-slash twin (`/x` → `/x/`) is the same resource and
 is still analysed under the requested URL with `hasRedirects`, so cross-page
 validators (`duplicate-checker`, `content-similarity-analyzer`) keep skipping
-`hasRedirects` pages. The redirect itself is surfaced by `processRedirects`.
+`hasRedirects` pages. The redirect itself is surfaced by `processRedirects`. A
+redirect that ends on another organisation's domain is stored the same way but its
+target is not crawled or analysed: that page's cookies, consent tool and analytics
+are not the audited site's.
 
 **Content checks only see real HTML pages.** Site-wide content validators in
 `runSiteWideValidation` receive `contentPages`: status 200, not `redirectOnly`, not

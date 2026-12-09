@@ -36,9 +36,14 @@ export interface SiteHints {
   navLinks?: PageLink[];
   replayVendors: string[];
   sensitive?: SensitiveFields;
+  /**
+   * Scripts and stylesheets the page loaded from its own host, matched against robots.txt after the
+   * crawl ("CSS/JS files may be blocked"). Absent on pages crawled before it was captured.
+   */
+  renderAssets?: string[];
 }
 
-const CAP = { scripts: 30, assets: 60, api: 10, hosts: 40, cta: 20, nav: 80 };
+const CAP = { scripts: 30, assets: 60, api: 10, hosts: 40, cta: 20, nav: 80, render: 30 };
 
 interface RequestLike {
   resourceType?: string;
@@ -74,6 +79,7 @@ export function buildSiteHints(
     ctaLinks: [],
     replayVendors: [],
   };
+  const renderAssets: string[] = [];
   const hosts = new Set<string>();
   for (const [reqUrl, r] of Object.entries(requests)) {
     if (!/^https?:/i.test(reqUrl)) continue;
@@ -82,6 +88,8 @@ export function buildSiteHints(
     const type = r.resourceType ?? '';
     const sameSite = orgDomain(host) === site;
     if (type === 'script' && hints.scripts.length < CAP.scripts) hints.scripts.push(reqUrl);
+    if ((type === 'script' || type === 'stylesheet') && host === pageHost && renderAssets.length < CAP.render)
+      renderAssets.push(reqUrl);
     if (['image', 'media', 'font', 'script', 'stylesheet'].includes(type) && hints.assets.length < CAP.assets)
       hints.assets.push(reqUrl);
     if (sameSite && (type === 'fetch' || type === 'xhr') && hints.api.length < CAP.api)
@@ -89,6 +97,7 @@ export function buildSiteHints(
     if (!sameSite && (type === 'script' || type === 'document') && reqUrl !== url) hosts.add(host);
   }
   hints.thirdPartyHosts = [...hosts].slice(0, CAP.hosts);
+  hints.renderAssets = renderAssets;
   hints.replayVendors = detectReplayVendors(Object.keys(requests));
   for (const a of anchors) {
     if (hints.ctaLinks.length >= CAP.cta) break;

@@ -5,7 +5,7 @@
  */
 
 import { SEVERITY, SEVERITY_ORDER, THRESHOLDS } from '../constants';
-import { formatBytes, readResponseTextCapped } from '../utils';
+import { escapeHtml, formatBytes, readResponseTextCapped } from '../utils';
 import { fetchTextViaBrowser } from '../crawler/browser-fetch';
 import { describeBlockedResponse, fetchWithRetryAfter } from '../utils/blocked-fetch';
 
@@ -19,18 +19,6 @@ const MAX_ROBOTS_SIZE = 500 * 1024;
 
 // Important bots to check for blocking
 const IMPORTANT_BOTS = ['googlebot', 'bingbot', 'googlebot-image', 'googlebot-news', 'googlebot-video', 'applebot', 'duckduckbot', 'yandexbot'];
-
-// Paths that should generally not be blocked (affects rendering/SEO)
-const CRITICAL_PATHS = [
-  { pattern: /^\/.*\.(css|js)$/i, name: 'CSS/JS files', severity: SEVERITY.HIGH },
-  { pattern: /^\/(assets|static|public)\//i, name: 'Static assets', severity: SEVERITY.MEDIUM },
-  { pattern: /^\/_next\//i, name: 'Next.js assets', severity: SEVERITY.HIGH },
-  {
-    pattern: /^\/wp-content\/(themes|plugins)\/.*\.(css|js)$/i,
-    name: 'WordPress theme/plugin assets',
-    severity: SEVERITY.HIGH,
-  },
-];
 
 // Sensitive paths that shouldn't be exposed in robots.txt
 const SENSITIVE_PATHS = [
@@ -484,7 +472,6 @@ class RobotsParser {
     const { stop, unreadAgents } = new RobotsLineReader(result).read(content);
 
     this.#validateUserAgentRules(result, unreadAgents);
-    this.#checkCriticalPathBlocking(result);
     this.#checkSensitivePathExposure(result);
     this.#checkProblematicPatterns(result);
     this.#checkWildcardUsage(result);
@@ -584,55 +571,6 @@ class RobotsParser {
         detail: 'Consider adding "User-agent: *" rules as a fallback for crawlers not explicitly listed',
         severity: SEVERITY.LOW,
       });
-    }
-  }
-
-  /**
-   * Check if critical paths (CSS/JS) are being blocked
-   * @param {object} result - Result object
-   */
-  static #checkCriticalPathBlocking(result: RobotsResult) {
-    for (const [userAgent, rules] of Object.entries(result.userAgents)) {
-      // Skip if not a major bot
-      if (userAgent !== '*' && !IMPORTANT_BOTS.includes(userAgent.toLowerCase())) {
-        continue;
-      }
-
-      const overridden = new Set(
-        CRITICAL_PATHS.filter((critical) =>
-          rules.allow.some(
-            (allowPath: string) =>
-              allowPath &&
-              (critical.pattern.test(allowPath) || allowPath.includes('.css') || allowPath.includes('.js')),
-          ),
-        ),
-      );
-
-      for (const disallowPath of rules.disallow) {
-        if (!disallowPath) continue;
-
-        // Check wildcard JS/CSS blocks (e.g. /*.js$, /*.css$) — only report the generic CSS/JS issue
-        const isWildcardJsCss =
-          disallowPath === '/*.css' ||
-          disallowPath === '/*.js' ||
-          disallowPath === '/*.css$' ||
-          disallowPath === '/*.js$';
-
-        for (const critical of CRITICAL_PATHS) {
-          // For wildcard rules, only report the generic CSS/JS entry, not framework-specific ones
-          if (isWildcardJsCss && critical.pattern.source !== CRITICAL_PATHS[0].pattern.source) {
-            continue;
-          }
-
-          if ((critical.pattern.test(disallowPath) || isWildcardJsCss) && !overridden.has(critical)) {
-            result.errors.push({
-              message: `${critical.name} may be blocked`,
-              detail: `User-agent "${userAgent}" has "Disallow: ${disallowPath}" which blocks ${critical.name}. This prevents proper page rendering for SEO.`,
-              severity: critical.severity,
-            });
-          }
-        }
-      }
     }
   }
 
@@ -788,79 +726,146 @@ class RobotsParser {
   static isPathAllowed(path: string, userAgent: string, result: RobotsResult) {
     // Get rules for this user-agent, falling back to wildcard
     const rules = result.userAgents[userAgent] || result.userAgents['*'];
-    if (!rules) return true; // No rules = allowed
-
-    // Find the most specific matching rule
-    let matchedAllow = null;
-    let matchedDisallow = null;
-
-    for (const allowPath of rules.allow) {
-      if (this.#pathMatches(path, allowPath)) {
-        if (!matchedAllow || allowPath.length > matchedAllow.length) {
-          matchedAllow = allowPath;
-        }
-      }
-    }
-
-    for (const disallowPath of rules.disallow) {
-      if (this.#pathMatches(path, disallowPath)) {
-        if (!matchedDisallow || disallowPath.length > matchedDisallow.length) {
-          matchedDisallow = disallowPath;
-        }
-      }
-    }
-
-    // If no rules match, it's allowed
-    if (!matchedAllow && !matchedDisallow) return true;
-
-    // If only one matches, use that
-    if (matchedAllow && !matchedDisallow) return true;
-    if (matchedDisallow && !matchedAllow) return false;
-
-    // Both match - longer rule wins, Allow wins ties
-    return matchedAllow!.length >= matchedDisallow!.length;
+    return blockingRule(path, rules) === null;
   }
 
-  /**
-   * Check if a path matches a robots.txt pattern
-   * @param {string} path - URL path
-   * @param {string} pattern - Robots.txt pattern
-   * @returns {boolean}
-   */
-  static #pathMatches(path: string, pattern: string) {
-    if (!pattern) return false;
+  /** The rules of a robots.txt body, by user agent (no fetch, no findings). */
+  static rulesFromText(content: string): Record<string, RobotsRules> {
+    const result: RobotsResult = {
+      sitemaps: [],
+      userAgents: {},
+      crawlDelay: {},
+      host: null,
+      errors: [],
+      metadata: { size: content.length, responseTime: 0, contentType: null, statusCode: null },
+    };
+    new RobotsLineReader(result).read(content.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n'));
+    return result.userAgents;
+  }
+}
 
-    // Limit pattern length to prevent ReDoS attacks
-    const MAX_PATTERN_LENGTH = 500;
-    if (pattern.length > MAX_PATTERN_LENGTH) {
-      // For overly long patterns, fall back to simple matching
-      return pattern === path || path.startsWith(pattern.replace(/\*.*$/, ''));
-    }
+/**
+ * The Disallow rule that blocks `path` under `rules`, or null when the path may be crawled. The
+ * longest matching rule wins and Allow wins a tie, as Google reads robots.txt.
+ */
+export function blockingRule(path: string, rules: RobotsRules | undefined): string | null {
+  if (!rules) return null;
+  const longest = (patterns: string[]) =>
+    patterns.reduce<string | null>((best, p) => (pathMatches(path, p) && (!best || p.length > best.length) ? p : best), null);
+  const disallow = longest(rules.disallow);
+  if (!disallow) return null;
+  const allow = longest(rules.allow);
+  return allow && allow.length >= disallow.length ? null : disallow;
+}
 
-    // Limit consecutive wildcards to prevent catastrophic backtracking
-    const normalizedPattern = pattern.replace(/\*{2,}/g, '*');
+/** The rules Googlebot follows: its own group when robots.txt has one, else the `*` group. */
+export function googlebotRules(userAgents: Record<string, RobotsRules> | undefined): RobotsRules | undefined {
+  if (!userAgents) return undefined;
+  const own = Object.keys(userAgents).find((agent) => agent.toLowerCase() === 'googlebot');
+  return own ? userAgents[own] : userAgents['*'];
+}
 
-    // Convert robots.txt pattern to regex
-    let regexPattern = normalizedPattern
-      .replace(/[.+?^${}()|[\]\\]/g, '\\$&') // Escape regex special chars
-      .replace(/\*/g, '.*?'); // * becomes .*? (non-greedy to prevent backtracking)
-
-    // $ at end means end of string
-    if (regexPattern.endsWith('$')) {
-      regexPattern = regexPattern.slice(0, -1) + '$';
-    } else {
-      regexPattern += '.*'; // Pattern matches prefix
-    }
-
-    regexPattern = '^' + regexPattern;
-
+/**
+ * Scripts and stylesheets the crawled pages loaded from the site's own host that robots.txt stops
+ * Googlebot from fetching, with the rule that blocks each. robots.txt only governs its own host,
+ * so files on other hosts (a CDN, a vendor) are not judged here.
+ */
+export function robotsBlockedAssets(
+  userAgents: Record<string, RobotsRules> | undefined,
+  origin: string,
+  assetUrls: Iterable<string>,
+): Array<{ url: string; rule: string }> {
+  const rules = googlebotRules(userAgents);
+  if (!rules?.disallow.length) return [];
+  let host: string;
+  try {
+    host = new URL(origin).host.toLowerCase();
+  } catch {
+    return [];
+  }
+  const out: Array<{ url: string; rule: string }> = [];
+  for (const url of new Set(assetUrls)) {
+    let u: URL;
     try {
-      // Use timeout-safe regex matching
-      const regex = new RegExp(regexPattern);
-      return regex.test(path);
+      u = new URL(url);
     } catch {
-      return pattern === path || path.startsWith(pattern);
+      continue;
     }
+    if (u.host.toLowerCase() !== host) continue;
+    const rule = blockingRule(u.pathname + u.search, rules);
+    if (rule) out.push({ url, rule });
+  }
+  return out.sort((a, b) => a.url.localeCompare(b.url));
+}
+
+/**
+ * "CSS/JS files may be blocked" (HIGH), decided from the files the crawled pages actually loaded:
+ * a Disallow rule that matches no loaded script or stylesheet (`/cart.js`, an endpoint the page
+ * never requests) blocks nothing that renders.
+ */
+export function cssJsBlockedIssue(
+  userAgents: Record<string, RobotsRules> | undefined,
+  origin: string,
+  pages: Record<string, { siteHints?: { renderAssets?: string[] } }>,
+): { message: string; detail: string; severity: string; pages: number } | null {
+  const pagesByAsset = new Map<string, number>();
+  for (const page of Object.values(pages)) {
+    for (const url of new Set(page.siteHints?.renderAssets ?? [])) pagesByAsset.set(url, (pagesByAsset.get(url) ?? 0) + 1);
+  }
+  const blocked = robotsBlockedAssets(userAgents, origin, pagesByAsset.keys());
+  if (!blocked.length) return null;
+  const affected = Object.values(pages).filter((p) =>
+    (p.siteHints?.renderAssets ?? []).some((u) => blocked.some((b) => b.url === u)),
+  ).length;
+  const rules = [...new Set(blocked.map((b) => b.rule))];
+  const list = blocked
+    .slice(0, MAX_LISTED)
+    .map((b) => `<li><a href="${escapeHtml(b.url)}">${escapeHtml(b.url)}</a> (Disallow: ${escapeHtml(b.rule)})</li>`)
+    .join('');
+  const more = blocked.length > MAX_LISTED ? `<li>and ${blocked.length - MAX_LISTED} more</li>` : '';
+  return {
+    message: 'CSS/JS files may be blocked',
+    detail: `robots.txt stops Googlebot from fetching ${blocked.length} script or stylesheet file(s) that ${affected} crawled page(s) load (${listFirst(rules.map((r) => `"Disallow: ${escapeHtml(r)}"`), ', ')}). Google needs these files to render the page as visitors see it:<ul>${list}${more}</ul>`,
+    severity: SEVERITY.HIGH,
+    pages: affected,
+  };
+}
+
+/**
+ * Check if a path matches a robots.txt pattern
+ * @param {string} path - URL path
+ * @param {string} pattern - Robots.txt pattern
+ * @returns {boolean}
+ */
+function pathMatches(path: string, pattern: string) {
+  if (!pattern) return false;
+
+  // Limit pattern length to prevent ReDoS attacks
+  const MAX_PATTERN_LENGTH = 500;
+  if (pattern.length > MAX_PATTERN_LENGTH) {
+    // For overly long patterns, fall back to simple matching
+    return pattern === path || path.startsWith(pattern.replace(/\*.*$/, ''));
+  }
+
+  // Limit consecutive wildcards to prevent catastrophic backtracking
+  const normalizedPattern = pattern.replace(/\*{2,}/g, '*');
+
+  // Convert robots.txt pattern to regex. A trailing $ anchors the end; it is taken off before the
+  // escaping, which would otherwise turn it into a literal "$".
+  const anchored = normalizedPattern.endsWith('$');
+  let regexPattern = (anchored ? normalizedPattern.slice(0, -1) : normalizedPattern)
+    .replace(/[.+?^${}()|[\]\\]/g, '\\$&') // Escape regex special chars
+    .replace(/\*/g, '.*?'); // * becomes .*? (non-greedy to prevent backtracking)
+  regexPattern += anchored ? '$' : '.*'; // Without $ the pattern matches a prefix
+
+  regexPattern = '^' + regexPattern;
+
+  try {
+    // Use timeout-safe regex matching
+    const regex = new RegExp(regexPattern);
+    return regex.test(path);
+  } catch {
+    return pattern === path || path.startsWith(pattern);
   }
 }
 

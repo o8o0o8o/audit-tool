@@ -6520,30 +6520,32 @@ void describe('live-verifier: robotsSitemapVerdict', () => {
 });
 
 void describe('live-verifier: robotsCssJsBlockedVerdict', () => {
-  void it('confirms a wildcard JS/CSS Disallow under "*" with no Allow override', () => {
-    assert.strictEqual(robotsCssJsBlockedVerdict('User-agent: *\nDisallow: /*.js$').status, 'confirmed');
-    assert.strictEqual(robotsCssJsBlockedVerdict('User-agent: Googlebot\nDisallow: /*.css').status, 'confirmed');
+  const js = ['https://ex.com/assets/app.js'];
+  void it('confirms when robots.txt still blocks a cited file for Googlebot', () => {
+    assert.strictEqual(robotsCssJsBlockedVerdict('User-agent: *\nDisallow: /*.js$', js).status, 'confirmed');
+    assert.strictEqual(robotsCssJsBlockedVerdict('User-agent: Googlebot\nDisallow: /assets/', js).status, 'confirmed');
   });
 
-  void it('refutes when an Allow override re-exposes CSS/JS', () => {
+  void it('refutes when an Allow override re-exposes the file', () => {
     assert.strictEqual(
-      robotsCssJsBlockedVerdict('User-agent: *\nDisallow: /*.js$\nAllow: /assets/app.js').status,
+      robotsCssJsBlockedVerdict('User-agent: *\nDisallow: /*.js$\nAllow: /assets/app.js', js).status,
       'refuted',
     );
   });
 
-  void it('refutes when no wildcard CSS/JS block exists (ordinary disallows are fine)', () => {
-    assert.strictEqual(robotsCssJsBlockedVerdict('User-agent: *\nDisallow: /admin\nDisallow: /cart').status, 'refuted');
+  void it('refutes when no rule blocks the cited files (ordinary disallows are fine)', () => {
+    assert.strictEqual(robotsCssJsBlockedVerdict('User-agent: *\nDisallow: /admin\nDisallow: /cart.js', js).status, 'refuted');
   });
 
-  void it('a JS/CSS block scoped to a NON-major bot does not confirm', () => {
-    assert.strictEqual(robotsCssJsBlockedVerdict('User-agent: AhrefsBot\nDisallow: /*.js$').status, 'refuted');
+  void it('a block scoped to a bot other than Googlebot does not confirm', () => {
+    assert.strictEqual(robotsCssJsBlockedVerdict('User-agent: AhrefsBot\nDisallow: /*.js$', js).status, 'refuted');
   });
 
-  void it('unfetchable robots.txt → unverified (unreachable)', () => {
-    const r = robotsCssJsBlockedVerdict(null);
+  void it('unfetchable robots.txt or no cited file → unverified', () => {
+    const r = robotsCssJsBlockedVerdict(null, js);
     assert.strictEqual(r.status, 'unverified');
     assert.strictEqual(r.code, 'unreachable');
+    assert.strictEqual(robotsCssJsBlockedVerdict('User-agent: *\nDisallow: /*.js$', []).status, 'unverified');
   });
 });
 

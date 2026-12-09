@@ -5,6 +5,8 @@ import { categorize } from '../lib/phase2/categorize';
 import { scoredCategoryOf } from '../lib/phase2/score-impact';
 import { EXTENDED_FIX_RECOMMENDATIONS } from '../lib/scoring/fix-recommendations-extended';
 import { nextjsOverrideFor } from '../lib/scoring/nextjs-recommendations';
+import { RobotsParser, blockingRule, cssJsBlockedIssue, robotsBlockedAssets } from '../lib/parsers/robots-parser';
+import { SEVERITY } from '../lib/constants';
 import type { Issue, PageInfo } from '../lib/types';
 
 const tagPage = (o: { ga4?: string[]; gtm?: string[]; hits?: string[] }): PageInfo =>
@@ -49,5 +51,46 @@ void describe('Low GA4 coverage', () => {
     const fix = EXTENDED_FIX_RECOMMENDATIONS['Low GA4 coverage across site'].fix;
     assert.doesNotMatch(fix, /_app|_document|layout|Next/i);
     assert.match(nextjsOverrideFor('Low GA4 coverage across site')?.fix ?? '', /layout/);
+  });
+});
+
+void describe('CSS/JS files may be blocked', () => {
+  const rules = (txt: string) => RobotsParser.rulesFromText(txt);
+  const page = (assets: string[]) => ({ siteHints: { renderAssets: assets } });
+
+  void it('ignores a Disallow on a .js URL the pages never load (Shopify /cart.js)', () => {
+    const robots = rules('User-agent: *\nDisallow: /cart.js\nDisallow: /cdn/wpm/*.js\nDisallow: /checkout');
+    const pages = { 'https://shop.com/': page(['https://shop.com/cdn/shop/t/1/assets/theme.js', 'https://shop.com/cdn/shop/t/1/assets/base.css']) };
+    assert.strictEqual(cssJsBlockedIssue(robots, 'https://shop.com', pages), null);
+  });
+
+  void it('reports a loaded script or stylesheet that a Googlebot rule blocks, with the file and the rule', () => {
+    const robots = rules('User-agent: *\nDisallow: /assets/\nAllow: /assets/public/');
+    const pages = {
+      'https://ex.com/': page(['https://ex.com/assets/app.js', 'https://ex.com/assets/public/ok.css']),
+      'https://ex.com/a': page(['https://ex.com/assets/app.js']),
+      'https://ex.com/b': page(['https://ex.com/assets/public/ok.css']),
+    };
+    const f = cssJsBlockedIssue(robots, 'https://ex.com', pages);
+    assert.strictEqual(f?.severity, SEVERITY.HIGH);
+    assert.strictEqual(f.pages, 2);
+    assert.match(f.detail, /https:\/\/ex\.com\/assets\/app\.js/);
+    assert.match(f.detail, /Disallow: \/assets\//);
+    assert.doesNotMatch(f.detail, /ok\.css/);
+  });
+
+  void it('reads the Googlebot group when there is one, and files on other hosts are not judged', () => {
+    const robots = rules('User-agent: *\nDisallow: /*.js$\n\nUser-agent: Googlebot\nDisallow: /private');
+    assert.deepStrictEqual(robotsBlockedAssets(robots, 'https://ex.com', ['https://ex.com/app.js']), []);
+    const star = rules('User-agent: *\nDisallow: /*.js$');
+    assert.deepStrictEqual(robotsBlockedAssets(star, 'https://ex.com', ['https://cdn.other.com/app.js']), []);
+    assert.deepStrictEqual(robotsBlockedAssets(star, 'https://ex.com', ['https://ex.com/app.js']), [
+      { url: 'https://ex.com/app.js', rule: '/*.js$' },
+    ]);
+  });
+
+  void it('a $ rule anchors the end of the path', () => {
+    assert.strictEqual(blockingRule('/app.js?v=1', { allow: [], disallow: ['/*.js$'] }), null);
+    assert.strictEqual(blockingRule('/app.js', { allow: [], disallow: ['/*.js$'] }), '/*.js$');
   });
 });

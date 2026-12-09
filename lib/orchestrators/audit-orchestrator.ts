@@ -5,6 +5,7 @@
 
 import { checkFaviconAndManifest } from '../analyzers/performance/favicon-manifest-validator';
 import { detectLanguagePatternsInUrls } from './language-pattern-detector';
+import { cssJsBlockedIssue } from '../parsers/robots-parser';
 import { promises as fsPromises } from 'fs';
 import * as path from 'path';
 import { SEVERITY, CRAWL_SETTINGS } from '../constants';
@@ -825,6 +826,8 @@ class AuditOrchestrator {
       sitemapMembership?: string[];
       singlePage?: boolean;
       sampledCrawl?: boolean;
+      /** robots.txt rules by user agent, for "CSS/JS files may be blocked" (absent: not checked). */
+      robotsUserAgents?: Record<string, { allow: string[]; disallow: string[] }>;
     } = {},
   ) {
     // Load analysis config for analyzers that support configurable thresholds
@@ -1035,6 +1038,13 @@ class AuditOrchestrator {
       {
         name: 'Outbound Link Health (Site-Wide)',
         run: () => OutboundLinkChecker.analyzeSiteWide(pageData.pages),
+      },
+      {
+        name: 'robots.txt Blocks Scripts or Styles',
+        run: () => {
+          const issue = options.robotsUserAgents ? cssJsBlockedIssue(options.robotsUserAgents, origin, contentPages) : null;
+          return { issues: issue ? [issue] : [] };
+        },
       },
     ];
 

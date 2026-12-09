@@ -48,6 +48,7 @@ import {
 import { isAgenticFinding } from '../analyzers/agentic/agentic-checks';
 import { isNeverRefuteCheckFinding } from '../analyzers/site-checks/site-checks-types';
 import { needsSri } from '../analyzers/security/sri-analyzer';
+import { RobotsParser, robotsBlockedAssets } from '../parsers/robots-parser';
 import type { FindingKind } from '../types';
 
 // SSRF guard for the standalone --verify re-fetch: the report's example URLs are
@@ -2564,9 +2565,9 @@ const CHECKERS: LiveChecker[] = [
     check: () => unverifiable('handled by the robots.txt special verifier'),
   },
   {
-    // "CSS/JS files may be blocked" — a robots.txt wildcard Disallow (/*.js$,
-    // /*.css) that stops crawlers fetching render-critical assets. Site-wide and
-    // stable: handled by the robots.txt special verifier (fetched once), which
+    // "CSS/JS files may be blocked" — robots.txt stops Googlebot fetching scripts or
+    // stylesheets the crawled pages load. Site-wide and stable: handled by the
+    // robots.txt special verifier (fetched once), which re-checks the cited files and
     // confirms AND refutes. Exempt from the plural guard (single representative file).
     kind: 'css-js-blocked',
     match: (t) => /css\/js.*blocked|blocks css\/js|css and js.*blocked/.test(t),
@@ -2889,59 +2890,24 @@ async function verifyRobotsSitemap(
 }
 
 /**
- * Pure verdict for "CSS/JS files may be blocked": confirmed when robots.txt has a
- * wildcard `Disallow: /*.js` / `/*.css` (± `$`) under `*` or a major search bot,
- * with NO overriding `Allow:` exposing `.css`/`.js` — mirrors
- * RobotsParser.#checkCriticalPathBlocking. Refuted when no such blocking rule
- * survives. A null body (unfetchable) → unverified. Unit-tested.
+ * Pure verdict for "CSS/JS files may be blocked": the finding names the scripts and stylesheets the
+ * crawl saw blocked. Confirmed when the live robots.txt still stops Googlebot from fetching one of
+ * them (same rules as `robotsBlockedAssets`), refuted when it blocks none. A null body
+ * (unfetchable) or no cited file → unverified. Unit-tested.
  */
-export function robotsCssJsBlockedVerdict(body: string | null): CheckResult {
+export function robotsCssJsBlockedVerdict(body: string | null, assetUrls: string[]): CheckResult {
   if (body == null) return unverifiable('could not fetch robots.txt', 'unreachable');
-  const isWildcardJsCss = (p: string): boolean => p === '/*.css' || p === '/*.js' || p === '/*.css$' || p === '/*.js$';
-  const isMajor = (ua: string): boolean =>
-    ua === '*' || /googlebot|bingbot|slurp|duckduckbot|baiduspider|yandex/i.test(ua);
-  const lines = body
-    .split(/\r?\n/)
-    .map((l) => l.replace(/#.*$/, '').trim())
-    .filter(Boolean);
-  let blocked = false;
-  let groupDisallow: string[] = [];
-  let groupAllow: string[] = [];
-  let groupMajor = false;
-  let pendingAgents = true; // consecutive UA lines share the following directives
-  const flush = (): void => {
-    if (groupMajor) {
-      for (const d of groupDisallow) {
-        if (!isWildcardJsCss(d)) continue;
-        const override = groupAllow.some((a) => a.includes('.css') || a.includes('.js'));
-        if (!override) blocked = true;
-      }
-    }
-    groupDisallow = [];
-    groupAllow = [];
-    groupMajor = false;
-  };
-  for (const line of lines) {
-    const ua = line.match(/^user-agent:\s*(.+)$/i);
-    if (ua) {
-      if (!pendingAgents) flush(); // a UA line after directives starts a new group
-      if (isMajor(ua[1].trim())) groupMajor = true;
-      pendingAgents = true;
-      continue;
-    }
-    pendingAgents = false;
-    const dis = line.match(/^disallow:\s*(.*)$/i);
-    if (dis) {
-      groupDisallow.push(dis[1].trim());
-      continue;
-    }
-    const alw = line.match(/^allow:\s*(.*)$/i);
-    if (alw) groupAllow.push(alw[1].trim());
+  if (!assetUrls.length) return unverifiable('no blocked file cited', 'no-example');
+  let origin: string;
+  try {
+    origin = new URL(assetUrls[0]).origin;
+  } catch {
+    return unverifiable('no blocked file cited', 'no-example');
   }
-  flush();
-  return blocked
-    ? confirmed('robots.txt still blocks CSS/JS via a wildcard Disallow (/*.js or /*.css) with no Allow override')
-    : refuted('robots.txt has no wildcard CSS/JS Disallow blocking rendering now');
+  const blocked = robotsBlockedAssets(RobotsParser.rulesFromText(body), origin, assetUrls);
+  return blocked.length
+    ? confirmed(`robots.txt still blocks ${blocked[0].url} for Googlebot (Disallow: ${blocked[0].rule})`)
+    : refuted('robots.txt no longer blocks the cited scripts or stylesheets for Googlebot');
 }
 
 /** Fetch robots.txt for the finding's origin and apply {@link robotsCssJsBlockedVerdict}. */
@@ -2960,7 +2926,7 @@ async function verifyCssJsBlocked(
   }
   if (!origin) return unverifiable('no site origin to fetch robots.txt', 'no-example');
   const body = await fetchText(`${origin}/robots.txt`, timeoutMs);
-  return robotsCssJsBlockedVerdict(body);
+  return robotsCssJsBlockedVerdict(body, f.exampleUrls);
 }
 
 /** Page cap for the homepage reachability BFS (orphan/unreachable checks). */

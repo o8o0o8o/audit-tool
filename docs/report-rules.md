@@ -172,6 +172,14 @@ validators (`duplicate-checker`, `content-similarity-analyzer`) keep skipping
 redirect that ends on another organisation's domain is stored the same way but its
 target is not crawled or analysed: that page's cookies, consent tool and analytics
 are not the audited site's.
+The exception is a homepage that moved: before the crawl the origin's homepage is
+loaded once (`lib/crawler/home-redirect.ts`), and when it ends on a 2xx HTML page of
+another domain (not a login, parked-domain or bot-challenge host) that domain counts
+as the site's own for both redirect rules, the run records `homeRedirect: { from, to }`
+and reports "Homepage redirects to another domain" (LOW). `--proceed` keeps the first
+answer. The sitemap checks still compare with the configured origin, so sitemap URLs
+on the new domain stay "Incorrect origin" and redirecting old URLs stay "3xx redirects
+in sitemap"; the new finding explains why.
 
 **Content checks only see real HTML pages.** Site-wide content validators in
 `runSiteWideValidation` receive `contentPages`: status 200, not `redirectOnly`, not

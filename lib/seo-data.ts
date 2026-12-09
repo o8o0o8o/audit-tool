@@ -17,6 +17,7 @@ import { ErrorAggregator, isDefectivePageOwnerFinding } from './utils/error-aggr
 import { ProgressManager, resolveResumeVisual } from './orchestrators/progress-manager';
 import { AuditOrchestrator } from './orchestrators/audit-orchestrator';
 import { CrawlerEngine } from './crawler/crawler-engine';
+import { followHomeDomainMove } from './crawler/home-redirect';
 import { RobotsParser } from './parsers/robots-parser';
 import { SitemapParser } from './parsers/sitemap-parser';
 import { probeSitemapMedia } from './orchestrators/sitemap-media-probe';
@@ -587,6 +588,13 @@ class SEOData {
   }
 
   async #analyzePages() {
+    // A homepage redirecting to another domain moved the site there: its pages are crawled as the site's own.
+    const move = await followHomeDomainMove(this.#results, {
+      origin: this.origin,
+      proceed: this.#proceed,
+      saveError: this.saveError.bind(this),
+    });
+    if (move) this.#crawler.siteAliases = [move.to];
     // Apply --exclude patterns and --limit before crawling.
     // A lead scan keeps the whole sitemap as candidates and chooses its pages after the homepage
     // has been loaded; its limit is one total cap, enforced by the orchestrator and the crawler.
@@ -648,6 +656,7 @@ class SEOData {
       incomingLinksTracking: this.#incomingLinksTracking,
       saveError: this.saveError.bind(this) as Parameters<typeof AuditOrchestrator.analyzePages>[0]['saveError'],
       saveData: this.saveData.bind(this),
+      reloadPages: () => this.#pm.reloadEvictedPages(this.#results.pageData.pages),
       resultsDir: this.resultsDir,
       origin: this.origin,
       limit: this.#limit,
@@ -715,9 +724,6 @@ class SEOData {
       cap: this.#limit ?? 25,
       isAllowed: (path: string) =>
         RobotsParser.isPathAllowed(path, '*', robots) && !excluded.some((re) => re.test(path)),
-      reloadPages: () => {
-        this.#pm.reloadEvictedPages(this.#results.pageData.pages);
-      },
     };
   }
 

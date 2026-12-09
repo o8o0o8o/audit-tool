@@ -114,6 +114,7 @@ export const ISSUE_CATALOG: Record<string, IssueDescriptor> = {
   'Sitemap image URLs fail to load': { tier: 'warning', category: 'seo' },
   'Sitemap video URLs fail to load': { tier: 'warning', category: 'seo' },
   'Some pages have redirect chains or loops': { tier: 'error', category: 'seo' },
+  'Homepage redirects to another domain': { tier: 'notice', category: 'seo' },
   'Soft 404 detected': { tier: 'error', category: 'seo' },
   'Pages blocked via X-Robots-Tag header': { tier: 'error', category: 'seo' },
   'Alternates are not set for some pages': { tier: 'warning', category: 'seo' },

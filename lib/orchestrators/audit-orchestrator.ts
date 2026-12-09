@@ -63,6 +63,8 @@ interface AnalyzeContext {
   saveError: SaveErrorFn;
   /** Writes a checkpoint; a full audit calls it once its crawl has finished. */
   saveData?: () => Promise<void>;
+  /** Brings pages that a checkpoint save moved to disk back into `results.pageData.pages`. */
+  reloadPages?: () => void;
   /** `--limit`: also caps the "missing from sitemap" pass; the crawler's page budget (2N) caps the total. */
   limit?: number | null;
   /** A page cap is on: the pages found through links are loaded spread over templates, not in the order found. */
@@ -78,8 +80,6 @@ interface AnalyzeContext {
     cap: number;
     /** robots.txt check for `*`; a disallowed URL is never loaded. */
     isAllowed?: (path: string) => boolean;
-    /** Brings pages that a checkpoint save moved to disk back into `results.pageData.pages`. */
-    reloadPages?: () => void;
   };
   /** Single-page audit (`--page=<url>`): load only this page (and its same-site redirect target). */
   singlePage?: string;
@@ -375,7 +375,7 @@ class AuditOrchestrator {
     let failedPages = first.failedPages;
 
     // A checkpoint save may have moved the homepage to disk; bring it back to read its links.
-    lead.reloadPages?.();
+    context.reloadPages?.();
     let homePage: PageInfo | undefined = results.pageData.pages[home];
     let landed = home;
     for (let hop = 0; hop < 3 && homePage?.redirectOnly && homePage.finalUrl; hop++) {
@@ -486,6 +486,8 @@ class AuditOrchestrator {
       sitemapUrls: results.sitemaps.urls,
     });
 
+    // The crawl's checkpoint saves may have moved the loaded pages to disk.
+    context.reloadPages?.();
     let landed = start;
     let page: PageInfo | undefined = results.pageData.pages[start];
     for (let hop = 0; hop < 4 && page?.redirectOnly && page.finalUrl; hop++) {

@@ -11,6 +11,7 @@ import type { PageInfo, CrawlProfile } from '../types';
 import { formatBytes } from '../utils';
 import type { FileManager } from '../storage/file-manager';
 import type { SiteChecksData } from '../analyzers/site-checks/site-checks-types';
+import type { HomeRedirect } from '../crawler/home-redirect';
 
 interface BatchInfo {
   file: string;
@@ -57,6 +58,7 @@ interface MetadataData {
   publicProfile?: boolean;
   leadScan?: unknown;
   singlePage?: unknown;
+  homeRedirect?: HomeRedirect;
 }
 
 /** The checkpoint's `visual` setting; a legacy checkpoint without the field never ran the visual analyzers. */
@@ -98,6 +100,7 @@ export function buildCheckpointMetadata(results: ProgressResults) {
     ...(results.publicProfile ? { publicProfile: true } : {}),
     ...(results.leadScan ? { leadScan: results.leadScan } : {}),
     ...(results.singlePage ? { singlePage: results.singlePage } : {}),
+    ...(results.homeRedirect ? { homeRedirect: results.homeRedirect } : {}),
     // Only when the page cap stopped the crawl (`PageCapInfo`).
     ...(results.pageCap ? { pageCap: results.pageCap } : {}),
   };
@@ -121,6 +124,8 @@ export interface ProgressResults {
   leadScan?: unknown;
   /** `--page`: the single page audited (`SinglePageInfo`). */
   singlePage?: unknown;
+  /** The homepage redirected to another domain, crawled as the site's own. */
+  homeRedirect?: HomeRedirect;
   /** The page cap stopped the crawl (`PageCapInfo`). */
   pageCap?: unknown;
   pageData: CrawlState & {
@@ -258,6 +263,7 @@ class ProgressManager {
       visual: checkpointVisual(metadataTyped),
       ...(metadataTyped.leadScan ? { leadScan: metadataTyped.leadScan } : {}),
       ...(metadataTyped.singlePage ? { singlePage: metadataTyped.singlePage } : {}),
+      ...(metadataTyped.homeRedirect ? { homeRedirect: metadataTyped.homeRedirect } : {}),
       pageData: {
         pages,
         processedPages: processedPagesSet,

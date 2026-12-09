@@ -4,7 +4,6 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isPartialCrawl, stopOnAbort } from '../lib/crawler/page-cap';
 import { LinkDepthAnalyzer } from '../lib/analyzers/site-wide/link-depth-analyzer';
-import { AuditOrchestrator } from '../lib/orchestrators/audit-orchestrator';
 import type { PageInfo } from '../lib/types';
 
 const o = 'https://x.com';
@@ -33,14 +32,6 @@ void describe('crawl stopped on an abort', () => {
       frontierLost: false,
     });
     assert.equal(sampledCrawl, true);
-
-    const found: string[] = [];
-    const orphanPages = { [`${o}/b/`]: { foundIn: 'sitemap', hasIncomingLinks: false } } as unknown as Record<
-      string,
-      PageInfo
-    >;
-    AuditOrchestrator.reportOrphanedPages(orphanPages, (message) => void found.push(message), { sampledCrawl });
-    assert.deepEqual(found, []);
 
     const pages = { [`${o}/`]: { status: 200 }, [`${o}/b/`]: { status: 200 } } as unknown as Record<string, PageInfo>;
     const r = LinkDepthAnalyzer.analyze(pages, {}, o, { sampledCrawl });

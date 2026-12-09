@@ -17,6 +17,13 @@ import { DuplicateChecker } from '../lib/analyzers/site-wide/duplicate-checker';
 import { checkHreflangTargets } from '../lib/analyzers/site-wide/crawl-graph-checks';
 import { InternationalSEOValidator } from '../lib/analyzers/site-wide/international-seo-validator';
 import { KeywordCannibalisationAnalyzer } from '../lib/analyzers/site-wide/keyword-cannibalisation-analyzer';
+import { LinkDepthAnalyzer } from '../lib/analyzers/site-wide/link-depth-analyzer';
+import { IndexabilityValidator } from '../lib/analyzers/site-wide/indexability-validator';
+import { withSitemapMembership } from '../lib/orchestrators/audit-orchestrator';
+import { fullSitemapUrlList } from '../lib/seo-data';
+import { getIncomingLinkCount } from '../lib/utils';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 type Reported = { message: string; detail: string; severity: string };
 const collector = () => {
@@ -328,5 +335,57 @@ void describe('keyword cannibalisation', () => {
     });
     assert.ok(two.length > 0);
     assert.equal(two[0].pages, 2);
+  });
+});
+
+// ─── 6. One orphan finding, normalised lookup, links carried through redirects ─
+
+void describe('orphan pages', () => {
+  const H = 'https://h.test';
+  const orphans = (pages: Record<string, PageInfo>, incoming: Record<string, string[]>) =>
+    LinkDepthAnalyzer.analyze(pages, incoming, H)
+      .issues.filter((i) => i.message === 'Orphan page (no internal links point to it)')
+      .map((i) => (i.detail ?? '').match(/href="([^"]+)"/)?.[1]);
+
+  void it('incoming links are found under the other trailing-slash form and through a redirect', () => {
+    assert.equal(getIncomingLinkCount({ [`${H}/about`]: [`${H}/`] }, `${H}/about/`), 1);
+    assert.equal(getIncomingLinkCount({ [`${H}/a`]: [`${H}/`], [`${H}/a/`]: [`${H}/`, `${H}/b`] }, `${H}/a`), 2);
+    const pages = {
+      [`${H}/`]: { url: `${H}/`, status: 200 },
+      [`${H}/about/`]: { url: `${H}/about/`, status: 200 },
+      [`${H}/old-team`]: { url: `${H}/old-team`, status: 301, redirectOnly: true, finalUrl: `${H}/team` },
+      [`${H}/team`]: { url: `${H}/team`, status: 200 },
+      [`${H}/gone`]: { url: `${H}/gone`, status: 404 },
+      [`${H}/lonely`]: { url: `${H}/lonely`, status: 200 },
+    } as unknown as Record<string, PageInfo>;
+    const incoming = { [`${H}/about`]: [`${H}/`], [`${H}/old-team`]: [`${H}/`], [`${H}/`]: [`${H}/about/`] };
+    assert.deepEqual(orphans(pages, incoming), [`${H}/lonely`]);
+  });
+
+  void it('the site-wide run no longer emits the second orphan finding', () => {
+    const source = readFileSync(join(__dirname, '..', 'lib', 'orchestrators', 'audit-orchestrator.ts'), 'utf8');
+    assert.ok(!source.includes('Some pages have no incoming links from other pages'));
+  });
+});
+
+// ─── 10. Sitemap membership is the whole sitemap, not the crawl's selection ───
+
+void describe('sitemap membership under --limit / page cap', () => {
+  const S = 'https://m.test';
+  void it('a page listed in the left-out part of the sitemap is not "missing from sitemap"', () => {
+    const selection = { [`${S}/a`]: { loc: `${S}/a` } };
+    const all = fullSitemapUrlList(undefined, [`${S}/a`, `${S}/b/`]);
+    assert.deepEqual(fullSitemapUrlList(all, [`${S}/a`, `${S}/c`]), [`${S}/a`, `${S}/b/`, `${S}/c`]);
+    const membership = withSitemapMembership(selection, all);
+    const pages = {
+      [`${S}/a`]: { url: `${S}/a`, indexability: { isIndexable: true } },
+      [`${S}/b`]: { url: `${S}/b`, indexability: { isIndexable: true } },
+    } as unknown as Record<string, PageInfo>;
+    const withAll = IndexabilityValidator.validateIndexabilityCrawlability(pages, membership);
+    assert.ok(!withAll.issues.some((i) => i.message === 'Indexable pages missing from sitemap'));
+    const selectionOnly = IndexabilityValidator.validateIndexabilityCrawlability(pages, selection);
+    const missing = selectionOnly.issues.find((i) => i.message === 'Indexable pages missing from sitemap');
+    assert.equal(missing?.pages, 1);
+    assert.equal(withSitemapMembership(selection, undefined), selection);
   });
 });

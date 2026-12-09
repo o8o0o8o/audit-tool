@@ -138,6 +138,7 @@ class InternationalSEOValidator {
         message: `Pages missing HTML lang attribute`,
         detail: `${stats.missingLangAttribute.length} page(s) are missing the lang attribute on the <html> tag${moreCount}:<ul>${urlList}</ul>`,
         severity: SEVERITY.HIGH,
+        pages: stats.missingLangAttribute.length,
       });
     }
 
@@ -160,6 +161,7 @@ class InternationalSEOValidator {
         message: `Many pages missing x-default hreflang`,
         detail: `${stats.missingXDefault} page(s) with hreflang are missing the x-default tag. This should point to a default/fallback version for unmatched languages.`,
         severity: SEVERITY.MEDIUM,
+        pages: stats.missingXDefault,
       });
     }
 
@@ -171,6 +173,7 @@ class InternationalSEOValidator {
         message: `Pages missing self-referential hreflang`,
         detail: `${stats.missingSelfReferential.length} page(s) don't include self-referential hreflang tags (each page should reference itself):<ul>${urlList}</ul>`,
         severity: SEVERITY.MEDIUM,
+        pages: stats.missingSelfReferential.length,
       });
     }
 
@@ -188,6 +191,7 @@ class InternationalSEOValidator {
         message: `Pages using non-UTF-8 charset`,
         detail: `${stats.inconsistentCharset.length} page(s) use non-UTF-8 charset. UTF-8 is recommended for international sites:<ul>${charsetList}</ul>`,
         severity: SEVERITY.MEDIUM,
+        pages: stats.inconsistentCharset.length,
       });
     }
 
@@ -227,6 +231,7 @@ class InternationalSEOValidator {
           message: `Many pages missing hreflang on multilanguage site`,
           detail: `${stats.pagesWithoutHreflang} page(s) (${percentWithout}%) don't have hreflang tags, but the site is multilanguage. Add hreflang to all language versions.`,
           severity: SEVERITY.HIGH,
+          pages: stats.pagesWithoutHreflang,
         });
       }
     }
@@ -238,6 +243,7 @@ class InternationalSEOValidator {
         message: `Multilanguage site has no hreflang`,
         detail: `The site links to more than one language version (language switcher or localized URLs), but none of the ${totalPages} crawled page(s) declares hreflang. Search engines cannot match each page to its translation, so the wrong language can rank in each market.`,
         severity: SEVERITY.HIGH,
+        pages: totalPages,
       });
     }
 
@@ -247,6 +253,7 @@ class InternationalSEOValidator {
         message: `Many pages missing language switcher`,
         detail: `${stats.noLanguageSwitcher.length} page(s) have hreflang but no visible language switcher. This impacts user experience.`,
         severity: SEVERITY.LOW,
+        pages: stats.noLanguageSwitcher.length,
       });
     }
 

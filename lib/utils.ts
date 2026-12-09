@@ -1206,12 +1206,29 @@ function hasSSRIndicators(parsedPage: {
 /**
  * Get the number of incoming links for a URL from an incoming links record.
  * Handles both array and number formats.
+ *
+ * The record is keyed by the linked URL as written (WHATWG-normalised), which
+ * can differ from the page's own key by a trailing slash or host case: `/about/`
+ * linked as `/about`. All those forms are read, and the distinct source pages
+ * of the list entries are counted once.
  */
 function getIncomingLinkCount(incomingLinks: Record<string, unknown>, url: string): number {
-  const incoming = incomingLinks[url];
-  if (Array.isArray(incoming)) return incoming.length;
-  if (typeof incoming === 'number') return incoming;
-  return 0;
+  const keys = new Set<string>([url]);
+  try {
+    const href = new URL(url).href;
+    keys.add(href);
+    keys.add(href.endsWith('/') ? href.slice(0, -1) : `${href}/`);
+  } catch {
+    keys.add(url.endsWith('/') ? url.slice(0, -1) : `${url}/`);
+  }
+  const sources = new Set<unknown>();
+  let counted = 0;
+  for (const key of keys) {
+    const incoming = incomingLinks[key];
+    if (Array.isArray(incoming)) for (const source of incoming) sources.add(source);
+    else if (typeof incoming === 'number') counted += incoming;
+  }
+  return sources.size + counted;
 }
 
 /**

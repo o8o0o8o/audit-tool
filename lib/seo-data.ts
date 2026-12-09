@@ -67,6 +67,18 @@ export function resolveResumeAgentic(requested: boolean, pages: Record<string, u
   return restored.some((page) => typeof page === 'object' && page !== null && 'agentic' in page);
 }
 
+/**
+ * Every URL the sitemap lists: the list kept from an earlier pass (a resumed
+ * run's `sitemaps.allUrls`) plus the entries known now, without repeats.
+ */
+export function fullSitemapUrlList(previous: unknown, current: string[]): string[] {
+  const all = new Set<string>(
+    Array.isArray(previous) ? previous.filter((u): u is string => typeof u === 'string') : [],
+  );
+  for (const url of current) all.add(url);
+  return [...all];
+}
+
 class SEOData {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Results object is intentionally dynamic; analyzers attach arbitrary keys at runtime
   #results: Record<string, any>;
@@ -614,7 +626,11 @@ class SEOData {
       this.#capSitemapHeld = held.length;
       this.#writeHeldSitemapEntries(held);
 
-      // Rebuild sitemaps.urls with only filtered URLs
+      // Rebuild sitemaps.urls with only filtered URLs. The whole sitemap (the
+      // URLs left out by --exclude, --limit or the page cap included) stays in
+      // `sitemaps.allUrls` and is persisted with the run, so "not listed in
+      // sitemap" checks a page against the sitemap, not against the selection.
+      this.#results.sitemaps.allUrls = fullSitemapUrlList(this.#results.sitemaps.allUrls, urls);
       const newUrls: Record<string, Record<string, unknown>> = {};
       for (const url of filtered) {
         newUrls[url] = this.#results.sitemaps.urls[url];
@@ -850,6 +866,7 @@ class SEOData {
       {
         probeUncrawledSitemapUrls: !this.#lead && !this.#page,
         sitemapUrlsBeyondLimit: this.#sitemapUrlsBeyondLimit,
+        sitemapMembership: this.#results.sitemaps?.allUrls,
         singlePage: this.#page !== null,
         // Lead scans load a fixed sample; a page cap or --limit leaves sitemap URLs out or stops
         // with found URLs still queued; a resume of an unfinished crawl lost the links it had found.

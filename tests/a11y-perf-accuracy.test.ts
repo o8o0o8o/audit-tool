@@ -456,3 +456,51 @@ void describe('content rendered by JavaScript', () => {
     assert.match(fs[0]!.detail!, /100% of the rendered page/);
   });
 });
+
+void describe('interaction probe: which errors a click or a search is blamed for', () => {
+  const pageUrl = 'https://www.site.test/page';
+
+  void it('a click keeps errors thrown inside the handler or from first-party scripts only', async () => {
+    const { clickErrors } = await import('../lib/analyzers/visual/interaction-probe');
+    const errors = clickErrors(
+      [
+        { message: 'handler broke', inClick: true, file: 'https://ads.other.test/x.js' },
+        { message: 'own bundle broke', inClick: false, file: 'https://static.site.test/app.js' },
+        { message: 'own inline broke', inClick: false, stack: 'Error: x\n    at https://www.site.test/page:12:3' },
+        { message: 'ad timer broke', inClick: false, file: 'https://ads.other.test/x.js' },
+        { message: 'unknown source', inClick: false },
+        { message: 'page noise', inClick: true },
+      ],
+      pageUrl,
+      new Set(['page noise']),
+    );
+    assert.deepStrictEqual(errors, ['handler broke', 'own bundle broke', 'own inline broke']);
+  });
+
+  void it('a search keeps only errors before the page navigated, minus background errors', async () => {
+    const { searchErrors } = await import('../lib/analyzers/visual/interaction-probe');
+    const errors = ['loaded: x', 'typing broke', 'background tick', 'results page broke'];
+    assert.deepStrictEqual(searchErrors(errors, 1, 3, new Set(['background tick'])), ['typing broke']);
+    assert.deepStrictEqual(searchErrors(errors, 3, null), ['results page broke']);
+  });
+
+  void it('in a real page, a third-party timer error is not blamed on a working button; a throwing handler is', async () => {
+    const { InteractionProbe, CLICK_ERROR_MESSAGE } = await import('../lib/analyzers/visual/interaction-probe');
+    const html = `<!doctype html><html><body><main>
+      <p>Content</p>
+      <button type="button" id="ok" onclick="this.classList.toggle('on')">Show details</button>
+      <button type="button" id="bad" onclick="window.notDefinedFn()">Load more</button>
+      </main><script src="https://cdn.ads.test/tick.js"></script></body></html>`;
+    const tick = "setInterval(function () { throw new Error('ad tick ' + Date.now()); }, 150);";
+    const data = await inBrowser(
+      html,
+      (page) => InteractionProbe.run(page, pageUrl),
+      { 'https://cdn.ads.test/tick.js': ['application/javascript', tick] },
+      pageUrl,
+    );
+    const clickErrorsFound = data.issues.filter((i) => i.message === CLICK_ERROR_MESSAGE);
+    assert.strictEqual(clickErrorsFound.length, 1, JSON.stringify(data));
+    assert.match(clickErrorsFound[0]!.detail!, /Load more/);
+    assert.match(clickErrorsFound[0]!.detail!, /notDefinedFn/);
+  });
+});

@@ -143,5 +143,12 @@ void describe('same-day re-check of an approved teaser', () => {
       [NAV.fact, IMG.fact, EOL.fact],
     );
     assert.equal(readGateRun(runDir, '../../etc/passwd'), null);
+    for (const dir of [path.join(runDir, 'lead'), path.join(runDir, 'lead', 'gate-runs')]) {
+      assert.equal(
+        fs.readdirSync(dir).some((f) => f.endsWith('.tmp')),
+        false,
+        'written through a temp file, none left',
+      );
+    }
   });
 });

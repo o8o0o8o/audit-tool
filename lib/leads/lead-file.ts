@@ -6,6 +6,7 @@
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { writeFileAtomic } from './csv-store';
 import { okPages, type RunData } from './run-data';
 import type { DroppedCandidate, GateResult, Highlight, Observation } from './truth-gate';
 import type { StackProfile } from './types';
@@ -293,7 +294,7 @@ export function writeLeadFile(lead: LeadFile): string {
   let previous: LeadFile['previous'] = null;
   if (before && before.checkedAt !== lead.checkedAt) {
     const name = `${before.runStamp ?? gateRunStamp(before.checkedAt)}.json`;
-    if (!fs.existsSync(path.join(runs, name))) fs.writeFileSync(path.join(runs, name), JSON.stringify(before, null, 2));
+    if (!fs.existsSync(path.join(runs, name))) writeFileAtomic(path.join(runs, name), JSON.stringify(before, null, 2));
     previous = {
       checkedAt: before.checkedAt,
       file: path.join('gate-runs', name),
@@ -302,8 +303,8 @@ export function writeLeadFile(lead: LeadFile): string {
   }
   const saved: LeadFile = { ...lead, previous };
   const text = JSON.stringify(saved, null, 2);
-  fs.writeFileSync(path.join(runs, `${lead.runStamp ?? gateRunStamp(lead.checkedAt)}.json`), text);
-  fs.writeFileSync(file, text);
+  writeFileAtomic(path.join(runs, `${lead.runStamp ?? gateRunStamp(lead.checkedAt)}.json`), text);
+  writeFileAtomic(file, text);
   lead.previous = previous;
   return file;
 }
@@ -316,8 +317,8 @@ export function rewriteLeadFile(lead: LeadFile): string {
   const file = leadJsonPath(lead.runDir);
   const text = JSON.stringify(lead, null, 2);
   const own = path.join(gateRunsDir(lead.runDir), `${lead.runStamp ?? gateRunStamp(lead.checkedAt)}.json`);
-  if (fs.existsSync(own)) fs.writeFileSync(own, text);
-  fs.writeFileSync(file, text);
+  if (fs.existsSync(own)) writeFileAtomic(own, text);
+  writeFileAtomic(file, text);
   return file;
 }
 
@@ -327,7 +328,7 @@ export function keepGateRun(lead: LeadFile): string {
   const file = path.join(gateRunsDir(lead.runDir), `${stamp}.json`);
   if (!fs.existsSync(file)) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify(lead, null, 2));
+    writeFileAtomic(file, JSON.stringify(lead, null, 2));
   }
   return stamp;
 }

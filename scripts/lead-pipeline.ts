@@ -1138,6 +1138,15 @@ async function main() {
   }
   // These read only the review log: they need no prospect list, so they also work with the platform down.
   if (command === 'precision' || command === 'resume-type') return run();
+  if (['scan', 'gate', 'recheck'].includes(command)) {
+    // Fails closed before any site is touched: an unreadable suspension file is not "nothing suspended".
+    try {
+      readSuspended();
+    } catch (error) {
+      console.error((error as Error).message);
+      process.exit(1);
+    }
+  }
   try {
     await store.load();
   } catch (error) {

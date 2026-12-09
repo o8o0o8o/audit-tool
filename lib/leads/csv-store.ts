@@ -322,10 +322,23 @@ export function withFileLock<T>(file: string, fn: () => T): T {
   }
 }
 
+/**
+ * Writes a temp file next to the target and renames it over the target (atomic on one filesystem),
+ * so a crash mid-write leaves the old file, never half of the new one.
+ */
+export function writeFileAtomic(file: string, data: string): void {
+  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.tmp`);
+  try {
+    fs.writeFileSync(tmp, data);
+    fs.renameSync(tmp, file);
+  } catch (error) {
+    fs.rmSync(tmp, { force: true });
+    throw error;
+  }
+}
+
 export function writeTableAtomic(csvPath: string, table: CompaniesTable): void {
-  const tmp = path.join(path.dirname(csvPath), `.${path.basename(csvPath)}.${process.pid}.tmp`);
-  fs.writeFileSync(tmp, (table.bom ? '\ufeff' : '') + serializeCsv([table.header, ...table.rows], table.eol));
-  fs.renameSync(tmp, csvPath);
+  writeFileAtomic(csvPath, (table.bom ? '\ufeff' : '') + serializeCsv([table.header, ...table.rows], table.eol));
 }
 
 /**

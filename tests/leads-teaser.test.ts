@@ -282,6 +282,26 @@ void describe('review log and precision loop', () => {
     assert.equal(resumeType('dead-nav-link', suspended), false);
     assert.deepEqual(readSuspended(suspended), {});
   });
+
+  void it('a suspension file that cannot be read stops the gate instead of reading as empty', () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'lead-suspended-')), 'gate-suspended.json');
+    const broken = '{"dead-nav-link": {"since": "2026-11-20", "domain": "a.example", "reason": "x"},';
+    fs.writeFileSync(file, broken);
+    assert.throws(() => readSuspended(file), /not valid JSON.*Fix it by hand/);
+    // A new suspension does not overwrite the others it could not read.
+    assert.throws(() => suspendType('broken-image', 'b.example', 'y', file), /not valid JSON/);
+    assert.equal(fs.readFileSync(file, 'utf8'), broken);
+    fs.writeFileSync(file, '[]');
+    assert.throws(() => readSuspended(file), /must hold an object/);
+  });
+
+  void it('writes the suspension file and the review log through a temp file and leaves none behind', () => {
+    const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'lead-atomic-'));
+    suspendType('noindex', 'a.example', 'x', path.join(dir2, 'gate-suspended.json'));
+    appendReviewRows([row('noindex', 'approve')], path.join(dir2, 'review-log.csv'));
+    resumeType('noindex', path.join(dir2, 'gate-suspended.json'));
+    assert.deepEqual(fs.readdirSync(dir2).sort(), ['gate-suspended.json', 'review-log.csv']);
+  });
 });
 
 void describe('review page', () => {

@@ -35,35 +35,80 @@ export interface ArtifactRecord {
   page_url?: string | null;
 }
 
+/** Tries per request to the app; a 409 or another 4xx ends them at once. */
+const TRIES = 4;
+/** One app call (JSON in, JSON out). */
+const CALL_TIMEOUT_MS = 60_000;
+/** One file read back from the app (snapshot object, continued audit's file): may be tens of MB. */
+const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
+
 export class AppClient {
   session: string | null = null;
 
-  constructor(readonly appUrl: string) {}
+  /** `retryDelayMs`: first wait between tries, doubled each time (tests pass a small one). */
+  constructor(
+    readonly appUrl: string,
+    private readonly opts: { retryDelayMs?: number } = {},
+  ) {}
 
-  private async call<T>(method: string, path: string, body?: unknown, auth = this.session): Promise<T> {
+  /**
+   * Sends one request to the app and reads its answer with `read`, with up to `TRIES` tries, each
+   * bounded by `timeoutMs` (reading the body included). A network error, a timeout, a body cut off
+   * or a 5xx is tried again after a growing wait; a 409 (`StaleAttempt`) or another 4xx is not.
+   */
+  private async request<T>(
+    label: string,
+    url: string,
+    init: RequestInit,
+    timeoutMs: number,
+    read: (res: Response) => Promise<T>,
+  ): Promise<T> {
     let lastErr: unknown;
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < TRIES; i++) {
       try {
-        const res = await fetch(`${this.appUrl}${path}`, {
-          method,
-          headers: { 'content-type': 'application/json', ...(auth ? { authorization: `Bearer ${auth}` } : {}) },
-          body: body === undefined ? undefined : JSON.stringify(body),
-        });
-        const text = await res.text();
-        if (res.status === 409) throw new StaleAttempt(text);
+        const res = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+        if (res.status === 409) throw new StaleAttempt(await res.text());
         if (!res.ok) {
-          const err = new Error(`${method} ${path} → ${res.status} ${text.slice(0, 300)}`);
+          const err = new Error(`${label} → ${res.status} ${(await res.text()).slice(0, 300)}`);
           if (res.status < 500) throw Object.assign(err, { fatal: true });
           throw err;
         }
-        return (text ? JSON.parse(text) : null) as T;
+        return await read(res);
       } catch (err) {
         if (err instanceof StaleAttempt || (err as { fatal?: boolean }).fatal) throw err;
         lastErr = err;
-        await new Promise((r) => setTimeout(r, 1000 * 2 ** i));
+        if (i < TRIES - 1) await new Promise((r) => setTimeout(r, (this.opts.retryDelayMs ?? 1000) * 2 ** i));
       }
     }
     throw lastErr;
+  }
+
+  private call<T>(method: string, path: string, body?: unknown, auth = this.session): Promise<T> {
+    return this.request(
+      `${method} ${path}`,
+      `${this.appUrl}${path}`,
+      {
+        method,
+        headers: { 'content-type': 'application/json', ...(auth ? { authorization: `Bearer ${auth}` } : {}) },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      },
+      CALL_TIMEOUT_MS,
+      async (res) => {
+        const text = await res.text();
+        return (text ? JSON.parse(text) : null) as T;
+      },
+    );
+  }
+
+  /** Reads one stored file through the app, with the same tries as a call. */
+  private download(label: string, path: string): Promise<Uint8Array> {
+    return this.request(
+      label,
+      `${this.appUrl}${path}`,
+      { headers: { authorization: `Bearer ${this.session}` } },
+      DOWNLOAD_TIMEOUT_MS,
+      async (res) => new Uint8Array(await res.arrayBuffer()),
+    );
   }
 
   async register(
@@ -103,21 +148,11 @@ export class AppClient {
     );
 
   async continueFile(key: string): Promise<Uint8Array> {
-    const res = await fetch(`${this.appUrl}/api/worker/continue/file?key=${encodeURIComponent(key)}`, {
-      headers: { authorization: `Bearer ${this.session}` },
-    });
-    if (res.status === 409) throw new StaleAttempt('stale');
-    if (!res.ok) throw new Error(`continue file ${key}: ${res.status}`);
-    return new Uint8Array(await res.arrayBuffer());
+    return this.download(`continue file ${key}`, `/api/worker/continue/file?key=${encodeURIComponent(key)}`);
   }
 
   async snapshotObject(attempt: number, sha: string): Promise<Uint8Array> {
-    const res = await fetch(`${this.appUrl}/api/worker/snapshot/${attempt}/${sha}`, {
-      headers: { authorization: `Bearer ${this.session}` },
-    });
-    if (res.status === 409) throw new StaleAttempt('stale');
-    if (!res.ok) throw new Error(`snapshot object ${sha}: ${res.status}`);
-    return new Uint8Array(await res.arrayBuffer());
+    return this.download(`snapshot object ${sha}`, `/api/worker/snapshot/${attempt}/${sha}`);
   }
 
   /**

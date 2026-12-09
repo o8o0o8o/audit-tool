@@ -104,7 +104,7 @@ void test('debug mode and PII are detected; PII is masked', () => {
   assert.ok(pii);
   assert.doesNotMatch(pii.detail!, /jane\.doe/);
   assert.equal(
-    findPii({ tid: 'G-1', en: 'x', host: 'h', params: { dl: 'https://e.com/?token=abc' } })?.sample,
+    findPii({ tid: 'G-1', en: 'x', host: 'h', params: { dl: 'https://e.com/?token=9f8e7d6c5b4a3f2e1d0c' } })?.sample,
     'token=…',
   );
   assert.equal(findPii({ tid: 'G-1', en: 'x', host: 'h', params: { dl: 'https://e.com/?page=2' } }), null);

@@ -3,8 +3,12 @@ import assert from 'node:assert';
 import { AnalyticsValidator } from '../lib/analyzers/site-wide/analytics-validator';
 import type { PageInfo } from '../lib/types';
 
+// The finding is decided from the tracking cookies measured on the page, not from scripts alone.
 const page = (hasCookieConsent: boolean) =>
-  ({ analytics: { hasGA4: true, hasCookieConsent, trackingIds: { ga4: ['G-1'] } } }) as unknown as PageInfo;
+  ({
+    analytics: { hasGA4: true, hasCookieConsent, trackingIds: { ga4: ['G-1'] } },
+    consentData: { hasConsentBanner: hasCookieConsent, cookiesBeforeConsent: ['_ga'] },
+  }) as unknown as PageInfo;
 
 const messages = (pages: Record<string, PageInfo>) =>
   (AnalyticsValidator.validateAnalyticsImplementation(pages).issues as { message: string }[]).map((i) => i.message);

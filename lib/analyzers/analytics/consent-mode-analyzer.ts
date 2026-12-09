@@ -14,6 +14,11 @@ export const GOOGLE_TAG_HOSTS =
 
 export interface ConsentState {
   hasGoogleTagGlobal: boolean;
+  /**
+   * A gtag.js, GTM or Google Ads script element in the page's own document. Requests to Google
+   * hosts alone are not enough: a YouTube or Maps embed calls doubleclick.net from its iframe.
+   */
+  hasGoogleTagScript?: boolean;
   /** Consent types seen in a `consent default` or `consent update` command or in google_tag_data.ics. */
   consentTypes: string[];
 }
@@ -54,14 +59,28 @@ function readConsentState(): ConsentState {
   } catch {
     /* ignore */
   }
+  let hasGoogleTagScript = false;
+  try {
+    hasGoogleTagScript = !!document.querySelector(
+      'script[src*="googletagmanager.com/gtag/js"], script[src*="googletagmanager.com/gtm.js"], script[src*="googleadservices.com/pagead/conversion"]',
+    );
+  } catch {
+    /* ignore */
+  }
   return {
     hasGoogleTagGlobal: typeof w.gtag === 'function' || typeof w.google_tag_manager === 'object',
+    hasGoogleTagScript,
     consentTypes: [...types],
   };
 }
 
-export function consentModeIssues(googleTagRequests: number, state: ConsentState): Issue[] {
-  if (googleTagRequests === 0 && !state.hasGoogleTagGlobal) return [];
+/**
+ * Only a Google tag the page itself loads counts (a gtag/GTM global or script element in the main
+ * frame). `googleTagRequests` is kept for the info block: requests to Google hosts also come from
+ * embeds (a YouTube player calls doubleclick.net), which are not the site's tags.
+ */
+export function consentModeIssues(_googleTagRequests: number, state: ConsentState): Issue[] {
+  if (!state.hasGoogleTagGlobal && !state.hasGoogleTagScript) return [];
   if (state.consentTypes.length === 0) {
     return [
       {

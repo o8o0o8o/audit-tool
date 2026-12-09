@@ -1,9 +1,11 @@
 /**
  * Consent reject test: opens the homepage in a fresh browser context, clicks
  * the cookie banner's "Reject" button, then visits a second internal page and
- * records network requests and cookies. Trackers that still fire (or tracking
- * cookies that still get set) after an explicit reject are a GDPR/ePrivacy
- * violation.
+ * records network requests and cookies. Tracker hits sent after an explicit
+ * reject, and tracking cookies set or rewritten after it, are a GDPR/ePrivacy
+ * violation. Cookies already set before the click are not counted (they are
+ * the pre-consent finding), and neither are tracker script downloads: only
+ * the hits that send data.
  *
  * The Browser is injected through minimal structural interfaces so tests can
  * run offline; a Playwright `Browser` satisfies them.
@@ -27,10 +29,21 @@ export interface ConsentLocator {
 
 export interface ConsentFrame {
   locator(selector: string): ConsentLocator;
+  /** Frame address, to recognise a consent tool's own iframe (Playwright frames have it). */
+  url?(): string;
 }
 
 export interface ConsentRequest {
   url(): string;
+  /** Playwright's resource type ('script', 'image', 'fetch'…), when known. */
+  resourceType?(): string;
+}
+
+export interface ConsentCookie {
+  name: string;
+  domain: string;
+  value?: string;
+  expires?: number;
 }
 
 export interface ConsentPage extends ConsentFrame {
@@ -47,7 +60,7 @@ export interface ConsentPage extends ConsentFrame {
 
 export interface ConsentContext {
   newPage(): Promise<ConsentPage>;
-  cookies(): Promise<{ name: string; domain: string }[]>;
+  cookies(): Promise<ConsentCookie[]>;
   close(): Promise<void>;
 }
 
@@ -87,7 +100,49 @@ export const REJECT_TEXTS = [
 ];
 
 const escRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-export const REJECT_TEXT_SELECTOR = `:is(button, a, [role="button"]):text-matches("^\\\\s*(?:${REJECT_TEXTS.map(escRe).join('|')})\\\\s*$", "i")`;
+/** A button whose whole text is a reject phrase, anywhere in a frame (used inside a consent tool's iframe). */
+export const REJECT_BUTTON_SELECTOR = `:is(button, a, [role="button"]):text-matches("^\\\\s*(?:${REJECT_TEXTS.map(escRe).join('|')})\\\\s*$", "i")`;
+
+/**
+ * Elements a consent prompt lives in, by id, class or label. "Decline" or "Reject" elsewhere on
+ * the page (a newsletter pop-up, a job application, a meeting invite) is not a consent choice.
+ */
+export const CONSENT_CONTAINER_SELECTOR = [
+  'cookie',
+  'consent',
+  'gdpr',
+  'cmp',
+  'privacy-banner',
+  'onetrust',
+  'cookiebot',
+  'didomi',
+  'usercentrics',
+  'truste',
+  'osano',
+  'iubenda',
+  'termly',
+  'cky-',
+  'qc-cmp',
+  'sp_message',
+]
+  .flatMap((k) => [`[id*="${k}" i]`, `[class*="${k}" i]`])
+  .concat(['[aria-label*="cookie" i]', '[aria-label*="consent" i]'])
+  .join(', ');
+/** The text fallback on the site's own pages: a reject button inside a cookie or consent container. */
+export const REJECT_TEXT_SELECTOR = `:is(${CONSENT_CONTAINER_SELECTOR}) ${REJECT_BUTTON_SELECTOR}`;
+/** Hosts that serve a consent tool's prompt in an iframe (Sourcepoint, TrustArc, consentmanager, …). */
+const CMP_FRAME_HOST =
+  /(?:^|\.)(?:privacy-mgmt\.com|trustarc\.com|truste\.com|consentmanager\.net|consensu\.org|cookiebot\.com|usercentrics\.eu|onetrust\.com|cookielaw\.org)$/i;
+
+/** True for an iframe served by a consent tool: the whole frame is the prompt. */
+export function isCmpFrame(frame: ConsentFrame): boolean {
+  try {
+    const u = frame.url?.();
+    return !!u && CMP_FRAME_HOST.test(new URL(u).hostname);
+  } catch {
+    return false;
+  }
+}
 
 async function visible(frame: ConsentFrame, selector: string): Promise<ConsentLocator | null> {
   try {
@@ -109,7 +164,9 @@ export async function findRejectButton(page: ConsentPage): Promise<{ locator: Co
     }
   }
   for (const frame of frames) {
-    const loc = await visible(frame, REJECT_TEXT_SELECTOR);
+    // Inside a consent tool's own iframe the whole frame is the prompt; elsewhere the button
+    // must sit in a cookie / consent container.
+    const loc = await visible(frame, isCmpFrame(frame) ? REJECT_BUTTON_SELECTOR : REJECT_TEXT_SELECTOR);
     if (loc) return { locator: loc, via: 'button text' };
   }
   return null;
@@ -117,14 +174,16 @@ export async function findRejectButton(page: ConsentPage): Promise<{ locator: Co
 
 // ─── tracker classification ─────────────────────────────────────────────────
 // CookieConsentAnalyzer does not export its tracker lists, so a compact list
-// of the common ad/analytics endpoints lives here.
+// of the common ad/analytics endpoints lives here. Only hits count: the
+// request that sends data. Downloading a tag's script (fbevents.js, insight.min.js,
+// the Clarity loader) sends nothing about the visitor by itself.
 
 export const TRACKER_RULES: { vendor: string; test: (u: URL) => boolean }[] = [
   {
     vendor: 'Google Analytics',
     test: (u) =>
-      /(^|\.)google-analytics\.com$/.test(u.hostname) ||
-      (/(^|\.)(googletagmanager|analytics\.google)\.com$/.test(u.hostname) && /\/(g|j)?\/?collect\b/.test(u.pathname)),
+      /(^|\.)(google-analytics\.com|googletagmanager\.com|analytics\.google\.com)$/.test(u.hostname) &&
+      /\/(?:[gjr]\/|mp\/)?collect\b/.test(u.pathname),
   },
   {
     vendor: 'Google Ads / DoubleClick',
@@ -132,15 +191,16 @@ export const TRACKER_RULES: { vendor: string; test: (u: URL) => boolean }[] = [
   },
   {
     vendor: 'Meta Pixel',
-    test: (u) =>
-      u.hostname === 'connect.facebook.net' ||
-      (/(^|\.)facebook\.com$/.test(u.hostname) && u.pathname.startsWith('/tr')),
+    test: (u) => /(^|\.)facebook\.com$/.test(u.hostname) && /^\/tr\/?$/.test(u.pathname),
   },
   { vendor: 'TikTok Pixel', test: (u) => /(^|\.)analytics\.tiktok\.com$/.test(u.hostname) },
-  { vendor: 'LinkedIn Insight', test: (u) => /(^|\.)(px\.ads\.linkedin\.com|snap\.licdn\.com)$/.test(u.hostname) },
+  { vendor: 'LinkedIn Insight', test: (u) => /(^|\.)px\.ads\.linkedin\.com$/.test(u.hostname) },
   { vendor: 'Microsoft Ads (UET)', test: (u) => /(^|\.)bat\.bing\.com$/.test(u.hostname) },
   { vendor: 'Hotjar', test: (u) => /(^|\.)hotjar\.(com|io)$/.test(u.hostname) },
-  { vendor: 'Microsoft Clarity', test: (u) => /(^|\.)clarity\.ms$/.test(u.hostname) },
+  {
+    vendor: 'Microsoft Clarity',
+    test: (u) => /(^|\.)clarity\.ms$/.test(u.hostname) && /\/collect\b/.test(u.pathname),
+  },
   { vendor: 'Segment', test: (u) => /(^|\.)(segment\.io|segment\.com)$/.test(u.hostname) },
   { vendor: 'Mixpanel', test: (u) => /(^|\.)mixpanel\.com$/.test(u.hostname) },
   { vendor: 'Amplitude', test: (u) => /(^|\.)amplitude\.com$/.test(u.hostname) },
@@ -161,7 +221,12 @@ export function isConsentModeDeniedPing(u: URL): boolean {
   return !!gcs && /^G1[01]0$/.test(gcs);
 }
 
-/** Vendor name when the URL is a tracking request that counts as a violation. */
+/** A tag library download (a .js file, or a loader path that serves one), not a hit. */
+export function isTagScriptUrl(u: URL): boolean {
+  return /\.m?js$/i.test(u.pathname) || /^\/(?:tag\/|signals\/config\/|gtag\/js|gtm\.js)/.test(u.pathname);
+}
+
+/** Vendor name when the URL is a tracking hit that counts as a violation. */
 export function trackerVendor(url: string): string | null {
   let u: URL;
   try {
@@ -169,6 +234,7 @@ export function trackerVendor(url: string): string | null {
   } catch {
     return null;
   }
+  if (isTagScriptUrl(u)) return null;
   const rule = TRACKER_RULES.find((r) => r.test(u));
   if (!rule) return null;
   if (isConsentModeDeniedPing(u)) return null;
@@ -193,8 +259,21 @@ export function trackingCookieVendor(name: string): string | null {
 // ─── verdict ────────────────────────────────────────────────────────────────
 
 export interface RejectObservation {
+  /** Requests sent after the reject click (tag script downloads may be included; they are skipped). */
   requests: string[];
-  cookies: { name: string; domain: string }[];
+  /** Cookies that are new, or whose value changed, after the reject click. */
+  cookies: ConsentCookie[];
+}
+
+const cookieKey = (c: ConsentCookie) => `${c.name}@${c.domain}`;
+
+/** Cookies set or rewritten after `before` was taken: new names, or the same cookie with a new value. */
+export function cookiesSetAfter(before: ConsentCookie[], after: ConsentCookie[]): ConsentCookie[] {
+  const earlier = new Map(before.map((c) => [cookieKey(c), c]));
+  return after.filter((c) => {
+    const prev = earlier.get(cookieKey(c));
+    return !prev || (c.value !== undefined && prev.value !== c.value);
+  });
 }
 
 export function consentRejectVerdict(obs: RejectObservation, cmp: string): Issue | null {
@@ -218,7 +297,7 @@ export function consentRejectVerdict(obs: RejectObservation, cmp: string): Issue
     .join(' | ');
   return {
     message: 'Trackers still run after consent is rejected',
-    detail: `After clicking reject in the cookie banner (${escapeHtml(cmp)}) and opening another page, these trackers still sent requests or set cookies: ${list}. Under GDPR/ePrivacy, non-essential tracking must not run once consent is refused. Make sure tags are gated by the CMP (or Google Consent Mode in advanced mode with denied defaults). Cookieless Consent Mode pings (gcs=G100/G110) are not counted.`,
+    detail: `After clicking reject in the cookie banner (${escapeHtml(cmp)}) and opening another page, these trackers still sent data or set cookies: ${list}. Under GDPR/ePrivacy, non-essential tracking must not run once consent is refused. Make sure tags are gated by the CMP (or Google Consent Mode in advanced mode with denied defaults). Only tracking hits and cookies set or changed after the click are counted; cookies from before the click, tag script downloads and cookieless Consent Mode pings (gcs=G100/G110) are not.`,
     severity: SEVERITY.HIGH,
   };
 }
@@ -251,7 +330,16 @@ export class ConsentRejectTest {
       const requests: string[] = [];
       let recording = false;
       page.on('request', (req) => {
-        if (recording) requests.push(req.url());
+        if (!recording) return;
+        // A tag library download sends nothing about the visitor; only hits count.
+        let type: string | undefined;
+        try {
+          type = req.resourceType?.();
+        } catch {
+          type = undefined;
+        }
+        if (type === 'script' || type === 'stylesheet' || type === 'font') return;
+        requests.push(req.url());
       });
 
       await page.goto(homeUrl, { waitUntil: 'load', timeout: 30000 });
@@ -259,12 +347,14 @@ export class ConsentRejectTest {
       const button = await findRejectButton(page);
       if (!button) return skipped('no cookie banner reject button found');
 
+      // Cookies set before the click are the pre-consent finding, not this one.
+      const before = await context.cookies();
       recording = true;
       await button.locator.click({ timeout: 5000 });
       await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => undefined);
       await page.goto(opts.secondUrl ?? homeUrl, { waitUntil: 'load', timeout: 30000 });
       await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => undefined);
-      const cookies = await context.cookies();
+      const cookies = cookiesSetAfter(before, await context.cookies());
 
       const issue = consentRejectVerdict({ requests, cookies }, button.via);
       return {

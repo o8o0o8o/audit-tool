@@ -12,6 +12,16 @@ import type { Issue, PageInfo } from '../../types';
 const _DANGEROUS_SOURCES = ["'unsafe-inline'", "'unsafe-eval'", '*', 'data:', 'blob:'];
 const SCRIPT_DIRECTIVES = ['script-src', 'script-src-elem', 'script-src-attr'];
 
+/**
+ * The source list that applies to a script directive (CSP3): script-src-elem and
+ * script-src-attr fall back to script-src, and script-src falls back to default-src.
+ */
+export function effectiveScriptSources(directives: Record<string, string[]>, directive: string): string[] {
+  if (directives[directive]) return directives[directive];
+  if (directive !== 'script-src' && directives['script-src']) return directives['script-src'];
+  return directives['default-src'] ?? [];
+}
+
 class CSPQualityAnalyzer {
   static analyze(pageData: PageInfo, _url: string) {
     const issues: Issue[] = [];
@@ -75,11 +85,21 @@ class CSPQualityAnalyzer {
       score -= 5;
     }
 
-    // Check for dangerous values in script-related directives
+    // Check for dangerous values in script-related directives. script-src-elem and
+    // script-src-attr fall back to script-src, then default-src. One the policy does not
+    // name just repeats its fallback's list, so it is not checked again (that reported
+    // one weak policy up to three times).
     for (const directive of SCRIPT_DIRECTIVES) {
-      const values = info.directives[directive] || info.directives['default-src'] || [];
+      if (directive !== 'script-src' && !info.directives[directive]) continue;
+      const values = effectiveScriptSources(info.directives, directive).map((v) => v.toLowerCase());
+      // With a nonce or a hash the browser ignores 'unsafe-inline'; with 'strict-dynamic' it
+      // also ignores host and scheme sources ('*', data:). None of them weaken the policy then.
+      const strictDynamic = values.includes("'strict-dynamic'");
+      const nonceOrHash = strictDynamic || values.some((v) => /^'(?:nonce|sha256|sha384|sha512)-/.test(v));
+      // script-src without its own list uses default-src, whose wildcard is reported below.
+      const fromDefault = !info.directives[directive];
       for (const value of values) {
-        if (value === "'unsafe-inline'") {
+        if (value === "'unsafe-inline'" && !nonceOrHash) {
           info.dangerousDirectives.push({
             directive,
             value,
@@ -95,13 +115,21 @@ class CSPQualityAnalyzer {
           });
           score -= 20;
         }
-        if (value === '*') {
+        if (value === '*' && !strictDynamic && !fromDefault) {
           info.dangerousDirectives.push({
             directive,
             value,
             reason: 'Allows scripts from any origin',
           });
           score -= 30;
+        }
+        if (value === 'data:' && !strictDynamic) {
+          info.dangerousDirectives.push({
+            directive,
+            value,
+            reason: 'data: URIs in script-src allow injecting arbitrary scripts',
+          });
+          score -= 15;
         }
       }
     }
@@ -115,19 +143,6 @@ class CSPQualityAnalyzer {
         reason: 'Wildcard default-src allows loading resources from any origin',
       });
       score -= 30;
-    }
-
-    // Check for data: in script-src
-    for (const directive of SCRIPT_DIRECTIVES) {
-      const values = info.directives[directive] || [];
-      if (values.includes('data:')) {
-        info.dangerousDirectives.push({
-          directive,
-          value: 'data:',
-          reason: 'data: URIs in script-src allow injecting arbitrary scripts',
-        });
-        score -= 15;
-      }
     }
 
     info.score = clampScore(score);
@@ -166,9 +181,10 @@ class CSPQualityAnalyzer {
 
     for (const part of parts) {
       const tokens = part.split(/\s+/);
-      const name = tokens[0];
+      const name = tokens[0].toLowerCase();
       const values = tokens.slice(1);
-      directives[name] = values;
+      // A repeated directive is ignored by browsers: the first one counts.
+      if (!(name in directives)) directives[name] = values;
     }
 
     return directives;

@@ -14,6 +14,7 @@ import {
   readCompanies,
   readTable,
   serializeCsv,
+  toRecords,
   updateCompanies,
   withFileLock,
 } from '../lib/leads/csv-store';
@@ -134,6 +135,51 @@ void describe('leads csv store', () => {
     const found = findProspect(records, 'two.example');
     assert.ok('rows' in found);
     assert.equal(found.rows.length, 2);
+  });
+
+  void it('a quote inside a field is an ordinary character and swallows no later row', () => {
+    const text = [
+      'company,website,notes,stage',
+      'Screens,screens.example,sells 12" screens,selected',
+      'Stop,stop.example,,do_not_contact',
+      '',
+    ].join('\n');
+    const records = toRecords(parseTable(text));
+    assert.equal(records.length, 2);
+    assert.equal(records[0].notes, 'sells 12" screens');
+    assert.equal(records[1].stage, 'do_not_contact');
+
+    const file = tempCsv(text);
+    updateCompanies(file, [{ website: 'screens.example', values: { fit_score: '70' } }]);
+    const after = readCompanies(file);
+    assert.equal(after.length, 2);
+    assert.equal(after[0].notes, 'sells 12" screens');
+    assert.equal(after[1].stage, 'do_not_contact');
+  });
+
+  void it('refuses to read or write a file whose quotes or cell counts do not add up', () => {
+    const open = ['company,website,stage', 'A,a.example,"selected', 'B,b.example,do_not_contact', ''].join('\n');
+    assert.throws(() => parseTable(open), /never closed/);
+    const file = tempCsv(open);
+    assert.throws(() => updateCompanies(file, [{ website: 'a.example', values: { stage: 'parked' } }]), /never closed/);
+    assert.equal(fs.readFileSync(file, 'utf8'), open, 'the file is left as it was');
+    assert.equal(fs.existsSync(`${file}.lock`), false);
+
+    const wide = ['company,website,stage', 'A,a.example,selected,extra', ''].join('\n');
+    assert.throws(() => readCompanies(tempCsv(wide)), /line 2 has 4 cells, the header 3/);
+    const narrow = ['company,website,stage', 'A,a.example', ''].join('\n');
+    assert.throws(() => readCompanies(tempCsv(narrow)), /line 2 has 2 cells/);
+  });
+
+  void it('keeps a byte-order mark and blank lines when it writes', () => {
+    const text = '\ufeffcompany,website,stage\nA,a.example,\n\nB,b.example,\n';
+    const file = tempCsv(text);
+    assert.equal(readCompanies(file).length, 2);
+    updateCompanies(file, [{ website: 'b.example', values: { stage: 'selected', fit_score: '5' } }]);
+    assert.equal(
+      fs.readFileSync(file, 'utf8'),
+      '\ufeffcompany,website,stage,fit_score\nA,a.example,,\n\nB,b.example,selected,5\n',
+    );
   });
 
   void it('leaves no lock or temp file behind, and takes over a lock left by a dead process', () => {

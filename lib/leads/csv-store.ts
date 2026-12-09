@@ -25,16 +25,34 @@ export type CompanyRecord = Record<string, string>;
 
 export interface CompaniesTable {
   header: string[];
-  /** Data rows, each padded to the header length. */
+  /** Data rows, each padded to the header length; a blank line of the file is an empty array. */
   rows: string[][];
   eol: '\n' | '\r\n';
+  /** The file started with a byte-order mark; it is written back. */
+  bom?: boolean;
 }
 
-export function parseCsv(text: string): string[][] {
+export interface CsvParse {
+  rows: string[][];
+  /** 1-based line on which each row starts. */
+  lines: number[];
+  /** The text ended inside a quoted field: everything after the opening quote was swallowed. */
+  unterminated: boolean;
+}
+
+/**
+ * RFC 4180: a quote opens a quoted field only at the start of a field; inside one, `""` is a quote.
+ * A quote anywhere else is an ordinary character (`12" screens`), so it cannot swallow the rows after it.
+ */
+export function parseCsvDetailed(text: string): CsvParse {
   const rows: string[][] = [];
+  const lines: number[] = [];
   let row: string[] = [];
   let field = '';
   let quoted = false;
+  let fieldStart = true;
+  let line = 1;
+  let rowLine = 1;
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
     if (quoted) {
@@ -42,53 +60,94 @@ export function parseCsv(text: string): string[][] {
         field += '"';
         i++;
       } else if (c === '"') quoted = false;
-      else field += c;
-    } else if (c === '"') quoted = true;
-    else if (c === ',') {
+      else {
+        if (c === '\n' || (c === '\r' && text[i + 1] !== '\n')) line++;
+        field += c;
+      }
+    } else if (c === '"' && fieldStart) {
+      quoted = true;
+      fieldStart = false;
+    } else if (c === ',') {
       row.push(field);
       field = '';
+      fieldStart = true;
     } else if (c === '\n' || c === '\r') {
       if (c === '\r' && text[i + 1] === '\n') i++;
       row.push(field);
       rows.push(row);
+      lines.push(rowLine);
       row = [];
       field = '';
-    } else field += c;
+      fieldStart = true;
+      rowLine = ++line;
+    } else {
+      field += c;
+      fieldStart = false;
+    }
   }
-  if (field || row.length) {
+  if (field || row.length || quoted) {
     row.push(field);
     rows.push(row);
+    lines.push(rowLine);
   }
-  return rows;
+  return { rows, lines, unterminated: quoted };
+}
+
+export function parseCsv(text: string): string[][] {
+  return parseCsvDetailed(text).rows;
 }
 
 const escapeField = (v: string) => (/[",\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
 
+/** An empty array is written as a blank line. */
 export function serializeCsv(rows: string[][], eol: string = '\n'): string {
   return rows.map((r) => r.map(escapeField).join(',')).join(eol) + eol;
 }
 
-export function parseTable(text: string): CompaniesTable {
-  const all = parseCsv(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
-  const header = all[0] ?? [];
-  const rows = all.slice(1).map((r) => {
+const isBlankLine = (r: string[]) => r.length === 0 || (r.length === 1 && r[0] === '');
+
+/**
+ * Reads the table and refuses one whose shape shows it was not read as written: a quote left open
+ * at the end, or a row with more or fewer cells than the header. Reading such a file could hide rows
+ * (a do_not_contact row among them) and writing it back would lose them, so both stop here.
+ */
+export function parseTable(text: string, source = 'CSV'): CompaniesTable {
+  const bom = text.charCodeAt(0) === 0xfeff;
+  const parsed = parseCsvDetailed(bom ? text.slice(1) : text);
+  const header = parsed.rows[0] ?? [];
+  const problems: string[] = [];
+  if (parsed.unterminated) {
+    problems.push(`a quoted field opened on line ${parsed.lines[parsed.lines.length - 1]} is never closed`);
+  }
+  const rows = parsed.rows.slice(1).map((r, i) => {
+    if (isBlankLine(r)) return [];
+    if (r.length !== header.length && problems.length < 5) {
+      problems.push(`line ${parsed.lines[i + 1]} has ${r.length} cells, the header ${header.length}`);
+    }
     const padded = r.slice();
     while (padded.length < header.length) padded.push('');
     return padded;
   });
-  return { header, rows, eol: text.includes('\r\n') ? '\r\n' : '\n' };
+  if (problems.length) {
+    throw new Error(
+      `${source} cannot be read safely (${problems.join('; ')}). Fix the file by hand; nothing was written.`,
+    );
+  }
+  return { header, rows, eol: text.includes('\r\n') ? '\r\n' : '\n', bom };
 }
 
 export function readTable(csvPath: string = DEFAULT_COMPANIES_CSV): CompaniesTable {
-  return parseTable(fs.readFileSync(csvPath, 'utf8'));
+  return parseTable(fs.readFileSync(csvPath, 'utf8'), csvPath);
 }
 
 export function toRecords(table: CompaniesTable): CompanyRecord[] {
-  return table.rows.map((row) => {
-    const record: CompanyRecord = {};
-    table.header.forEach((name, i) => (record[name] = row[i] ?? ''));
-    return record;
-  });
+  return table.rows
+    .filter((row) => row.length)
+    .map((row) => {
+      const record: CompanyRecord = {};
+      table.header.forEach((name, i) => (record[name] = row[i] ?? ''));
+      return record;
+    });
 }
 
 export function readCompanies(csvPath: string = DEFAULT_COMPANIES_CSV): CompanyRecord[] {
@@ -182,7 +241,7 @@ export function applyUpdates(
       if (index < 0) {
         header.push(column);
         index = header.length - 1;
-        for (const r of rows) r.push('');
+        for (const r of rows) if (r.length) r.push(''); // a blank line stays blank
       }
       for (const row of targets) {
         // do_not_contact is permanent: nothing but an explicit hand edit of the CSV may change it.
@@ -191,7 +250,7 @@ export function applyUpdates(
       }
     }
   }
-  return { table: { header, rows, eol: table.eol }, missing };
+  return { table: { header, rows, eol: table.eol, bom: table.bom }, missing };
 }
 
 const LOCK_WAIT_MS = 15_000;
@@ -251,7 +310,7 @@ export function withFileLock<T>(file: string, fn: () => T): T {
 
 export function writeTableAtomic(csvPath: string, table: CompaniesTable): void {
   const tmp = path.join(path.dirname(csvPath), `.${path.basename(csvPath)}.${process.pid}.tmp`);
-  fs.writeFileSync(tmp, serializeCsv([table.header, ...table.rows], table.eol));
+  fs.writeFileSync(tmp, (table.bom ? '\ufeff' : '') + serializeCsv([table.header, ...table.rows], table.eol));
   fs.renameSync(tmp, csvPath);
 }
 

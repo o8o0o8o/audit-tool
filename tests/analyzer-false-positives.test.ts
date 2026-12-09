@@ -9,7 +9,9 @@ import { RobotsParser, blockingRule, cssJsBlockedIssue, robotsBlockedAssets } fr
 import { SEVERITY } from '../lib/constants';
 import { AgenticBrowsingAnalyzer } from '../lib/analyzers/agentic/agentic-browsing-analyzer';
 import { runAgenticChecks } from '../lib/analyzers/agentic/agentic-checks';
-import type { ChromePage, Issue, PageInfo } from '../lib/types';
+import { MediaSEOAnalyzer } from '../lib/analyzers/seo/media-seo-analyzer';
+import { parse } from 'node-html-parser';
+import type { ChromePage, Issue, PageInfo, ParsedPage } from '../lib/types';
 
 const tagPage = (o: { ga4?: string[]; gtm?: string[]; hits?: string[] }): PageInfo =>
   ({
@@ -132,5 +134,32 @@ void describe('Form inputs without a label: computed visibility', () => {
   void it('without computed hints the markup-only rule still applies', () => {
     const offenders = runAgenticChecks(html).checks.formLabels.offenders;
     assert.ok(offenders.includes('<input#swatch-1>'));
+  });
+});
+
+void describe('Video content without VideoObject schema', () => {
+  const run = (jsonLd: unknown) => {
+    const html = `<html><head><script type="application/ld+json">${JSON.stringify(jsonLd)}</script></head><body>
+      <iframe src="https://www.youtube.com/embed/abc" title="Demo"></iframe></body></html>`;
+    // pageData.structuredData is empty: the structured-data analyzer runs alongside this one.
+    return MediaSEOAnalyzer.analyze({} as ChromePage, parse(html) as unknown as ParsedPage, {} as PageInfo, 'https://ex.com/v');
+  };
+  const video = { '@type': 'VideoObject', name: 'Demo', description: 'd', thumbnailUrl: 't', uploadDate: '2024-01-01' };
+
+  void it('finds VideoObject in the page JSON-LD, in @graph or nested', async () => {
+    for (const jsonLd of [
+      { '@context': 'https://schema.org', ...video },
+      { '@context': 'https://schema.org', '@graph': [{ '@type': 'WebPage' }, video] },
+      { '@context': 'https://schema.org', '@type': 'Article', video },
+    ]) {
+      const r = await run(jsonLd);
+      assert.strictEqual(r.mediaData.hasVideoSchema, true);
+      assert.ok(!r.issues.some((i) => i.message === 'Video content without VideoObject schema'));
+    }
+  });
+
+  void it('still reports a video page with no VideoObject', async () => {
+    const r = await run({ '@context': 'https://schema.org', '@type': 'WebPage' });
+    assert.ok(r.issues.some((i) => i.message === 'Video content without VideoObject schema'));
   });
 });

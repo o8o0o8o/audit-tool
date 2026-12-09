@@ -29,13 +29,16 @@ export interface PdfRenderOptions {
   customCss?: string;
 }
 
-const DEFAULT_CSS = `
+export const DEFAULT_CSS = `
 :root {
   --body: #1f2328;
   --muted: #57606a;
   --rule: #d0d7de;
   --bg-code: #f6f8fa;
   --accent: #0969da;
+  /* Critical is a filled badge so it stands apart from HIGH (the HTML report's
+     critical red is #FF6B6B on a dark theme; this is the print-safe deep red). */
+  --critical: #82071e;
   --high: #cf222e;
   --medium: #bf8700;
   --low: #1a7f37;
@@ -448,6 +451,7 @@ hr {
 }
 
 /* Severity pill helpers — used by the synthesis prose */
+.sev-critical { color: #fff; background: var(--critical); font-weight: 700; padding: 0 4px; border-radius: 3px; }
 .sev-high   { color: var(--high);   font-weight: 600; }
 .sev-medium { color: var(--medium); font-weight: 600; }
 .sev-low    { color: var(--low);    font-weight: 600; }

@@ -649,7 +649,8 @@ function detectNextjs(artifacts: AuditArtifacts): boolean {
 /** Render a severity as an inline span the PDF renderer can colour. */
 function sevSpan(sev: string): string {
   const s = sev.toLowerCase();
-  if (s === 'critical' || s === 'high') return `<span class="sev-high">${s.toUpperCase()}</span>`;
+  if (s === 'critical') return `<span class="sev-critical">CRITICAL</span>`;
+  if (s === 'high') return `<span class="sev-high">HIGH</span>`;
   if (s === 'medium') return `<span class="sev-medium">MEDIUM</span>`;
   if (s === 'low') return `<span class="sev-low">LOW</span>`;
   return s;

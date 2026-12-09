@@ -51,7 +51,7 @@ Grades: A+ 95–100 · A 90–94 · B 80–89 · C 70–79 · D 60–69 · F 0�
 
 ### Top Priority Issues
 
-1. <span class="sev-high">CRITICAL</span> — Missing meta description *(2 pages)*
+1. <span class="sev-critical">CRITICAL</span> — Missing meta description *(2 pages)*
 2. <span class="sev-high">HIGH</span> — Multiple H1 tags *(1 page)*
 3. <span class="sev-medium">MEDIUM</span> — Title too long *(3 pages)*
 

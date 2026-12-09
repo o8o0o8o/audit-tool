@@ -11,6 +11,7 @@ import type { AnalysisDetail, PageInfo, ReportSectionData } from '../lib/types';
 import { computePageCounts, pageCountsLine, sitemapUrlsLoaded } from '../lib/utils/page-counts';
 import { getConfigInfo } from '../lib/reports/sections';
 import { countLabel } from '../lib/phase2/finding-reach';
+import { DEFAULT_CSS } from '../lib/reports/pdf-renderer';
 import { consolidateFindings, consolidateFindingsTraced } from '../lib/phase2/consolidate';
 import { AGENTIC_SHOWN_APART, getIssueTableCounts } from '../lib/reports/sections/issues-detail';
 import { buildAuditModel } from '../lib/model/build/build-audit-model';
@@ -403,5 +404,17 @@ void describe('a count of pages reads as pages', () => {
       ),
     );
     assert.match(md, /Pages in sitemap are marked noindex \*\(80 pages\)\*/);
+  });
+});
+
+void describe('CRITICAL has its own colour in the Phase 2 HTML and PDF', () => {
+  void it('renders critical with the sev-critical class, styled apart from high', () => {
+    const md = buildReportMarkdown(
+      artifactsWith({ 'Missing canonical URL': { severity: 'critical', count: 2, examples: every(2) } }, { seo: 50 }),
+    );
+    assert.match(md, /<span class="sev-critical">CRITICAL<\/span>/);
+    assert.doesNotMatch(md, /class="sev-high">CRITICAL/);
+    assert.match(DEFAULT_CSS, /\.sev-critical \{[^}]*background: var\(--critical\)/);
+    assert.match(DEFAULT_CSS, /--critical: #[0-9a-f]{6}/);
   });
 });

@@ -150,11 +150,11 @@ void describe('redirect chain', () => {
 });
 
 void describe('YMYL detection', () => {
-  void it('matches whole path words, not client names', () => {
+  void it('is decided by the content, not by words in the URL', () => {
     const empty = html('<html><body><p>Case study</p></body></html>');
     assert.ok(!EEATAnalyzer.detectYMYL('https://x.test/quanthealth-case-study/', empty));
     assert.ok(!EEATAnalyzer.detectYMYL('https://x.test/marketfinance-case-study/', empty));
-    assert.ok(EEATAnalyzer.detectYMYL('https://x.test/health/sleep-tips/', empty));
+    assert.ok(!EEATAnalyzer.detectYMYL('https://x.test/blogs/news/press-release', empty));
   });
 });
 

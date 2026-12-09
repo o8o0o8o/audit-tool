@@ -11,6 +11,7 @@ import { AgenticBrowsingAnalyzer } from '../lib/analyzers/agentic/agentic-browsi
 import { runAgenticChecks } from '../lib/analyzers/agentic/agentic-checks';
 import { MediaSEOAnalyzer } from '../lib/analyzers/seo/media-seo-analyzer';
 import { parse } from 'node-html-parser';
+import { EEATAnalyzer, mainContentText } from '../lib/analyzers/seo/eeat-analyzer';
 import type { ChromePage, Issue, PageInfo, ParsedPage } from '../lib/types';
 
 const tagPage = (o: { ga4?: string[]; gtm?: string[]; hits?: string[] }): PageInfo =>
@@ -161,5 +162,34 @@ void describe('Video content without VideoObject schema', () => {
   void it('still reports a video page with no VideoObject', async () => {
     const r = await run({ '@context': 'https://schema.org', '@type': 'WebPage' });
     assert.ok(r.issues.some((i) => i.message === 'Video content without VideoObject schema'));
+  });
+});
+
+void describe('YMYL page without author attribution', () => {
+  const legalFooter =
+    '<footer><p>Terms: this is not legal advice. Consult an attorney. Any lawsuit is governed by the law of Delaware. ' +
+    'Our attorney reviews every lawsuit. Legal advice only from an attorney.</p></footer>';
+  const advice =
+    '<p>This is not medical advice; consult your doctor. Read the dosage and side effects of each medication. ' +
+    'Symptoms and diagnosis vary; ask about a treatment plan. Prescription medication needs a doctor.</p>';
+
+  void it('ignores legal text in the footer and path words like "news"', () => {
+    const page = parse(`<html><body><main><h1>Wool runners</h1><p>Our softest shoe.</p></main>${legalFooter}</body></html>`);
+    assert.strictEqual(EEATAnalyzer.detectYMYL('https://shop.com/blogs/news/launch', page as unknown as ParsedPage), false);
+  });
+
+  void it('reports main content that gives medical advice, once per page at one fixed severity', () => {
+    const page = parse(`<html><body><main>${advice}</main></body></html>`) as unknown as ParsedPage;
+    const r = EEATAnalyzer.analyze(page, 'https://ex.com/sleep', {} as PageInfo);
+    const f = r.issues.find((i) => i.message === 'YMYL page without author attribution');
+    assert.strictEqual(f?.severity, SEVERITY.MEDIUM);
+    const site = EEATAnalyzer.analyzeSiteWide({ 'https://ex.com/sleep': { eeat: r.signals } as unknown as PageInfo });
+    assert.ok(!site.issues.some((i) => i.message === 'YMYL page without author attribution'));
+    assert.strictEqual(site.metrics.ymylWithoutAuthor, 1);
+  });
+
+  void it('mainContentText leaves out header, navigation and footer', () => {
+    const page = parse('<html><body><header>Menu</header><nav>Links</nav><div>Body text</div><footer>Legal</footer></body></html>');
+    assert.strictEqual(mainContentText(page as unknown as ParsedPage), 'Body text');
   });
 });

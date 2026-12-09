@@ -97,7 +97,9 @@ function renderShot(shot: VisualShot, runDir: string | undefined): string {
   if (!src) return '';
   const boxes = shot.boxes
     .map(
-      (b) => `<div class="ui-shot-box" style="left:${pct(b.rect.x, shot.width)};top:${pct(b.rect.y, shot.height)};width:${pct(b.rect.width, shot.width)};height:${pct(b.rect.height, shot.height)};">
+      (
+        b,
+      ) => `<div class="ui-shot-box" style="left:${pct(b.rect.x, shot.width)};top:${pct(b.rect.y, shot.height)};width:${pct(b.rect.width, shot.width)};height:${pct(b.rect.height, shot.height)};">
           <span class="ui-shot-label">${escapeHtml(b.label)}</span></div>`,
     )
     .join('');
@@ -162,7 +164,7 @@ export function getUiIssues(data: ReportSectionData): string {
   const findings = collectUiFindings(data.pages, analysis?.details ?? {});
   const body = findings.length
     ? findings.map((f) => renderFinding(f, data.runDir)).join('')
-    : `<div style="border:1px solid var(--color-success);border-radius:var(--radius-lg);padding:10px 14px;font-size:var(--font-size-sm);">${noUiIssuesHtml(data.jsonData, { flag: false })}</div>`;
+    : `<div style="border:1px solid var(--color-success);border-radius:var(--radius-lg);padding:10px 14px;font-size:var(--font-size-sm);">${noUiIssuesHtml(data.jsonData)}</div>`;
   return `<div id="ui-issues" class="issues-section">${STYLES}
     <h2 style="margin:0 0 16px;font-size:var(--font-size-lg);color:var(--gray-800);">UI Issues (${findings.length})</h2>
     ${body}

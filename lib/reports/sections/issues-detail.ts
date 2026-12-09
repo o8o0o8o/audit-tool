@@ -21,13 +21,20 @@ import type { ReportSectionData, AnalysisDetail, FixRecommendation, ComparisonDa
 export const NO_UI_ISSUES_TEXT = 'No UI issues found';
 
 /**
- * The "No UI issues found" line with what the visual check looked for. A platform public scan
- * (`jsonData.publicProfile`) shows only the headline: no CLI flag, no list of checks.
+ * What the visual check looks for, in the reader's words: the media and text
+ * checks, the layout checks and the click probes.
  */
-export function noUiIssuesHtml(jsonData: Record<string, unknown>, opts: { flag: boolean }): string {
+export const VISUAL_CHECK_SCOPE =
+  'broken images or media, unrendered template text, placeholder copy, garbled characters, clipped or overlapping text, stretched images, links to missing sections, repeated list entries, large empty areas, pages that scroll sideways, and menus, tabs, buttons or site search that did not respond when clicked';
+
+/**
+ * The "No UI issues found" line with what the visual check looked for. A platform public scan
+ * (`jsonData.publicProfile`) shows only the headline. No command-line flag: the report is for the
+ * site owner (docs/report-rules.md §0).
+ */
+export function noUiIssuesHtml(jsonData: Record<string, unknown>): string {
   if (jsonData.publicProfile === true) return `<strong>${NO_UI_ISSUES_TEXT}</strong>`;
-  const check = opts.flag ? 'The visual check (<code>--visual</code>)' : 'The visual check';
-  return `<strong>${NO_UI_ISSUES_TEXT}.</strong> ${check} found no broken images or media, unrendered template text, placeholder copy, garbled characters or clipped text.`;
+  return `<strong>${NO_UI_ISSUES_TEXT}.</strong> The visual check found no ${escapeHtml(VISUAL_CHECK_SCOPE)}.`;
 }
 
 /** Empty-state note shown when the `--visual` check ran and raised nothing, so a clean result reads as checked. */
@@ -37,7 +44,7 @@ export function getVisualNote(
 ): string {
   if (jsonData.visual !== true) return '';
   for (const [m, d] of details) if (isVisualFinding(m, d.kind)) return '';
-  return `<div class="visual-check-note" style="border:1px solid var(--color-success);border-radius:var(--radius-lg);padding:10px 14px;margin-bottom:16px;font-size:var(--font-size-sm);">${noUiIssuesHtml(jsonData, { flag: true })}</div>`;
+  return `<div class="visual-check-note" style="border:1px solid var(--color-success);border-radius:var(--radius-lg);padding:10px 14px;margin-bottom:16px;font-size:var(--font-size-sm);">${noUiIssuesHtml(jsonData)}</div>`;
 }
 
 /** Shared inline script for issue table filtering/expanding (used in both main and comparison reports) */

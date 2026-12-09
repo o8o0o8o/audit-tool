@@ -30,6 +30,7 @@ import { VISUAL_FINDING_MESSAGES, categorize, isVisualFinding, type Section } fr
 import { auditTypeLabel, matchesChecks, type CheckName } from '../presets';
 import { benchmarkFor } from './benchmarks';
 import { countLabel } from './finding-reach';
+import { VISUAL_CHECK_SCOPE } from '../reports/sections/issues-detail';
 import { siteNextjsFingerprints } from './nextjs-fingerprint';
 import { mergeNumericVariants } from '../scoring/merge-variants';
 import { consolidateFindings, consolidateFindingsTraced, findingGroupKey } from './consolidate';
@@ -983,7 +984,7 @@ function buildPurpose(artifacts: AuditArtifacts, noScore = false): string {
     if (psiCaptured > 0) evidenceParts.push(`PSI lab scores (${psiCaptured})`);
     stats.push(`- **Representative-page evidence:** ${sampledCount} page(s) — ${evidenceParts.join(', ')}`);
   } else {
-    stats.push(`- **Representative-page evidence:** not captured (\`--no-evidence\` or no sampled pages)`);
+    stats.push('- **Representative-page evidence:** not captured for this run');
   }
   if (artifacts.metadata.isMultiLang) {
     stats.push('- **Multilingual:** detected (hreflang reciprocity checks applied)');
@@ -1608,8 +1609,8 @@ export function resolveReportAgentic(artifacts: AuditArtifacts, selection: Repor
   return agenticStateFromSummary(metadata.agentic, summary?.agenticCoverage, artifacts.manifest.progress?.processedPages?.length ?? 0);
 }
 
-export const NO_UI_ISSUES_NOTE = '**No UI issues found.** The visual check (`--visual`) found no broken images or media, unrendered template text, placeholder copy, garbled characters or clipped text.';
-/** The same note on a platform public scan: the headline only, no CLI flag or list of checks. */
+export const NO_UI_ISSUES_NOTE = `**No UI issues found.** The visual check found no ${VISUAL_CHECK_SCOPE}.`;
+/** The same note on a platform public scan: the headline only, no list of checks. */
 export const NO_UI_ISSUES_NOTE_PUBLIC = '**No UI issues found**';
 
 /**

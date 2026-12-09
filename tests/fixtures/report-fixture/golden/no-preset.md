@@ -45,7 +45,7 @@ Grades: A+ 95–100 · A 90–94 · B 80–89 · C 70–79 · D 60–69 · F 0�
 
 - **Pages:** 5 pages loaded
 - **Sitemap entries:** 5
-- **Representative-page evidence:** not captured (`--no-evidence` or no sampled pages)
+- **Representative-page evidence:** not captured for this run
 
 ## Summary and Recommendations
 

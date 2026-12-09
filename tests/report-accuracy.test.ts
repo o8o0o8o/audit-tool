@@ -15,10 +15,10 @@ import { DEFAULT_CSS } from '../lib/reports/pdf-renderer';
 import { isNextjsAudit } from '../lib/scoring/nextjs-recommendations';
 import { auditedHost, siteNextjsFingerprints } from '../lib/phase2/nextjs-fingerprint';
 import { consolidateFindings, consolidateFindingsTraced } from '../lib/phase2/consolidate';
-import { AGENTIC_SHOWN_APART, getIssueTableCounts } from '../lib/reports/sections/issues-detail';
+import { AGENTIC_SHOWN_APART, getIssueTableCounts, noUiIssuesHtml } from '../lib/reports/sections/issues-detail';
 import { buildAuditModel } from '../lib/model/build/build-audit-model';
 import { writeFixtureRun } from './platform/helpers';
-import { buildReportMarkdown, leadingSentences, reportScoring } from '../lib/phase2/phase2-runner';
+import { NO_UI_ISSUES_NOTE, buildReportMarkdown, leadingSentences, reportScoring } from '../lib/phase2/phase2-runner';
 import type { AuditArtifacts, IssueDetail } from '../lib/phase2/types';
 
 /** Phase 2 artifacts with no pages on disk: page counts come from the manifest counters. */
@@ -448,5 +448,21 @@ void describe('Next.js advice needs the audited site to be Next.js', () => {
     };
     assert.doesNotMatch(report('https://e.com/a uses https://widget.vendor.io/_next/static/a.js'), /next\/image/);
     assert.match(report('https://e.com/a uses https://e.com/_next/static/a.js'), /next\/image/);
+  });
+});
+
+void describe('client-facing notes name no command-line flags', () => {
+  void it('the no-UI-issues note lists the layout checks and click probes, without --visual', () => {
+    for (const text of [NO_UI_ISSUES_NOTE, noUiIssuesHtml({ visual: true })]) {
+      assert.doesNotMatch(text, /--[a-z]/);
+      assert.match(text, /overlapping text/);
+      assert.match(text, /did not respond when clicked/);
+    }
+  });
+
+  void it('the run facts say evidence was not captured in plain words', () => {
+    const md = buildReportMarkdown(artifactsWith({}, { seo: 100 }));
+    assert.match(md, /Representative-page evidence:\*\* not captured for this run/);
+    assert.doesNotMatch(md, /--no-evidence/);
   });
 });

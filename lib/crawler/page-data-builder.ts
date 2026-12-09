@@ -342,6 +342,22 @@ function validateCanonicalMatchesSitemap(
   }
 }
 
+/** A URL as compared between a page's hreflang links and the sitemap's. */
+function alternateKey(href: string): string {
+  let key = href;
+  try {
+    key = new URL(href).href;
+  } catch {
+    /* keep as written */
+  }
+  try {
+    key = decodeURI(key);
+  } catch {
+    /* malformed escape: keep */
+  }
+  return normalizeUrlForComparison(key);
+}
+
 /**
  * Compare the page's hreflang alternates with the sitemap's for the same loc.
  * One URL may carry several hreflang values (`en-gb` and `x-default`), so the
@@ -356,6 +372,11 @@ function compareAlternatesWithSitemap(
   escapedUrl: string,
   reportIssue: ReportIssueFn,
 ): void {
+  // Page hrefs are the browser's absolute URLs; sitemap hrefs are as written. Compare
+  // them by a normalised key (host case, percent-encoding, trailing slash, fragment).
+  const byKey = new Map<string, { hreflang: string; hreflangs?: string[] }>();
+  for (const [href, alt] of Object.entries(sitemapAlternates)) byKey.set(alternateKey(href), alt);
+
   const pageLangsByHref = new Map<string, Set<string>>();
   for (const alternate of pageAlternates) {
     const langs = pageLangsByHref.get(alternate.href) ?? new Set<string>();
@@ -364,8 +385,11 @@ function compareAlternatesWithSitemap(
   }
 
   for (const [href, langs] of pageLangsByHref) {
-    const sitemapAlternate = sitemapAlternates[href];
+    const sitemapAlternate = byKey.get(alternateKey(href));
     if (!sitemapAlternate) {
+      // An x-default the page declares and the sitemap leaves out is not a mismatch:
+      // the sitemap lists the language versions; x-default is the page's fallback.
+      if ([...langs].every((l) => l === 'x-default')) continue;
       reportIssue(
         `Some alternates from sitemap don't match alternates from pages`,
         `Alternate ${escapeHtml(href)} has no match in sitemap for loc ${escapedCanonical} for this page <a href="${escapedUrl}">${escapedUrl}</a>`,

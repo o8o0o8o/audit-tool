@@ -49,11 +49,20 @@ function absolute(raw: string, pageUrl: string): string {
 /** The URLs of a `srcset` / `imagesrcset` value (`a.jpg 1x, b.jpg 2x`), absolute. */
 export function srcsetUrls(srcset: string | undefined, pageUrl: string): string[] {
   if (!srcset?.trim()) return [];
-  return srcset
-    .split(/,\s+(?=\S)/)
-    .map((c) => c.trim().split(/\s+/)[0] ?? '')
-    .filter(Boolean)
-    .map((u) => absolute(u, pageUrl));
+  // The HTML srcset grammar: a URL runs to whitespace (a URL ending in commas ends there),
+  // then descriptors run to the next comma. So "a.jpg 1x,b.jpg 2x" is two candidates,
+  // and a comma inside a URL (Cloudinary "w_400,h_300") stays part of it.
+  const urls: string[] = [];
+  let i = 0;
+  while (i < srcset.length) {
+    while (i < srcset.length && /[\s,]/.test(srcset[i]!)) i++;
+    let url = '';
+    while (i < srcset.length && !/\s/.test(srcset[i]!)) url += srcset[i++];
+    if (url.endsWith(',')) url = url.replace(/,+$/, '');
+    else while (i < srcset.length && srcset[i] !== ',') i++;
+    if (url) urls.push(absolute(url, pageUrl));
+  }
+  return urls;
 }
 
 /** Same resource: equal, or one contains the other (the vitals collector cuts the LCP URL at 150 chars). */

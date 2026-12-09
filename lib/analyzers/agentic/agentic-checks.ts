@@ -274,11 +274,17 @@ export function findInlineHoverOnlySelectors(root: HTMLElement): string[] {
  * JavaScript, which is all they are meant to do.
  */
 const IN_PAGE_JUMP =
-  /^\s*(?:[↑⬆^▲]\s*)?(?:back\s+to\s+(?:the\s+)?top|to\s+(?:the\s+)?top|scroll\s+(?:to\s+)?(?:the\s+)?top|go\s+to\s+(?:the\s+)?top|top(?:\s+of\s+(?:the\s+)?page)?|skip\s+(?:to|navigation|nav|links?)\b.*|jump\s+to\b.*|nach\s+oben|zurück\s+nach\s+oben|haut\s+de\s+page|retour\s+en\s+haut|volver\s+arriba|torna\s+su)\s*(?:[↑⬆^▲]\s*)?$/i;
+  /^\s*(?:[↑⬆^▲]\s*)?(?:back\s+to\s+(?:the\s+)?top|to\s+(?:the\s+)?top|scroll\s+(?:to\s+)?(?:the\s+)?top|go\s+to\s+(?:the\s+)?top|top(?:\s+of\s+(?:the\s+)?page)?|nach\s+oben|zurück\s+nach\s+oben|haut\s+de\s+page|retour\s+en\s+haut|volver\s+arriba|torna\s+su)\s*(?:[↑⬆^▲]\s*)?$/i;
 
+/**
+ * A "back to top" link: `href="#top"`, or a bare `#` (which scrolls to the top) named like
+ * one. A skip link or a `javascript:` link is not exempt: with a bare `#` a skip link
+ * goes nowhere useful.
+ */
 export function isInPageJumpLink(a: HTMLElement): boolean {
   const href = a.getAttribute('href')?.trim().toLowerCase();
   if (href === '#top') return true;
+  if (href !== '#') return false;
   const names = [a.textContent, a.getAttribute('aria-label'), a.getAttribute('title')];
   return names.some((n) => Boolean(n?.trim()) && IN_PAGE_JUMP.test(n!.replace(/\s+/g, ' ')));
 }

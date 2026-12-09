@@ -114,14 +114,18 @@ void describe('agentic accessible names', () => {
 });
 
 void describe('agentic hover-only: back-to-top and skip links', () => {
-  void it('exempts back-to-top, skip links and href="#top"', () => {
+  void it('exempts back-to-top links and href="#top"', () => {
     const html = `
       <a href="#">Back to top</a>
       <a href="#" aria-label="Scroll to top"><svg></svg></a>
       <a href="#">↑ Top</a>
-      <a href="#top"><svg></svg></a>
-      <a href="#">Skip to content</a>`;
+      <a href="#top"><svg></svg></a>`;
     assert.deepStrictEqual(checkHoverOnly(parse(html)).offenders, []);
+  });
+
+  void it('flags a skip link with a bare "#" and a javascript: back-to-top link', () => {
+    assert.strictEqual(checkHoverOnly(parse('<a href="#">Skip to content</a>')).offenders.length, 1);
+    assert.strictEqual(checkHoverOnly(parse('<a href="javascript:void(0)">Back to top</a>')).offenders.length, 1);
   });
 
   void it('still flags a bare "#" link that does something else', () => {

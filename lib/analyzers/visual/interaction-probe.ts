@@ -98,6 +98,16 @@ export interface RecordedError {
 }
 
 const firstLine = (e: string) => e.split('\n')[0]!.trim();
+/**
+ * The same error as Playwright's `pageerror` ("Cannot read properties of …") and as an
+ * in-page `ErrorEvent.message` ("Uncaught TypeError: Cannot read properties of …"):
+ * compare without the "Uncaught" and error-type prefixes so a background error is
+ * recognised whichever way it was recorded.
+ */
+export const errorKey = (e: string) =>
+  firstLine(e)
+    .replace(/^Uncaught\s+/, '')
+    .replace(/^(?:[A-Za-z]*Error|Exception):\s*/, '');
 const STACK_URL = /\b(https?:\/\/[^\s)'"]+?):\d+(?::\d+)?/;
 
 /** Same registrable domain as the page; an error from inline code names the page itself. */
@@ -118,7 +128,7 @@ function isFirstPartyScript(file: string, pageUrl: string): boolean {
 export function clickErrors(records: RecordedError[], pageUrl: string, background: Set<string> = new Set()): string[] {
   return records
     .filter((r) => {
-      if (background.has(firstLine(r.message))) return false;
+      if (background.has(errorKey(r.message))) return false;
       if (r.inClick) return true;
       const file = r.file ? r.file : STACK_URL.exec(r.stack ?? '')?.[1];
       return !!file && isFirstPartyScript(file, pageUrl);
@@ -137,7 +147,7 @@ export function searchErrors(
   navigatedAt: number | null,
   background: Set<string> = new Set(),
 ): string[] {
-  return realErrors(errors.slice(startedAt, navigatedAt ?? errors.length).filter((e) => !background.has(firstLine(e))));
+  return realErrors(errors.slice(startedAt, navigatedAt ?? errors.length).filter((e) => !background.has(errorKey(e))));
 }
 
 /** A menu opened when its state flipped or clearly more links are on screen. */
@@ -776,7 +786,7 @@ class InteractionProbe {
       // Errors the page throws on its own (before any click, and during the desktop pass) are not
       // caused by a click, however close in time the next one lands.
       await page.waitForTimeout(600);
-      const background = new Set([...knownErrors, ...errors].map((e) => e.split('\n')[0]!.trim()));
+      const background = new Set([...knownErrors, ...errors].map(errorKey));
       for (const target of targets) {
         if (Date.now() > deadline) break;
         const outcome = await clickAndObserve(page, target, background, Boolean(evidenceDir));

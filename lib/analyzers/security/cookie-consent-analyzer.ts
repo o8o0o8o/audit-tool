@@ -355,7 +355,7 @@ class CookieConsentAnalyzer {
         const TEXT =
           /cookie|consent|einwilligung|consentement|consentimiento|consenso|toestemming|samtycke|samtykke|zgod[aęy]/i;
         const NAMED =
-          /cookie|consent|cmp|gdpr|onetrust|optanon|cookiebot|cybot|didomi|usercentrics|truste|osano|cky-|iubenda|qc-cmp|sp_message|termly|ketch|klaro|axeptio|tarteaucitron|cookiehub/i;
+          /cookie|consent|(?:^|\s)cmp(?:box|wrapper|-banner|-consent|-dialog)?(?:\s|$)|gdpr|onetrust|optanon|cookiebot|cybot|didomi|usercentrics|truste|osano|cky-|iubenda|qc-cmp|sp_message|termly|ketch|klaro|axeptio|tarteaucitron|cookiehub/i;
         const ACTION =
           /^(accept|accept all|allow|allow all|agree|i agree|ok|got it|reject|reject all|decline|deny|refuse|manage|customi[sz]e|preferences|settings|only necessary|necessary only|akzeptieren|alle akzeptieren|zustimmen|ablehnen|accepter|tout accepter|refuser|aceptar|rechazar|accetta|rifiuta|accepteren|weigeren)\b/i;
         // An element found only by its position or role must offer a real choice: a fixed nav
@@ -382,7 +382,11 @@ class CookieConsentAnalyzer {
           const rect = el.getBoundingClientRect();
           if (rect.width === 0 || rect.height === 0 || style.visibility === 'hidden' || style.display === 'none')
             continue;
-          const text = ((el as HTMLElement).innerText || el.shadowRoot?.textContent || '').slice(0, 3000);
+          const fullText = (el as HTMLElement).innerText || el.shadowRoot?.textContent || '';
+          // Matched by name alone (not floating, not a dialog), a large block is a page
+          // container (Adobe AEM names every component `cmp-…`), not a consent prompt.
+          if (named && !floating && !dialog && fullText.length >= 2000) continue;
+          const text = fullText.slice(0, 3000);
           if (!TEXT.test(text)) continue;
           const scope: ParentNode = el.shadowRoot ?? el;
           const buttons = Array.from(

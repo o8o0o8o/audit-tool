@@ -27,6 +27,11 @@ export function visibleText(html: string): string {
   if (!html) return '';
   const root = parse(html, { comment: false });
   const body = root.querySelector('body') ?? root;
+  // React 18 / Next.js streaming SSR sends Suspense content in the same response inside
+  // `<div hidden id="S:0">`, then moves it into place: that text is server-rendered.
+  for (const el of body.querySelectorAll('[hidden]')) {
+    if (/^S:\d+$/.test(el.getAttribute('id') ?? '')) el.removeAttribute('hidden');
+  }
   for (const el of body.querySelectorAll(NOT_VISIBLE)) el.remove();
   for (const el of body.querySelectorAll('[style]')) {
     if (HIDDEN_STYLE.test(el.getAttribute('style') ?? '')) el.remove();

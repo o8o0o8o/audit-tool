@@ -331,14 +331,16 @@ export class ConsentRejectTest {
       let recording = false;
       page.on('request', (req) => {
         if (!recording) return;
-        // A tag library download sends nothing about the visitor; only hits count.
+        // Stylesheets and fonts carry no visitor data. Scripts are kept: some trackers send
+        // their hit as a script request (Google Ads viewthroughconversion, JSONP
+        // collectors); `trackerVendor` drops plain tag library downloads by URL.
         let type: string | undefined;
         try {
           type = req.resourceType?.();
         } catch {
           type = undefined;
         }
-        if (type === 'script' || type === 'stylesheet' || type === 'font') return;
+        if (type === 'stylesheet' || type === 'font') return;
         requests.push(req.url());
       });
 

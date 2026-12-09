@@ -295,6 +295,13 @@ class CodeCoverageAnalyzer {
     info.unusedRatio = calcPercent(info.totalUnusedBytes, info.totalBytes);
     info.firstPartyUnusedBytes = firstPartyJsUnused + firstPartyCssUnused;
 
+    // The site's own biggest unused files, taken before the top-10 cut below (third-party
+    // files can fill all ten slots on a tag-heavy page).
+    const ownFilesAll = [...info.js.files, ...info.css.files]
+      .filter((f) => isFirstPartyCode(f.url, url))
+      .sort((a, b) => b.unused - a.unused)
+      .slice(0, 5);
+
     // Sort files by unused bytes
     info.js.files.sort((a, b) => b.unused - a.unused);
     info.js.files = info.js.files.slice(0, 10); // Top 10
@@ -307,10 +314,7 @@ class CodeCoverageAnalyzer {
     // (they would restate the same bytes).
     const largeUnused = info.firstPartyUnusedBytes > THRESHOLDS.UNUSED_CODE_BYTES_WARNING;
     if (largeUnused) {
-      const ownFiles = [...info.js.files, ...info.css.files]
-        .filter((f) => isFirstPartyCode(f.url, url))
-        .sort((a, b) => b.unused - a.unused)
-        .slice(0, 5);
+      const ownFiles = ownFilesAll;
       const fileList =
         ownFiles.length > 0
           ? '<br>Largest unused bundles:<ul style="margin:4px 0;">' +

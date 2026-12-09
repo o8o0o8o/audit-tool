@@ -4494,7 +4494,7 @@
             <span class="report-panel__title">Issues</span>
             <span class="report-panel__meta">4 issue types, most severe first</span>
           </span>
-          
+          <span class="report-panel__chips"><span class="sev-chip sev-chip--critical">1 critical</span><span class="sev-chip sev-chip--high">1 high</span><span class="sev-chip sev-chip--medium">1 medium</span><span class="sev-chip sev-chip--low">1 low</span></span>
           <span class="report-panel__chevron" aria-hidden="true"></span>
         </summary>
         <div class="report-panel__body"><div id="issues-detail">
@@ -4504,14 +4504,14 @@
         <h2 data-panel-heading style="margin:0;font-size:var(--font-size-lg);color:var(--gray-800);">Issues (4)</h2>
         <div class="severity-filter-bar">
           <button class="sev-pill active" onclick="filterIssueSev('all',this)" style="background:var(--color-accent);color:#000;border-color:var(--color-accent);"><span>All</span><span style="opacity:0.7;">4</span></button>
-          
-          
-          
-          
+          <button class="sev-pill" onclick="filterIssueSev('critical',this)" style=""><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--color-error);"></span><span>Critical</span><span style="opacity:0.7;">1</span></button>
+          <button class="sev-pill" onclick="filterIssueSev('high',this)" style=""><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--orange-500);"></span><span>High</span><span style="opacity:0.7;">1</span></button>
+          <button class="sev-pill" onclick="filterIssueSev('medium',this)" style=""><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--color-warning);"></span><span>Medium</span><span style="opacity:0.7;">1</span></button>
+          <button class="sev-pill" onclick="filterIssueSev('low',this)" style=""><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--green-500);"></span><span>Low</span><span style="opacity:0.7;">1</span></button>
         </div>
       </div>
 
-      
+      <div style="background:var(--color-error-bg);border:1px solid var(--color-error-border);border-radius:var(--radius-lg);padding:10px 14px;margin-bottom:16px;font-size:var(--font-size-sm);color:var(--color-error-text);"><strong>1 critical issue</strong> requires immediate attention.</div>
 
       <table class="issues-table" style="table-layout:fixed;width:100%;">
         <colgroup>

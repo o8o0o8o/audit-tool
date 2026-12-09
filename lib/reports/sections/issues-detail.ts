@@ -129,7 +129,7 @@ const SEVERITY_STYLES: Record<string, { bg: string; text: string; dot: string }>
 function countBySeverity(issues: { detail: { severity: string } }[]) {
   const counts = { critical: 0, high: 0, medium: 0, low: 0 };
   for (const issue of issues) {
-    const sev = issue.detail.severity as keyof typeof counts;
+    const sev = String(issue.detail.severity).toLowerCase() as keyof typeof counts;
     if (sev in counts) counts[sev]++;
   }
   return counts;
@@ -260,7 +260,7 @@ function getIssuesDetail(data: ReportSectionData) {
         </div>
       </div>
 
-      ${visualNote}${counts.critical > 0 ? `<div style="background:var(--color-error-bg);border:1px solid var(--color-error-border);border-radius:var(--radius-lg);padding:10px 14px;margin-bottom:16px;font-size:var(--font-size-sm);color:var(--color-error-text);"><strong>${counts.critical} critical issue${counts.critical > 1 ? 's' : ''}</strong> require immediate attention.</div>` : ''}
+      ${visualNote}${counts.critical > 0 ? `<div style="background:var(--color-error-bg);border:1px solid var(--color-error-border);border-radius:var(--radius-lg);padding:10px 14px;margin-bottom:16px;font-size:var(--font-size-sm);color:var(--color-error-text);"><strong>${counts.critical} critical issue${counts.critical > 1 ? 's' : ''}</strong> ${counts.critical > 1 ? 'require' : 'requires'} immediate attention.</div>` : ''}
 
       <table class="issues-table" style="table-layout:fixed;width:100%;">
         <colgroup>

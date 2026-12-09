@@ -13,7 +13,7 @@ import { getLetterGrade, estimateScoreAfterFixes, escapeHtml } from '../../utils
 import { SCORING } from '../../constants';
 import { scoringRulesHtml } from '../../scoring/scoring-rules';
 import { computePageCounts } from '../../utils/page-counts';
-import { reportDetails } from './issues-detail';
+import { getIssueTableCounts, reportDetails } from './issues-detail';
 import type { PageInfo, ReportSectionData, CategoryScores, ComparisonData } from '../../types';
 
 /**
@@ -60,20 +60,21 @@ const SEVERITY_HINT = 'kinds of issue';
 const PAGES_OK_HINT = 'share of crawled pages that loaded without errors';
 
 /**
- * Issue counts of the findings the report lists (duplicates folded, as in the
- * issues table), so the cards agree with the table below them. Falls back to the
- * saved summary when the run has no finding details.
+ * Issue counts of the issues table (duplicates folded; crawler errors, empty
+ * findings and agentic findings shown in their own block left out), so the cards
+ * agree with the table. Falls back to the saved summary when the run has no
+ * finding details.
  */
 function listedIssueCounts(jsonData: ReportSectionData['jsonData']): Record<string, number> {
-  const details = Object.values(reportDetails(jsonData as Record<string, unknown>));
-  if (!details.length) return {};
-  const bySeverity = (s: string) => details.filter((d) => String(d.severity).toLowerCase() === s).length;
+  const data = jsonData as Record<string, unknown>;
+  if (!Object.keys(reportDetails(data)).length) return {};
+  const t = getIssueTableCounts(data);
   return {
-    totalIssues: details.length,
-    criticalCount: bySeverity('critical'),
-    highCount: bySeverity('high'),
-    mediumCount: bySeverity('medium'),
-    lowCount: bySeverity('low'),
+    totalIssues: t.total,
+    criticalCount: t.critical,
+    highCount: t.high,
+    mediumCount: t.medium,
+    lowCount: t.low,
   };
 }
 

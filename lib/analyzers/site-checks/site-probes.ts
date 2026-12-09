@@ -227,10 +227,6 @@ function ga4HitsCheck(pages: Record<string, PageInfo>): SiteProbeResult {
 
 type Step = [string, () => Promise<SiteProbeResult>];
 
-/**
- * The probe steps for a run, in order. Exported so the passive policy can be tested without
- * running a probe: in passive mode the steps of `PASSIVE_SKIPPED_STEPS` are absent.
- */
 /** Domains of the first-party cookies the crawl saw (a credentialed CORS reflection matters only where the site sets cookies). */
 export function siteCookieDomains(pages: Record<string, PageInfo>): string[] {
   const domains = new Set<string>();
@@ -242,6 +238,10 @@ export function siteCookieDomains(pages: Record<string, PageInfo>): string[] {
   return [...domains];
 }
 
+/**
+ * The probe steps for a run, in order. Exported so the passive policy can be tested without
+ * running a probe: in passive mode the steps of `PASSIVE_SKIPPED_STEPS` are absent.
+ */
 export function siteProbeSteps(origin: string, pages: Record<string, PageInfo>, ctx: SiteProbeContext = {}): Step[] {
   const domain = siteDomain(origin);
   if (!domain) return [];

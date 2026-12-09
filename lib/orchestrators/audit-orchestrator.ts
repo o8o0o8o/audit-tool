@@ -10,6 +10,8 @@ import * as path from 'path';
 import { SEVERITY, CRAWL_SETTINGS } from '../constants';
 import { isNoindex } from '../analyzers/site-wide/crawl-graph-checks';
 import { isSitemapIncomplete } from '../utils/sitemap-facts';
+import { isBlockedResponse } from '../utils/blocked-fetch';
+import { isBlockedErrorKey } from '../model/scan-quality';
 import { escapeHtml } from '../reports/html-utils';
 import { loadConfig } from '../config-loader';
 import { populateIncomingLinksCount } from '../crawler/page-data-builder';
@@ -100,6 +102,8 @@ interface PageDataForValidation {
   dnsData?: unknown;
   externalLinkVerification?: unknown;
   truncatedPaginationSeries?: Record<string, number>;
+  /** Crawl errors by status key (`429`, `challenge-503`, …) → URLs. */
+  byError?: Record<string, unknown>;
 }
 
 type SaveErrorFn = (
@@ -209,6 +213,45 @@ export function localeSwitcherLanguages(urls: string[]): string[] {
     }
   }
   return [...langs];
+}
+
+/**
+ * Sitemap URLs by crawl outcome: 3xx, 4xx, 5xx, not crawled, and `blocked` — refused by the site
+ * (401/403/429/999 or a bot challenge, `isBlockedStatus` / `isBlockedErrorKey`). A refused
+ * request says nothing about the page, so `blocked` is never reported as broken.
+ */
+export function bucketSitemapStatuses(
+  pages: Record<string, PageInfo>,
+  sitemapUrls: string[],
+  byError: Record<string, unknown> = {},
+) {
+  const refused = new Set<string>();
+  for (const [key, urls] of Object.entries(byError)) {
+    if (isBlockedErrorKey(key) && Array.isArray(urls)) for (const u of urls) refused.add(String(u));
+  }
+  const buckets = {
+    redirect: [] as string[], // 3xx
+    notFound: [] as string[], // 4xx the site meant (404, 410, …)
+    serverError: [] as string[], // 5xx
+    notCrawled: [] as string[], // never made it into pageData.pages or no status
+    blocked: [] as string[], // refused by the site: could not be checked
+  };
+  for (const url of sitemapUrls) {
+    const status = pageStatus(pages[url]);
+    if (refused.has(url) || isBlockedResponse(typeof status === 'number' ? status : null)) {
+      buckets.blocked.push(url);
+      continue;
+    }
+    if (!status || typeof status !== 'number') {
+      buckets.notCrawled.push(url);
+      continue;
+    }
+    if (status >= 200 && status < 300) continue;
+    if (status >= 300 && status < 400) buckets.redirect.push(url);
+    else if (status >= 400 && status < 500) buckets.notFound.push(url);
+    else if (status >= 500) buckets.serverError.push(url);
+  }
+  return buckets;
 }
 
 /**
@@ -684,29 +727,12 @@ class AuditOrchestrator {
     origin: string,
     probeUncrawled: boolean,
     beyondLimit: string[] = [],
+    byError: Record<string, unknown> = {},
   ) {
     const sitemapUrls = Object.keys(sitemapUrlsRecord);
     if (sitemapUrls.length === 0 && beyondLimit.length === 0) return;
 
-    const buckets = {
-      redirect: [] as string[], // 3xx
-      notFound: [] as string[], // 4xx
-      serverError: [] as string[], // 5xx
-      notCrawled: [] as string[], // never made it into pageData.pages or no status
-    };
-
-    for (const url of sitemapUrls) {
-      const page = pages[url];
-      const status = pageStatus(page);
-      if (!status || typeof status !== 'number') {
-        buckets.notCrawled.push(url);
-        continue;
-      }
-      if (status >= 200 && status < 300) continue;
-      if (status >= 300 && status < 400) buckets.redirect.push(url);
-      else if (status >= 400 && status < 500) buckets.notFound.push(url);
-      else if (status >= 500) buckets.serverError.push(url);
-    }
+    const buckets = bucketSitemapStatuses(pages, sitemapUrls, byError);
 
     // Sitemap URLs the crawl never reached: check a sample directly, so a confirmed 404 is
     // reported as one instead of hiding in "not crawled".
@@ -779,8 +805,9 @@ class AuditOrchestrator {
       buckets.serverError.length -
       buckets.redirect.length -
       buckets.notCrawled.length;
+    const blocked = buckets.blocked.length;
     console.log(
-      `Sitemap reconciliation: ${ok}/${sitemapUrls.length} OK, ${buckets.notFound.length} 4xx, ${buckets.serverError.length} 5xx, ${buckets.redirect.length} 3xx, ${buckets.notCrawled.length} not-crawled`,
+      `Sitemap reconciliation: ${ok - blocked}/${sitemapUrls.length} OK, ${buckets.notFound.length} 4xx, ${buckets.serverError.length} 5xx, ${buckets.redirect.length} 3xx, ${buckets.notCrawled.length} not-crawled, ${blocked} could not be checked (refused by the site)`,
     );
   }
 
@@ -1101,6 +1128,7 @@ class AuditOrchestrator {
       origin,
       options.probeUncrawledSitemapUrls ?? false,
       options.sitemapUrlsBeyondLimit ?? [],
+      pageData.byError ?? {},
     );
 
     // ads.txt is a site file; a single-page audit does not read it.

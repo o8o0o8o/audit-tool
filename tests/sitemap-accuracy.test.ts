@@ -4,7 +4,7 @@ import assert from 'node:assert';
 import { THRESHOLDS } from '../lib/constants';
 import { fetchSitemapText, SitemapParser } from '../lib/parsers/sitemap-parser';
 import { IndexabilityValidator } from '../lib/analyzers/site-wide/indexability-validator';
-import { pagesMissingFromSitemap } from '../lib/orchestrators/audit-orchestrator';
+import { bucketSitemapStatuses, pagesMissingFromSitemap } from '../lib/orchestrators/audit-orchestrator';
 import { buildSitemapUnreadBanner } from '../lib/phase2/phase2-runner';
 import { getExecutiveSummary } from '../lib/reports/sections/executive-summary';
 import { isPartialCrawl } from '../lib/crawler/page-cap';
@@ -267,5 +267,37 @@ void describe('"Pages in sitemap are marked noindex" and soft 404s', () => {
     const d = agg.getData().details.X;
     assert.strictEqual(d.count, 2);
     assert.deepStrictEqual(d.siteReach, { count: 1, examples: ['1 page(s): <a href="https://e.com/e">e</a>'] });
+  });
+});
+
+void describe('bucketSitemapStatuses: refused requests are not broken sitemap URLs', () => {
+  const p = (status: number) => ({ status }) as unknown as PageInfo;
+
+  void it('puts 401/403/429/999 and challenged URLs in "blocked", real 404/410 in notFound', () => {
+    const pages = {
+      'https://e.com/ok': p(200),
+      'https://e.com/gone': p(404),
+      'https://e.com/deleted': p(410),
+      'https://e.com/waf': p(403),
+      'https://e.com/rate': p(429),
+      'https://e.com/auth': p(401),
+      'https://e.com/li': p(999),
+      'https://e.com/chl': p(503),
+      'https://e.com/down': p(500),
+    };
+    const b = bucketSitemapStatuses(pages, [...Object.keys(pages), 'https://e.com/never'], {
+      'challenge-503': ['https://e.com/chl'],
+      '503': [],
+    });
+    assert.deepStrictEqual(b.notFound, ['https://e.com/gone', 'https://e.com/deleted']);
+    assert.deepStrictEqual(b.blocked.sort(), [
+      'https://e.com/auth',
+      'https://e.com/chl',
+      'https://e.com/li',
+      'https://e.com/rate',
+      'https://e.com/waf',
+    ]);
+    assert.deepStrictEqual(b.serverError, ['https://e.com/down']);
+    assert.deepStrictEqual(b.notCrawled, ['https://e.com/never']);
   });
 });

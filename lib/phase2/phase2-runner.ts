@@ -12,7 +12,7 @@
  */
 
 import { crawlerBlockedMessage, detectCrawlerBlocked } from '../utils/blocked-fetch';
-import { sitemapUnreadNotice } from '../utils/sitemap-facts';
+import { sitemapSize, sitemapUnreadNotice } from '../utils/sitemap-facts';
 import { scoringRulesMarkdown } from '../scoring/scoring-rules';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -892,9 +892,7 @@ function buildCover(artifacts: AuditArtifacts, preset?: string): string {
   const date = new Date(manifest.created).toISOString().slice(0, 10);
   // The sitemaps' full size: under a page cap or --limit `sitemaps.total` is only the URLs
   // the crawl took from them.
-  const sitemapsMeta = metadata.sitemaps as { total?: number; allUrls?: unknown[] } | undefined;
-  const capped = (metadata as { pageCap?: { sitemapUrls?: number } }).pageCap?.sitemapUrls;
-  const sitemapCount = capped ?? (sitemapsMeta?.allUrls?.length || sitemapsMeta?.total);
+  const sitemapCount = sitemapSize(metadata).listed;
   const counts = crawlCounts(artifacts);
   const lines: string[] = [];
   lines.push(`# Website Technical Audit`);
@@ -1004,8 +1002,10 @@ function buildPurpose(artifacts: AuditArtifacts, noScore = false): string {
 
   const stats: string[] = [];
   stats.push(`- **Pages:** ${pageCountsLine(crawlCounts(artifacts))}`);
-  if (artifacts.metadata.sitemaps?.total) {
-    stats.push(`- **Sitemap entries:** ${artifacts.metadata.sitemaps.total}`);
+  const sitemapCount = sitemapSize(artifacts.metadata);
+  if (sitemapCount.listed) {
+    const taken = sitemapCount.limitedBy ? ` (${sitemapCount.selected} taken this run, ${sitemapCount.limitedBy})` : '';
+    stats.push(`- **Sitemap entries:** ${sitemapCount.listed}${taken}`);
   }
   const pageCap = (artifacts.metadata as { pageCap?: { cap?: number; sitemapHeld?: number } }).pageCap;
   if (pageCap?.cap) {

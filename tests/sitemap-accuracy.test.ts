@@ -5,11 +5,12 @@ import { THRESHOLDS } from '../lib/constants';
 import { fetchSitemapText, SitemapParser } from '../lib/parsers/sitemap-parser';
 import { IndexabilityValidator } from '../lib/analyzers/site-wide/indexability-validator';
 import { bucketSitemapStatuses, pagesMissingFromSitemap } from '../lib/orchestrators/audit-orchestrator';
-import { buildSitemapUnreadBanner } from '../lib/phase2/phase2-runner';
+import { buildReportMarkdown, buildSitemapUnreadBanner } from '../lib/phase2/phase2-runner';
+import { getConfigInfo } from '../lib/reports/sections';
 import { getExecutiveSummary } from '../lib/reports/sections/executive-summary';
 import { isPartialCrawl } from '../lib/crawler/page-cap';
 import { ErrorAggregator } from '../lib/utils/error-aggregator';
-import { isSitemapIncomplete, sitemapUnreadNotice } from '../lib/utils/sitemap-facts';
+import { isSitemapIncomplete, sitemapSize, sitemapUnreadNotice } from '../lib/utils/sitemap-facts';
 import type { AuditArtifacts } from '../lib/phase2/types';
 import type { PageInfo } from '../lib/types';
 
@@ -299,5 +300,80 @@ void describe('bucketSitemapStatuses: refused requests are not broken sitemap UR
     ]);
     assert.deepStrictEqual(b.serverError, ['https://e.com/down']);
     assert.deepStrictEqual(b.notCrawled, ['https://e.com/never']);
+  });
+});
+
+void describe('sitemapSize: readers show the whole sitemap, not the URLs a page cap took', () => {
+  void it('uses the page cap record, the quick scan record, allUrls, then per-sitemap totals', () => {
+    assert.deepStrictEqual(sitemapSize({ sitemaps: { total: 36 }, pageCap: { sitemapUrls: 1681 } }), {
+      listed: 1681,
+      selected: 36,
+      limitedBy: 'page cap',
+    });
+    assert.deepStrictEqual(sitemapSize({ sitemaps: { total: 20 }, leadScan: { sitemapTotal: 900 } }), {
+      listed: 900,
+      selected: 20,
+      limitedBy: 'quick scan',
+    });
+    assert.deepStrictEqual(sitemapSize({ sitemaps: { total: 5, allUrls: ['a', 'b', 'c', 'd', 'e', 'f', 'g'] } }), {
+      listed: 7,
+      selected: 5,
+      limitedBy: 'page limit',
+    });
+    assert.deepStrictEqual(sitemapSize({ sitemaps: { 'https://e.com/s.xml': { total: 12 } } }), {
+      listed: 12,
+      selected: 0,
+      limitedBy: 'page limit',
+    });
+    assert.deepStrictEqual(sitemapSize({ sitemaps: { total: 10, urls: {} } }), {
+      listed: 10,
+      selected: 10,
+      limitedBy: null,
+    });
+  });
+
+  const capped = () => {
+    const urls = Object.fromEntries(['a', 'b', 'c'].map((p) => [`https://e.com/${p}`, {}]));
+    const records = Object.fromEntries(
+      Object.keys(urls).map((u) => [u, { url: u, status: 200 } as unknown as PageInfo]),
+    );
+    return getConfigInfo({
+      jsonData: {
+        sitemaps: { total: 3, urls },
+        pageCap: { cap: 4, pagesLoaded: 3, sitemapUrls: 1000, sitemapHeld: 997 },
+      },
+      pages: Object.values(records),
+      pageData: { pages: records, byError: {} } as unknown as Parameters<typeof getConfigInfo>[0]['pageData'],
+    });
+  };
+
+  void it('the HTML coverage card says "3 of 1,000 loaded (page cap)", never "Every sitemap URL loaded"', () => {
+    const html = capped();
+    assert.doesNotMatch(html, /Every sitemap URL loaded/);
+    assert.match(html, /3 of 1,000 sitemap URLs loaded \(page cap\)/);
+    assert.match(html, /Sitemap URLs:<\/span> 1,000/);
+    assert.match(html, /997 were not taken this run \(page cap\)/);
+    assert.match(html, /Total URLs:<\/span> 1,000/);
+  });
+
+  void it('the Phase 2 stats show the whole sitemap', () => {
+    const md = buildReportMarkdown({
+      runDir: '/nonexistent/sitemap-size',
+      manifest: {
+        version: 1,
+        format: 'multi',
+        domain: 'e.com',
+        created: '2026-01-01T00:00:00.000Z',
+        progress: { processedPages: [], totalWithoutError: 3, totalWithError: 0, byError: {}, attempts: {} },
+      },
+      metadata: {
+        sitemaps: { total: 36 },
+        pageCap: { cap: 40, pagesLoaded: 40, sitemapUrls: 1681, sitemapHeld: 1645 },
+      },
+      analysis: { overall: [], details: {}, bySeverity: {}, summary: { categoryScores: {} } },
+    } as unknown as AuditArtifacts);
+    assert.match(md, /\*\*Sitemap entries:\*\* 1681 \(36 taken this run, page cap\)/);
+    assert.match(md, /sitemap listed 1681/);
+    assert.doesNotMatch(md, /Sitemap entries:\*\* 36\b/);
   });
 });

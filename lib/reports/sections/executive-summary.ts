@@ -5,7 +5,7 @@
  */
 
 import { crawlerBlockedMessage, detectCrawlerBlocked, type CrawlerBlockedInput } from '../../utils/blocked-fetch';
-import { sitemapUnreadNotice } from '../../utils/sitemap-facts';
+import { isSitemapEntry, sitemapSize, sitemapUnreadNotice } from '../../utils/sitemap-facts';
 import { CATEGORY_CONFIG } from '../metrics-metadata';
 import { formatDeltaBadge, extractComparisonLabels, getDeltaCssColor } from '../comparison-helpers';
 import { getScoreColor, getScoreClass } from '../html-utils';
@@ -30,22 +30,7 @@ function getExecutiveSummary(data: ReportSectionData) {
   return getSingleExecutiveSummary(data);
 }
 
-/** A per-sitemap entry of `sitemaps` (not the merged `urls`, `total` or the `allUrls` list). */
-export function isSitemapEntry(sitemaps: Record<string, unknown>, key: string): boolean {
-  const v = sitemaps[key];
-  return key !== 'urls' && key !== 'total' && key !== 'allUrls' && !!v && typeof v === 'object' && !Array.isArray(v);
-}
-
-/** Real sitemap URL count: sums per-sitemap totals, since `sitemaps.total` can be `--limit`-truncated. */
-function getRealSitemapTotal(sitemaps: Record<string, unknown>): number {
-  const summed = Object.keys(sitemaps)
-    .filter((key) => isSitemapEntry(sitemaps, key))
-    .reduce(
-      (sum, key) => sum + ((((sitemaps[key] ?? {}) as Record<string, unknown>).total as number | undefined) ?? 0),
-      0,
-    );
-  return summed > 0 ? summed : ((sitemaps.total as number) ?? 0);
-}
+export { isSitemapEntry };
 
 /**
  * Pages crawled (`computePageCounts`: loaded pages, error responses included, no redirects or
@@ -58,7 +43,7 @@ function getCrawlScope(
   const records = data.pageData?.pages ?? Object.fromEntries((data.pages ?? []).map((p) => [p.url, p]));
   const crawled = computePageCounts(records, data.pageData?.byError ?? {}).crawled;
   if (crawled === 0) return null;
-  const total = getRealSitemapTotal((jsonData.sitemaps ?? {}) as Record<string, unknown>);
+  const total = sitemapSize(jsonData).listed;
   // `crawled` (pages, not redirects or files) is what the scope note shows; whether the run
   // covered the sitemap is judged on every URL handled, since the sitemap total counts
   // redirecting URLs and files too.

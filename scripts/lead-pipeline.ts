@@ -1065,12 +1065,11 @@ async function rerank() {
 }
 
 function disclosed() {
-  const domain = argv.filter((a) => !a.startsWith('--'))[1];
-  const record = domain ? readCompanies(csvPath).find((r) => domainOf(r[KEY_COLUMN]) === domainOf(domain)) : null;
-  if (!record) {
+  if (!positional(1)) {
     console.error('Usage: lead-pipeline.ts disclosed <domain>');
     process.exit(1);
   }
+  const record = findRow(positional(1));
   updateCompanies(csvPath, [
     { website: record[KEY_COLUMN], values: { disclosed: new Date().toISOString().slice(0, 10) } },
   ]);

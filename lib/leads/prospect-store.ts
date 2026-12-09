@@ -18,6 +18,8 @@ import { LEAD_RESULTS_DIR } from './paths';
 import {
   DO_NOT_CONTACT,
   KEY_COLUMN,
+  domainOf,
+  doNotContactDomains,
   isDoNotContact,
   readCompanies,
   rowsOfDomain,
@@ -35,7 +37,10 @@ export interface ProspectStore {
   readonly kind: 'csv' | 'api';
   load(): Promise<void>;
   records(): CompanyRecord[];
-  /** Sets columns on rows by website; returns the websites not found. Never changes a do_not_contact stage. */
+  /**
+   * Sets columns on rows by website; returns the websites not found. Never writes to a do_not_contact
+   * row or to another row of its domain, except to mark that row do_not_contact too.
+   */
   update(updates: RowUpdate[]): string[];
   flush(): Promise<void>;
   /** May this domain be scanned (the platform's scan guard; the CSV store checks do_not_contact rows)? */
@@ -245,14 +250,19 @@ export class ApiProspectStore implements ProspectStore {
 
   update(updates: RowUpdate[]) {
     const missing: string[] = [];
+    const blocked = doNotContactDomains(this.rows.map((r) => r.record));
     for (const u of updates) {
       const targets = this.rows.filter((r) => r.record[KEY_COLUMN] === u.website);
       if (!targets.length) {
         missing.push(u.website);
         continue;
       }
+      const marks = u.values.stage?.trim() === DO_NOT_CONTACT;
       for (const t of targets) {
-        if (t.record.stage?.trim() === DO_NOT_CONTACT) continue; // never changed, like the CSV store
+        // Never changed, like the CSV store: neither the marked row nor another row of its domain.
+        if (isDoNotContact(t.record)) continue;
+        if (!marks && blocked.has(domainOf(t.record[KEY_COLUMN] ?? ''))) continue;
+        if (marks) blocked.add(domainOf(t.record[KEY_COLUMN] ?? ''));
         Object.assign(t.record, u.values);
         const pending: PendingUpdate = { website: u.website, values: { ...u.values } };
         this.chain = this.chain.then(async () => {

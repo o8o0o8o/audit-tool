@@ -219,21 +219,37 @@ export interface RowUpdate {
   values: Record<string, string>;
 }
 
+/**
+ * Applies the updates to a table read from disk under the lock. A row marked do_not_contact, or any
+ * row of a domain that has such a row, is not written at all (no column, not only `stage`): the mark
+ * may have been set by hand or by another command after the caller read the list. The one write
+ * such a domain still takes is the mark itself, so `mark <domain> do_not_contact` reaches every row.
+ */
 export function applyUpdates(
   table: CompaniesTable,
   updates: RowUpdate[],
-): { table: CompaniesTable; missing: string[] } {
+): { table: CompaniesTable; missing: string[]; refused: string[] } {
   const header = table.header.slice();
   const rows = table.rows.map((r) => r.slice());
   const keyIndex = header.indexOf(KEY_COLUMN);
   if (keyIndex < 0) throw new Error(`CSV has no "${KEY_COLUMN}" column`);
-  const stageIndex = header.indexOf('stage');
+  let stageIndex = header.indexOf('stage');
   const missing: string[] = [];
+  const refused: string[] = [];
+  const domainOfRow = (r: string[]) => domainOf(r[keyIndex] ?? '');
+  const isMarked = (r: string[]) => stageIndex >= 0 && r[stageIndex]?.trim() === DO_NOT_CONTACT;
+  const blocked = new Set(rows.filter((r) => r[keyIndex]?.trim() && isMarked(r)).map(domainOfRow));
 
   for (const update of updates) {
-    const targets = rows.filter((r) => r[keyIndex] === update.website);
-    if (!targets.length) {
+    const matching = rows.filter((r) => r.length && r[keyIndex] === update.website);
+    if (!matching.length) {
       missing.push(update.website);
+      continue;
+    }
+    const marks = update.values.stage?.trim() === DO_NOT_CONTACT;
+    const targets = matching.filter((r) => !isMarked(r) && (marks || !blocked.has(domainOfRow(r))));
+    if (!targets.length) {
+      refused.push(update.website);
       continue;
     }
     for (const [column, value] of Object.entries(update.values)) {
@@ -241,16 +257,14 @@ export function applyUpdates(
       if (index < 0) {
         header.push(column);
         index = header.length - 1;
+        if (column === 'stage') stageIndex = index;
         for (const r of rows) if (r.length) r.push(''); // a blank line stays blank
       }
-      for (const row of targets) {
-        // do_not_contact is permanent: nothing but an explicit hand edit of the CSV may change it.
-        if (column === 'stage' && stageIndex >= 0 && row[stageIndex]?.trim() === DO_NOT_CONTACT) continue;
-        row[index] = value;
-      }
+      for (const row of targets) row[index] = value;
     }
+    if (marks) for (const row of targets) blocked.add(domainOfRow(row));
   }
-  return { table: { header, rows, eol: table.eol, bom: table.bom }, missing };
+  return { table: { header, rows, eol: table.eol, bom: table.bom }, missing, refused };
 }
 
 const LOCK_WAIT_MS = 15_000;

@@ -18,7 +18,7 @@ import {
   updateCompanies,
   withFileLock,
 } from '../lib/leads/csv-store';
-import { CsvProspectStore } from '../lib/leads/prospect-store';
+import { ApiProspectStore, CsvProspectStore } from '../lib/leads/prospect-store';
 
 const SAMPLE = [
   'company,website,source,cms,languages,traffic,open_jobs,has_audit',
@@ -179,6 +179,77 @@ void describe('leads csv store', () => {
     assert.equal(
       fs.readFileSync(file, 'utf8'),
       '\ufeffcompany,website,stage,fit_score\nA,a.example,,\n\nB,b.example,selected,5\n',
+    );
+  });
+
+  void it('writes nothing to a row marked do_not_contact after the caller read the list', () => {
+    const file = tempCsv(
+      ['company,website,stage', 'Late,late.example,selected', 'Late www,www.late.example,selected', ''].join('\n'),
+    );
+    const before = readCompanies(file); // a long fingerprint run reads the list…
+    assert.equal(actionable(before).length, 2);
+    // …someone marks the company meanwhile…
+    updateCompanies(file, [{ website: 'late.example', values: { stage: 'do_not_contact' } }]);
+    // …and the run flushes its columns for both rows.
+    const missing = updateCompanies(file, [
+      { website: 'late.example', values: { fit_score: '80', audit_id: 'a1' } },
+      { website: 'www.late.example', values: { fit_score: '80', disclosed: 'pending' } },
+    ]);
+    assert.deepEqual(missing, []);
+    const after = readCompanies(file);
+    assert.deepEqual(
+      after.map((r) => [r.stage, r.fit_score ?? '', r.audit_id ?? '', r.disclosed ?? '']),
+      [
+        ['do_not_contact', '', '', ''],
+        ['selected', '', '', ''],
+      ],
+    );
+  });
+
+  void it('a mark sent for every row of a domain in one write reaches them all', () => {
+    const table = parseTable(['company,website,stage', 'A,a.example,sent', 'A2,www.a.example,sent', ''].join('\n'));
+    const { table: out, refused } = applyUpdates(table, [
+      { website: 'a.example', values: { stage: 'do_not_contact' } },
+      { website: 'www.a.example', values: { stage: 'do_not_contact' } },
+      { website: 'www.a.example', values: { stage: 'replied' } },
+    ]);
+    assert.deepEqual(
+      out.rows.map((r) => r[2]),
+      ['do_not_contact', 'do_not_contact'],
+    );
+    assert.deepEqual(refused, ['www.a.example']);
+  });
+
+  void it('the API store writes nothing to another row of a do_not_contact domain', async () => {
+    const patched: string[] = [];
+    const fake = (async (url: string, init?: RequestInit) => {
+      if (init?.method === 'PATCH') {
+        patched.push(String(url).split('/').pop()!);
+        return new Response('{}', { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({
+          prospects: [
+            { id: 'p1', website: 'x.example', record: { website: 'x.example', stage: 'do_not_contact' } },
+            { id: 'p2', website: 'www.x.example', record: { website: 'www.x.example', stage: 'selected' } },
+            { id: 'p3', website: 'y.example', record: { website: 'y.example', stage: 'selected' } },
+          ],
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leads-api-'));
+    const api = new ApiProspectStore('http://platform.test', 'k', fake, { pendingFile: path.join(dir, 'p.json') });
+    await api.load();
+    api.update([
+      { website: 'www.x.example', values: { fit_score: '9' } },
+      { website: 'y.example', values: { fit_score: '9' } },
+    ]);
+    await api.flush();
+    assert.deepEqual(patched, ['p3']);
+    assert.deepEqual(
+      actionable(api.records()).map((r) => r.website),
+      ['y.example'],
     );
   });
 

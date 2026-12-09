@@ -2,13 +2,15 @@
  * Site-wide favicon and web app manifest checks.
  * Fetches each distinct icon/manifest once per audit. Outcomes that cannot be
  * verified (timeouts, network errors, URLs blocked by isFetchAllowed, data:/blob:
- * hrefs) never produce a finding.
+ * hrefs, requests the site refused — `isBlockedResponse`) never produce a finding.
  */
 
 import type { Issue, PageInfo } from '../../types';
 import { SEVERITY } from '../../constants';
 import { isFetchAllowed } from '../../../validators';
 import { escapeHtml } from '../../reports/html-utils';
+import { readResponseTextCapped } from '../../utils';
+import { isBlockedResponse } from '../../utils/blocked-fetch';
 import { parse } from 'node-html-parser';
 
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
@@ -31,6 +33,8 @@ const MAX_MANIFEST_ICONS = 20;
 const MIN_FAVICON_PX = 48;
 const MAX_REDIRECTS = 5;
 const HEAD_RETRY_STATUSES = new Set([403, 405, 501]);
+/** Body read from an error response to tell a challenge page from a real error. */
+const BLOCKED_BODY_BYTES = 20_000;
 const FAVICON_RELS = new Set(['icon', 'shortcut icon']);
 
 function isHttpUrl(url: string): boolean {
@@ -83,6 +87,9 @@ class Prober {
         current = next;
       }
       if (!res) return undefined;
+      // A refused request (401/403/429/999, a bot challenge) says nothing about the asset.
+      const bodyHead = res.ok ? '' : await readResponseTextCapped(res, BLOCKED_BODY_BYTES).catch(() => '');
+      if (isBlockedResponse(res.status, res.headers, bodyHead)) return undefined;
       const result: ProbeResult = {
         status: res.status,
         contentType: (res.headers.get('content-type') ?? '').toLowerCase(),

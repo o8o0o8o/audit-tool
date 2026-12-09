@@ -522,7 +522,7 @@ DNS lookup failures, network errors and blocked probes give no finding (the chec
 
 ### Favicon / Manifest Issues
 
-Site-wide, fetched once per audit (`favicon-manifest-validator.ts`); timeouts, network errors and SSRF-blocked or `data:` URLs give no finding. On resume from an older checkpoint (pages without captured head links) icon/manifest links are read from the homepage; if it cannot be read, no "Favicon missing" is reported.
+Site-wide, fetched once per audit (`favicon-manifest-validator.ts`); timeouts, network errors, SSRF-blocked or `data:` URLs and requests the site refused (401/403/429/999 or a bot challenge) give no finding. On resume from an older checkpoint (pages without captured head links) icon/manifest links are read from the homepage; if it cannot be read, no "Favicon missing" is reported.
 
 - Favicon missing — no `<link rel="icon">` and `/favicon.ico` returns non-2xx or an HTML page (MEDIUM)
 - Favicon returns error status / is not an image (MEDIUM); favicon smaller than 48px (LOW)

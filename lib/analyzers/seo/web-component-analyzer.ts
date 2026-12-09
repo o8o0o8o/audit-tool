@@ -4,8 +4,10 @@
  */
 
 import { SEVERITY } from '../../constants';
-import { shortenUrl } from '../../utils';
 import type { ChromePage, ParsedPage, Issue, PageInfo } from '../../types';
+
+/** Visible characters a shadow tree must hold before its share of the page text is judged. */
+const MIN_SHADOW_TEXT = 200;
 
 class WebComponentAnalyzer {
   /**
@@ -77,7 +79,11 @@ class WebComponentAnalyzer {
 
     // Significant text in shadow DOM
     const totalText = shadowAnalysis.shadowTextLength + shadowAnalysis.lightDomTextLength;
-    const shadowTextRatio = totalText > 0 ? shadowAnalysis.shadowTextLength / totalText : 0;
+    // A few words in a shadow root (a badge, a widget label) are not "content", whatever the share.
+    const shadowTextRatio =
+      totalText > 0 && shadowAnalysis.shadowTextLength >= MIN_SHADOW_TEXT
+        ? shadowAnalysis.shadowTextLength / totalText
+        : 0;
 
     if (shadowTextRatio > 0.5) {
       issues.push({
@@ -191,8 +197,45 @@ class WebComponentAnalyzer {
           lightDomTextLength: 0,
         };
 
-        // Get light DOM text length
-        result.lightDomTextLength = document.body?.innerText?.length || 0;
+        // Only text a visitor can read counts, on both sides: <style>/<script>/<template> text and
+        // hidden panels are not content. Widgets that live in a shadow root by design (consent
+        // banners, chat launchers, video players, CAPTCHAs) are not the page's content either.
+        const NOT_TEXT = new Set(['STYLE', 'SCRIPT', 'TEMPLATE', 'NOSCRIPT']);
+        const WIDGET_HOST =
+          /cookie|consent|cmp|gdpr|onetrust|optanon|usercentrics|didomi|cookiebot|cybot|klaro|iubenda|termly|truste|chat|intercom|drift|zendesk|hubspot|crisp|tawk|livechat|messenger|helpdesk|support-widget|video|youtube|vimeo|wistia|vidyard|player|mux-|captcha|turnstile|feedback|survey|toast|snackbar/i;
+        const MAX_TEXT_NODES = 20000;
+        let textNodes = 0;
+        const shown = (el: Element) => {
+          const check = (el as Element & { checkVisibility?: (o: object) => boolean }).checkVisibility;
+          if (typeof check === 'function') return check.call(el, { opacityProperty: true, visibilityProperty: true });
+          return el.getClientRects().length > 0;
+        };
+        /** Visible text characters in one tree (a shadow root's walker does not enter nested shadow roots). */
+        const visibleText = (root: Node): number => {
+          let length = 0;
+          const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+          for (let node = walker.nextNode(); node && textNodes < MAX_TEXT_NODES; node = walker.nextNode()) {
+            textNodes++;
+            const value = (node.nodeValue ?? '').replace(/\s+/g, ' ').trim();
+            const parent = node.parentElement;
+            if (
+              !value ||
+              !parent ||
+              NOT_TEXT.has(parent.tagName) ||
+              parent.closest('style, script, template, noscript')
+            )
+              continue;
+            if (!shown(parent)) continue;
+            length += value.length;
+          }
+          return length;
+        };
+        const visibleCount = (root: ShadowRoot, selector: string) =>
+          Array.from(root.querySelectorAll(selector)).filter((el) => shown(el)).length;
+        const isWidgetHost = (el: Element) =>
+          WIDGET_HOST.test(`${el.tagName} ${el.id} ${typeof el.className === 'string' ? el.className : ''}`);
+
+        result.lightDomTextLength = document.body ? visibleText(document.body) : 0;
 
         // Find all shadow roots
         const findShadowRoots = (root: Element | ShadowRoot | Document, depth = 0): void => {
@@ -205,45 +248,47 @@ class WebComponentAnalyzer {
               result.count++;
 
               const shadowRoot = el.shadowRoot;
-              const shadowText = shadowRoot.textContent || '';
-              result.shadowTextLength += shadowText.length;
+              // A hidden host, or a widget, holds no page content (nor do its nested roots).
+              const counted = shown(el) && !isWidgetHost(el);
+              const shadowText = counted ? visibleText(shadowRoot) : 0;
+              result.shadowTextLength += shadowText;
 
-              // Check for important content in shadow
-              if (shadowText.trim().length > 50) {
-                result.contentInShadow.text = true;
-              }
+              if (counted) {
+                // Check for important content in shadow
+                if (shadowText > 50) {
+                  result.contentInShadow.text = true;
+                }
 
-              if (shadowRoot.querySelectorAll('a[href]').length > 0) {
-                result.contentInShadow.links = true;
-              }
+                if (visibleCount(shadowRoot, 'a[href]') > 0) {
+                  result.contentInShadow.links = true;
+                }
 
-              if (shadowRoot.querySelectorAll('h1, h2, h3, h4, h5, h6').length > 0) {
-                result.contentInShadow.headings = true;
-              }
+                if (visibleCount(shadowRoot, 'h1, h2, h3, h4, h5, h6') > 0) {
+                  result.contentInShadow.headings = true;
+                }
 
-              if (shadowRoot.querySelectorAll('img').length > 0) {
-                result.contentInShadow.images = true;
+                if (visibleCount(shadowRoot, 'img') > 0) {
+                  result.contentInShadow.images = true;
+                }
               }
 
               (result.shadowRoots as { hostTag: string; mode: string; childCount: number; textLength: number }[]).push({
                 hostTag: el.tagName.toLowerCase(),
                 mode: shadowRoot.mode,
                 childCount: shadowRoot.childElementCount,
-                textLength: shadowText.length,
+                textLength: shadowText,
               });
 
               // Recursively check nested shadow roots
-              findShadowRoots(shadowRoot, depth + 1);
+              if (counted) findShadowRoots(shadowRoot, depth + 1);
             }
           }
         };
 
         findShadowRoots(document);
 
-        // Adjust light DOM text to exclude shadow DOM text
-        // (innerText includes shadow DOM content in some browsers)
-        result.lightDomTextLength = Math.max(0, result.lightDomTextLength - result.shadowTextLength);
-
+        // The two counts never overlap (a document walker does not enter shadow roots), so the
+        // share is shadow / (light + shadow); nothing is subtracted.
         return result;
       });
     } catch {
@@ -309,47 +354,14 @@ class WebComponentAnalyzer {
    * @param {Object} pages - All pages
    * @returns {Object} Analysis results
    */
-  static analyzeSiteWide(pages: Record<string, PageInfo>) {
+  static analyzeSiteWide(_pages: Record<string, PageInfo>) {
     const issues: Issue[] = [];
     const warnings: Issue[] = [];
 
-    let pagesWithShadowDom = 0;
-    const shadowContentUrls: string[] = [];
-    const frameworksUsed = new Set();
-
-    for (const [url, page] of Object.entries(pages)) {
-      if (page.webComponentData) {
-        if ((page.webComponentData.totalShadowRoots ?? 0) > 0) {
-          pagesWithShadowDom++;
-        }
-
-        const content = page.webComponentData.contentInShadowDom;
-        if (content?.headings || content?.links) {
-          shadowContentUrls.push(url);
-        }
-
-        if (page.webComponentData.framework) {
-          frameworksUsed.add(page.webComponentData.framework);
-        }
-      }
-    }
-
-    for (const url of shadowContentUrls) {
-      issues.push({
-        message: 'Important content rendered in Shadow DOM',
-        detail: `<a href="${url}">${shortenUrl(url)}</a> — links/headings inside Shadow DOM may not be crawlable; move critical content to Light DOM.`,
-        severity: SEVERITY.HIGH,
-      });
-    }
-
-    // Note: a bare "heavy Shadow DOM usage" count was previously reported here.
-    // It fired on any site using web components regardless of whether content
-    // was actually trapped in the shadow tree, which is noise. The
-    // content-bearing finding above ("pages have important content in Shadow
-    // DOM") carries the genuine SEO signal, so the count is intentionally
-    // dropped. `pagesWithShadowDom` is retained only for the metric below.
-    void pagesWithShadowDom;
-
+    // Nothing is reported site-wide. "Important content rendered in Shadow DOM" was emitted once per
+    // page whose shadow roots hold links or headings: exactly the pages the per-page "Heading content
+    // in Shadow DOM" / "Links inside Shadow DOM" findings already name. A bare "heavy Shadow DOM
+    // usage" count was dropped earlier for the same reason (noise without trapped content).
     return { issues, warnings };
   }
 }

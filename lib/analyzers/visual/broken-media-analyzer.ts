@@ -60,7 +60,8 @@ export function buildMediaHighlights(
   const out: VisualHighlight[] = [];
   const broken = new Set(brokenImages);
   for (const img of imgs) {
-    if (img.rect && broken.has(brokenKey(img))) out.push({ kind: BROKEN_IMAGES_MESSAGE, rect: img.rect, label: 'broken image' });
+    if (img.rect && broken.has(brokenKey(img)))
+      out.push({ kind: BROKEN_IMAGES_MESSAGE, rect: img.rect, label: 'broken image' });
   }
   const failed = new Map(failedRequests.map((r) => [r.url, r.status]));
   for (const el of [...imgs, ...media]) {
@@ -110,7 +111,28 @@ export function classifyBrokenImages(imgs: ImageSnapshot[]): string[] {
   return [...new Set(broken.map(brokenKey))];
 }
 
-/** Image/media requests answered with 4xx/5xx, minus URLs already reported as broken images. */
+/** Hosts that only receive beacons (`new Image().src = …`): their image requests are never visible. */
+const TRACKER_HOST =
+  /(^|\.)(google-analytics\.com|analytics\.google\.com|googletagmanager\.com|doubleclick\.net|googleadservices\.com|googlesyndication\.com|facebook\.com|facebook\.net|bat\.bing\.com|clarity\.ms|px\.ads\.linkedin\.com|analytics\.tiktok\.com|ct\.pinterest\.com|t\.co|analytics\.twitter\.com|ads-twitter\.com|scorecardresearch\.com|quantserve\.com|adnxs\.com|criteo\.(com|net)|taboola\.com|outbrain\.com|hotjar\.(com|io)|mc\.yandex\.ru|mixpanel\.com|segment\.(io|com)|amplitude\.com|hubspot\.com|hs-analytics\.net|demdex\.net|omtrdc\.net|adsrvr\.org|rlcdn\.com|bidswitch\.net|casalemedia\.com|pubmatic\.com|rubiconproject\.com|openx\.net)$/i;
+/** Beacon paths: GA `/collect`, Meta `/tr`, `/pixel`, `/beacon`, `/track`, `__utm.gif`, `1x1.gif`. */
+const BEACON_PATH =
+  /\/(?:[gj]\/)?collect\b|\/(?:pixel|beacon|track|tracking|tr|event|events|impression)(?:\.(?:gif|png|php))?\/?$|__utm\.gif|\b1x1\.(?:gif|png)$|\/(?:p|b|i|t)\.gif$/i;
+
+/**
+ * A tracking beacon rather than an image a visitor sees: a request to a known ad/analytics host, or
+ * an image request on a beacon path (`/collect`, `/tr`, `pixel`, `beacon`, `1x1.gif`). Such requests
+ * are fired with `new Image()` and never shown, so a failure is not a visible defect.
+ */
+export function isTrackingRequest(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return TRACKER_HOST.test(u.hostname) || BEACON_PATH.test(u.pathname);
+  } catch {
+    return false;
+  }
+}
+
+/** Image/media requests answered with 4xx/5xx, minus tracking beacons and URLs already reported as broken images. */
 export function classifyFailedMediaRequests(
   requests: Record<string, RequestInfo>,
   alreadyReported: Iterable<string> = [],
@@ -120,7 +142,7 @@ export function classifyFailedMediaRequests(
   for (const [url, req] of Object.entries(requests)) {
     if (!req.resourceType || !MEDIA_RESOURCE_TYPES.has(req.resourceType)) continue;
     if (typeof req.status !== 'number' || req.status < 400) continue;
-    if (skip.has(url)) continue;
+    if (skip.has(url) || isTrackingRequest(url)) continue;
     out.push({ url, status: req.status, resourceType: req.resourceType });
   }
   return out;

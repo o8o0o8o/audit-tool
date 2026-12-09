@@ -3,6 +3,7 @@
  * Analyzes preload, prefetch, preconnect, and dns-prefetch usage
  */
 
+import { parse } from 'node-html-parser';
 import { SEVERITY } from '../../constants';
 import { getOrigin, incrementCounter, getFileNameFromUrl } from '../../utils';
 import type { Issue, PageInfo, ParsedPage, ResourceHintsCollected } from '../../types';
@@ -21,30 +22,118 @@ interface MissingHint {
   reason: string;
 }
 
-/** Read `<link rel=preload|prefetch|preconnect|dns-prefetch|modulepreload>` from the served HTML. */
-export function collectResourceHints(parsedPage: ParsedPage, pageUrl: string): ResourceHintsCollected {
-  const out: Required<ResourceHintsCollected> = { preload: [], prefetch: [], preconnect: [], dnsPrefetch: [], modulePreload: [] };
-  for (const link of parsedPage.querySelectorAll('link[rel][href]')) {
+/** A preload hint; a responsive image preload also lists its `imagesrcset` candidates. */
+export type PreloadHint = NonNullable<ResourceHintsCollected['preload']>[number] & { imagesrcset?: string[] };
+
+/** What {@link collectResourceHints} keeps: the hints, plus the images the HTML marks as high priority. */
+export interface CollectedResourceHints extends ResourceHintsCollected {
+  preload?: PreloadHint[];
+  /**
+   * `src` and `srcset` candidates of `<img fetchpriority="high">` / `<img loading="eager">` (and the
+   * `<source>`s of their `<picture>`). The browser finds these in the HTML and fetches them early,
+   * so such an LCP image needs no preload.
+   */
+  priorityImages?: string[];
+}
+
+const IMAGE_URL = /\.(jpg|jpeg|png|gif|webp|avif|svg)(\?|$)/i;
+
+function absolute(raw: string, pageUrl: string): string {
+  try {
+    return new URL(raw, pageUrl).href;
+  } catch {
+    return raw;
+  }
+}
+
+/** The URLs of a `srcset` / `imagesrcset` value (`a.jpg 1x, b.jpg 2x`), absolute. */
+export function srcsetUrls(srcset: string | undefined, pageUrl: string): string[] {
+  if (!srcset?.trim()) return [];
+  return srcset
+    .split(/,\s+(?=\S)/)
+    .map((c) => c.trim().split(/\s+/)[0] ?? '')
+    .filter(Boolean)
+    .map((u) => absolute(u, pageUrl));
+}
+
+/** Same resource: equal, or one contains the other (the vitals collector cuts the LCP URL at 150 chars). */
+function sameResource(a: string, b: string): boolean {
+  if (!a || !b) return false; // anyString.includes('') is true
+  return a === b || a.includes(b) || b.includes(a);
+}
+
+/**
+ * Read `<link rel=preload|prefetch|preconnect|dns-prefetch|modulepreload>` and the high-priority
+ * images. Hints come from `parsedPage`; the priority images from `servedHtml` when given (what the
+ * browser's preload scanner sees), else from `parsedPage`.
+ */
+export function collectResourceHints(
+  parsedPage: ParsedPage,
+  pageUrl: string,
+  servedHtml?: string,
+): CollectedResourceHints {
+  const out: Required<CollectedResourceHints> = {
+    preload: [],
+    prefetch: [],
+    preconnect: [],
+    dnsPrefetch: [],
+    modulePreload: [],
+    priorityImages: [],
+  };
+  for (const link of parsedPage.querySelectorAll('link[rel]')) {
     const raw = link.getAttribute('href') ?? '';
-    let href = raw;
-    try {
-      href = new URL(raw, pageUrl).href;
-    } catch {
-      // keep the raw value
-    }
+    const rels = (link.getAttribute('rel') ?? '').toLowerCase().split(/\s+/);
+    // A responsive image preload may carry only `imagesrcset`, no href.
+    const imagesrcset = rels.includes('preload') ? srcsetUrls(link.getAttribute('imagesrcset'), pageUrl) : [];
+    if (!raw && imagesrcset.length === 0) continue;
+    const href = raw ? absolute(raw, pageUrl) : '';
     const as = link.getAttribute('as') ?? undefined;
     // Bare `crossorigin` is a valid attribute with an empty value (= anonymous).
     const crossorigin = link.hasAttribute('crossorigin') ? link.getAttribute('crossorigin') || 'anonymous' : undefined;
     const type = link.getAttribute('type') ?? undefined;
-    for (const rel of (link.getAttribute('rel') ?? '').toLowerCase().split(/\s+/)) {
-      if (rel === 'preload') out.preload.push({ href, as, type, crossorigin });
+    for (const rel of rels) {
+      if (rel === 'preload') {
+        const hint: PreloadHint = { href, as, type, crossorigin };
+        if (imagesrcset.length > 0) hint.imagesrcset = imagesrcset;
+        out.preload.push(hint);
+      } else if (!href) continue;
       else if (rel === 'prefetch') out.prefetch.push({ href, as });
       else if (rel === 'preconnect') out.preconnect.push({ href, crossorigin });
       else if (rel === 'dns-prefetch') out.dnsPrefetch.push({ href });
       else if (rel === 'modulepreload') out.modulePreload.push({ href });
     }
   }
+  const imagesRoot = servedHtml ? parse(servedHtml) : parsedPage;
+  for (const img of imagesRoot.querySelectorAll('img')) {
+    const priority = (img.getAttribute('fetchpriority') ?? '').toLowerCase() === 'high';
+    const eager = (img.getAttribute('loading') ?? '').toLowerCase() === 'eager';
+    if (!priority && !eager) continue;
+    const src = img.getAttribute('src')?.trim();
+    if (src) out.priorityImages.push(absolute(src, pageUrl));
+    out.priorityImages.push(...srcsetUrls(img.getAttribute('srcset'), pageUrl));
+    const picture = img.parentNode;
+    if (picture?.tagName?.toLowerCase() === 'picture') {
+      for (const source of picture.querySelectorAll('source')) {
+        out.priorityImages.push(...srcsetUrls(source.getAttribute('srcset'), pageUrl));
+      }
+    }
+  }
+  out.priorityImages = [...new Set(out.priorityImages)];
   return out;
+}
+
+/**
+ * The page's LCP image when it would load sooner with a preload: an image that no preload (href or
+ * `imagesrcset`) names and that the HTML does not already mark `fetchpriority="high"` /
+ * `loading="eager"`. Null when there is nothing to report.
+ */
+export function lcpImageMissingPreload(pageData: PageInfo): string | null {
+  const lcpUrl = (pageData.lcpUrl ?? pageData.vitals?.lcpUrl) as string | undefined;
+  if (!lcpUrl || !IMAGE_URL.test(lcpUrl)) return null;
+  const hints = (pageData.resourceHints ?? {}) as CollectedResourceHints;
+  if (ResourceHintsAnalyzer.isPreloaded(lcpUrl, hints.preload ?? [])) return null;
+  if ((hints.priorityImages ?? []).some((u) => sameResource(u, lcpUrl))) return null;
+  return lcpUrl;
 }
 
 class ResourceHintsAnalyzer {
@@ -75,23 +164,20 @@ class ResourceHintsAnalyzer {
     info.dnsPrefetch = hints.dnsPrefetch ?? [];
     info.modulePreload = hints.modulePreload ?? [];
 
-    // Analyze LCP element for preload opportunities
-    const lcpUrl = (pageData.lcpUrl ?? pageData.vitals?.lcpUrl) as string | undefined;
-
-    if (lcpUrl && !this.isPreloaded(lcpUrl, info.preload)) {
-      const isImage = /\.(jpg|jpeg|png|gif|webp|avif|svg)(\?|$)/i.test(lcpUrl);
-      if (isImage) {
-        info.missingHints.push({
-          url: lcpUrl,
-          type: 'preload',
-          reason: 'LCP image not preloaded',
-        });
-        issues.push({
-          message: 'LCP image not preloaded',
-          detail: `The Largest Contentful Paint element (${getFileNameFromUrl(lcpUrl)}) should be preloaded for faster rendering. Add: <link rel="preload" as="image" href="${lcpUrl}">`,
-          severity: SEVERITY.HIGH,
-        });
-      }
+    // Analyze LCP element for preload opportunities. An image already preloaded (href or
+    // imagesrcset) or marked fetchpriority="high" / loading="eager" in the HTML is not reported.
+    const lcpUrl = lcpImageMissingPreload(pageData);
+    if (lcpUrl) {
+      info.missingHints.push({
+        url: lcpUrl,
+        type: 'preload',
+        reason: 'LCP image not preloaded',
+      });
+      issues.push({
+        message: 'LCP image not preloaded',
+        detail: `The Largest Contentful Paint image (${getFileNameFromUrl(lcpUrl)}) is neither preloaded nor marked fetchpriority="high", so the browser may find it late. Add fetchpriority="high" to the image, or: <link rel="preload" as="image" href="${lcpUrl}">`,
+        severity: SEVERITY.MEDIUM,
+      });
     }
 
     // Check for critical fonts
@@ -199,10 +285,10 @@ class ResourceHintsAnalyzer {
    */
   static isPreloaded(url: string, preloads: ResourceHint[]) {
     return preloads.some((p) => {
-      const href = p.href ?? '';
       // An empty href must never count as a match — anyString.includes('') is true.
-      if (!href || !url) return false;
-      return href === url || url.includes(href) || href.includes(url);
+      if (sameResource(p.href ?? '', url)) return true;
+      const candidates = Array.isArray(p.imagesrcset) ? (p.imagesrcset as string[]) : [];
+      return candidates.some((c) => sameResource(c, url));
     });
   }
 
@@ -266,7 +352,6 @@ class ResourceHintsAnalyzer {
     return Array.from(origins.values());
   }
 
-
   /**
    * Analyze resource hints across the site
    * @param {object} pages - All pages data
@@ -310,23 +395,18 @@ class ResourceHintsAnalyzer {
         pagesWithoutHintsUrls.push(url);
       }
 
-      // Check LCP preload
+      // Check LCP preload (same rule as the per-page finding)
       const lcpUrl = (pageData.lcpUrl ?? pageData.vitals?.lcpUrl) as string | undefined;
       if (lcpUrl) {
-        const isPreloaded = hints.preload?.some((p) => {
-          const href = (p.href as string) ?? '';
-          // An empty href must never count as a match — lcpUrl.includes('') is true.
-          if (!href) return false;
-          return href === lcpUrl || lcpUrl.includes(href);
-        });
-        if (isPreloaded) {
-          stats.pagesWithLcpPreload++;
-        } else if (/\.(jpg|jpeg|png|gif|webp|avif|svg)(\?|$)/i.test(lcpUrl)) {
+        const missing = lcpImageMissingPreload(pageData);
+        if (missing) {
           stats.pagesWithMissingLcpPreload++;
           missingLcpPreloadUrls.push(url);
           // Track common missing hints
-          const key = getFileNameFromUrl(lcpUrl);
+          const key = getFileNameFromUrl(missing);
           incrementCounter(commonMissingHints, key);
+        } else if (this.isPreloaded(lcpUrl, (hints as CollectedResourceHints).preload ?? [])) {
+          stats.pagesWithLcpPreload++;
         }
       }
     }
@@ -345,8 +425,9 @@ class ResourceHintsAnalyzer {
     if (stats.pagesWithMissingLcpPreload > 0) {
       issues.push({
         message: 'LCP images not preloaded across site',
-        detail: `${stats.pagesWithMissingLcpPreload} pages have LCP images that could benefit from preloading. This can significantly improve LCP scores.${withPages('Pages', missingLcpPreloadUrls)}`,
-        severity: SEVERITY.HIGH,
+        detail: `${stats.pagesWithMissingLcpPreload} pages have an LCP image that is neither preloaded nor marked fetchpriority="high". Letting the browser fetch it early can improve LCP.${withPages('Pages', missingLcpPreloadUrls)}`,
+        severity: SEVERITY.MEDIUM,
+        pages: stats.pagesWithMissingLcpPreload,
       });
     }
 

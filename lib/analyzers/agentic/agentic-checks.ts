@@ -49,34 +49,83 @@ function hasNonEmptyAttr(el: HTMLElement, name: string): boolean {
   return Boolean(el.getAttribute(name)?.trim());
 }
 
+/** `aria-labelledby` pointing at an element that has text, an `aria-label` or an image with alt text. */
 function labelledByText(root: HTMLElement, el: HTMLElement): boolean {
-  const ids = el.getAttribute('aria-labelledby')?.trim().split(/\s+/) ?? [];
-  return ids.some((id) => Boolean(root.getElementById(id)?.textContent.trim()));
+  const ids = el.getAttribute('aria-labelledby')?.trim().split(/\s+/).filter(Boolean) ?? [];
+  return ids.some((id) => {
+    const ref = root.getElementById(id);
+    if (!ref) return false;
+    if (ref.textContent.trim() || hasNonEmptyAttr(ref, 'aria-label')) return true;
+    return ref.querySelectorAll('img[alt]').some((img) => hasNonEmptyAttr(img, 'alt'));
+  });
 }
 
-function hasAccessibleName(root: HTMLElement, el: HTMLElement): boolean {
+/** An `<img alt>`, or an `<svg>` / `role="img"` named by `aria-label`, `aria-labelledby`, `title` or a `<title>` child. */
+function isNamedGraphic(root: HTMLElement, el: HTMLElement): boolean {
+  if (el.tagName.toLowerCase() === 'img') return hasNonEmptyAttr(el, 'alt') || hasNonEmptyAttr(el, 'aria-label');
+  if (hasNonEmptyAttr(el, 'aria-label') || hasNonEmptyAttr(el, 'title') || labelledByText(root, el)) return true;
+  return el.childNodes.some(
+    (c) => (c as HTMLElement).tagName?.toLowerCase() === 'title' && Boolean(c.textContent.trim()),
+  );
+}
+
+/**
+ * True when the element has an accessible name: `aria-labelledby`, `aria-label`, its text, a named
+ * image or icon inside it (`<img alt>`, `<svg role="img" aria-label>`), or `title`. The accessibility
+ * analyzer applies the same rules in the page (`accessibility-analyzer.ts`); keep the two in step.
+ */
+export function hasAccessibleName(root: HTMLElement, el: HTMLElement): boolean {
   if (hasNonEmptyAttr(el, 'aria-label') || hasNonEmptyAttr(el, 'title')) return true;
   if (labelledByText(root, el)) return true;
   if (el.textContent.trim()) return true;
-  return el.querySelectorAll('img').some((img) => hasNonEmptyAttr(img, 'alt'));
+  return el.querySelectorAll('img, svg, [role="img"]').some((g) => isNamedGraphic(root, g));
 }
 
 const HIDDEN_STYLE = /(^|;)\s*(display\s*:\s*none|visibility\s*:\s*hidden)\s*(!important)?\s*(;|$)/i;
+/** An inline style that parks the element far outside the window (`left:-9999px`), the usual honeypot trick. */
+const OFFSCREEN_STYLE =
+  /(^|;)\s*(left|top|right|margin-left|text-indent)\s*:\s*-\d{3,}(\.\d+)?(px|em|rem)?\s*(!important)?\s*(;|$)/i;
+/** Names spam traps use: `hp`, `honeypot`, `bot-field`, Formspree's `_gotcha`. */
+const HONEYPOT_NAME =
+  /(^|[\s_-])(hp|honeypot|honey[-_]?pot|bot[-_]?field|_?gotcha|ohnohoney|leave[-_]?blank)([\s_-]|$)/i;
 
 /**
  * Not rendered or kept out of the accessibility tree, as far as the HTML shows: the `hidden`
  * attribute, an inline `display:none` / `visibility:hidden`, or `aria-hidden="true"` on the
- * element or an ancestor. Screen readers and agents never meet these elements (reCAPTCHA's
- * `display:none` response textarea), so they need no name. Rules in stylesheets are not seen.
+ * element or an ancestor, or content of a `<template>`. Screen readers and agents never meet these
+ * elements (reCAPTCHA's `display:none` response textarea), so they need no name. Rules in
+ * stylesheets are not seen.
  */
-function isHiddenInMarkup(el: HTMLElement): boolean {
-  for (let n: HTMLElement | null = el; n && n.tagName; n = n.parentNode as HTMLElement | null) {
+export function isHiddenInMarkup(el: HTMLElement): boolean {
+  for (let n: HTMLElement | null = el; n?.tagName; n = n.parentNode as HTMLElement | null) {
+    if (n.tagName.toLowerCase() === 'template') return true;
     if (n.getAttribute('hidden') !== undefined) return true;
     if (n.getAttribute('aria-hidden')?.trim().toLowerCase() === 'true') return true;
     const style = n.getAttribute('style');
     if (style && HIDDEN_STYLE.test(style)) return true;
   }
   return false;
+}
+
+/**
+ * A spam trap: a field named like one (`hp`, `honeypot`, `_gotcha`), or one taken out of the tab
+ * order (`tabindex="-1"`) and moved off-screen by an inline style on it or an ancestor, or inside
+ * a wrapper named like one. Visitors never see it, so it needs no label.
+ */
+export function isHoneypotField(el: HTMLElement): boolean {
+  if (HONEYPOT_NAME.test(`${el.getAttribute('name') ?? ''} ${el.getAttribute('id') ?? ''}`)) return true;
+  if (el.getAttribute('tabindex')?.trim() !== '-1') return false;
+  for (let n: HTMLElement | null = el; n?.tagName; n = n.parentNode as HTMLElement | null) {
+    const style = n.getAttribute('style');
+    if (style && OFFSCREEN_STYLE.test(style)) return true;
+    if (HONEYPOT_NAME.test(`${n.getAttribute('class') ?? ''} ${n.getAttribute('id') ?? ''}`)) return true;
+  }
+  return false;
+}
+
+/** A field no visitor meets: hidden in the markup, inside a `<template>`, or a spam trap. */
+export function isUnseenFormField(el: HTMLElement): boolean {
+  return isHiddenInMarkup(el) || isHoneypotField(el);
 }
 
 function isTabbable(el: HTMLElement): boolean {
@@ -105,7 +154,10 @@ export function checkInteractiveNames(root: HTMLElement): AgenticCheckResult {
       const interactive = tag === 'a' || tag === 'button' || hasInteractiveRole || isTabbable(el);
       if (!interactive || isHiddenInMarkup(el)) return false;
       // Form fields are named by their label: judged by the form-label check, not by their (empty) text.
-      if (FORM_FIELDS.has(tag)) return !isLabelledFormField(root, el, labelFor);
+      if (FORM_FIELDS.has(tag)) {
+        if (!needsFormLabel(el) || isHoneypotField(el)) return false;
+        return !isLabelledFormField(root, el, labelFor);
+      }
       return !hasAccessibleName(root, el);
     })
     .map(describe);
@@ -125,26 +177,58 @@ export function checkInteractiveRoles(root: HTMLElement, hints?: ComputedHints):
   return result([...new Set([...offenders, ...(hints?.pointerSelectors ?? [])])]);
 }
 
-function labelForIds(root: HTMLElement): Set<string | undefined> {
+/** A `<label>` names its field when it has text or a named image inside. */
+function labelHasName(root: HTMLElement, label: HTMLElement): boolean {
+  return (
+    Boolean(label.textContent.trim()) ||
+    label.querySelectorAll('img, svg, [role="img"]').some((g) => isNamedGraphic(root, g))
+  );
+}
+
+/** Ids that a named `<label for>` anywhere in the document points at (a label may sit outside the `<form>`). */
+export function labelForIds(root: HTMLElement): Set<string | undefined> {
   return new Set(
     root
       .querySelectorAll('label[for]')
-      .filter((l) => l.textContent.trim())
+      .filter((l) => labelHasName(root, l))
       .map((l) => l.getAttribute('for')),
   );
 }
 
-/** A form field named by a `<label>`, `aria-label`, `aria-labelledby` or `title`. A placeholder alone is not a label. */
-function isLabelledFormField(root: HTMLElement, el: HTMLElement, labelFor: Set<string | undefined>): boolean {
+/** How a form field gets its name: a label of some kind, only its placeholder, or nothing at all. */
+export type FormFieldNameSource = 'label' | 'placeholder' | 'none';
+
+/**
+ * Where a form field's accessible name comes from. `label`: a `<label for>` anywhere in the document,
+ * a wrapping `<label>`, `aria-label`, `aria-labelledby` or `title`. `placeholder`: only its placeholder,
+ * which browsers and axe-core accept as the name, but which disappears once the visitor types.
+ */
+export function formFieldNameSource(
+  root: HTMLElement,
+  el: HTMLElement,
+  labelFor: Set<string | undefined> = labelForIds(root),
+): FormFieldNameSource {
   const id = el.getAttribute('id');
-  if (id && labelFor.has(id)) return true;
-  if (hasNonEmptyAttr(el, 'aria-label') || hasNonEmptyAttr(el, 'title') || labelledByText(root, el)) return true;
-  let parent = el.parentNode;
-  while (parent) {
-    if (parent.tagName?.toLowerCase() === 'label' && parent.textContent.trim()) return true;
-    parent = parent.parentNode;
+  if (id && labelFor.has(id)) return 'label';
+  if (hasNonEmptyAttr(el, 'aria-label') || hasNonEmptyAttr(el, 'title') || labelledByText(root, el)) return 'label';
+  for (let parent = el.parentNode; parent; parent = parent.parentNode) {
+    if (parent.tagName?.toLowerCase() === 'label' && labelHasName(root, parent)) return 'label';
   }
-  return false;
+  return hasNonEmptyAttr(el, 'placeholder') ? 'placeholder' : 'none';
+}
+
+/**
+ * A form field an agent can name. A placeholder counts: it is the field's accessible name (axe-core
+ * passes it); the form analyzer reports a placeholder-only field once, as "Placeholder used instead of label".
+ */
+function isLabelledFormField(root: HTMLElement, el: HTMLElement, labelFor: Set<string | undefined>): boolean {
+  return formFieldNameSource(root, el, labelFor) !== 'none';
+}
+
+/** Input types named by their value or alt, or never shown: they need no label. */
+export function needsFormLabel(el: HTMLElement): boolean {
+  const type = (el.getAttribute('type') ?? 'text').toLowerCase();
+  return !(el.tagName.toLowerCase() === 'input' && UNLABELED_INPUT_TYPES.has(type));
 }
 
 export function checkFormLabels(root: HTMLElement): AgenticCheckResult {
@@ -152,9 +236,7 @@ export function checkFormLabels(root: HTMLElement): AgenticCheckResult {
   const offenders = root
     .querySelectorAll('input, select, textarea')
     .filter((el) => {
-      const type = (el.getAttribute('type') ?? 'text').toLowerCase();
-      if (el.tagName.toLowerCase() === 'input' && UNLABELED_INPUT_TYPES.has(type)) return false;
-      if (isHiddenInMarkup(el)) return false;
+      if (!needsFormLabel(el) || isUnseenFormField(el)) return false;
       return !isLabelledFormField(root, el, labelFor);
     })
     .map(describe);
@@ -187,6 +269,20 @@ export function findInlineHoverOnlySelectors(root: HTMLElement): string[] {
   return [...found];
 }
 
+/**
+ * "Back to top" and skip links: a bare `#` (or `#top`) scrolls to the top of the page without
+ * JavaScript, which is all they are meant to do.
+ */
+const IN_PAGE_JUMP =
+  /^\s*(?:[↑⬆^▲]\s*)?(?:back\s+to\s+(?:the\s+)?top|to\s+(?:the\s+)?top|scroll\s+(?:to\s+)?(?:the\s+)?top|go\s+to\s+(?:the\s+)?top|top(?:\s+of\s+(?:the\s+)?page)?|skip\s+(?:to|navigation|nav|links?)\b.*|jump\s+to\b.*|nach\s+oben|zurück\s+nach\s+oben|haut\s+de\s+page|retour\s+en\s+haut|volver\s+arriba|torna\s+su)\s*(?:[↑⬆^▲]\s*)?$/i;
+
+export function isInPageJumpLink(a: HTMLElement): boolean {
+  const href = a.getAttribute('href')?.trim().toLowerCase();
+  if (href === '#top') return true;
+  const names = [a.textContent, a.getAttribute('aria-label'), a.getAttribute('title')];
+  return names.some((n) => Boolean(n?.trim()) && IN_PAGE_JUMP.test(n!.replace(/\s+/g, ' ')));
+}
+
 /** Hover-only reveals plus links that navigate only through JavaScript (`javascript:` / bare `#`). */
 export function checkHoverOnly(root: HTMLElement, hints?: ComputedHints): AgenticCheckResult {
   const jsOnlyLinks = root
@@ -194,6 +290,7 @@ export function checkHoverOnly(root: HTMLElement, hints?: ComputedHints): Agenti
     .filter((a) => {
       const href = a.getAttribute('href')?.trim();
       if (href === undefined) return hasNonEmptyAttr(a, 'onclick');
+      if (isInPageJumpLink(a)) return false;
       return href === '#' || /^javascript:/i.test(href);
     })
     .map(describe);

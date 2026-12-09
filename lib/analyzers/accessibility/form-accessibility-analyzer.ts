@@ -4,8 +4,10 @@
  */
 
 import { SEVERITY } from '../../constants';
-import { calcPercent, shortenUrl } from '../../utils';
+import { calcPercent } from '../../utils';
+import { withPages } from '../../utils/page-links';
 import type { Issue, ChromePage, ParsedPage, PageInfo, FormInput } from '../../types';
+import { formFieldNameSource, isUnseenFormField, labelForIds, needsFormLabel } from '../agentic/agentic-checks';
 
 interface FormAnalysis {
   index: number;
@@ -55,7 +57,9 @@ export async function hasJsSubmitHandler(chromePage: ChromePage, index: number, 
     const client = await chromePage.context().newCDPSession(chromePage);
     try {
       const { result } = (await client.send('Runtime.evaluate', {
-        expression: id ? `document.getElementById(${JSON.stringify(id)})` : `document.querySelectorAll('form')[${index}]`,
+        expression: id
+          ? `document.getElementById(${JSON.stringify(id)})`
+          : `document.querySelectorAll('form')[${index}]`,
       })) as { result: { objectId?: string } };
       if (!result.objectId) return false;
       const { listeners } = (await client.send('DOMDebugger.getEventListeners', { objectId: result.objectId })) as {
@@ -100,10 +104,13 @@ class FormAccessibilityAnalyzer {
       return { issues, warnings, formData };
     }
 
+    // A <label for> can sit anywhere in the document, not only inside the form.
+    const labelFor = labelForIds(parsedPage);
+
     // Analyze each form
     for (let i = 0; i < forms.length; i++) {
       const form = forms[i];
-      const formAnalysis = await this.#analyzeForm(form, i, chromePage);
+      const formAnalysis = await this.#analyzeForm(form, i, chromePage, parsedPage, labelFor);
       formData.forms.push(formAnalysis);
 
       formData.totalInputs += formAnalysis.inputs.length;
@@ -117,11 +124,12 @@ class FormAccessibilityAnalyzer {
 
     // Generate issues
 
-    // Missing labels (critical for accessibility)
+    // No accessible name at all: no label, aria-label, aria-labelledby, title or placeholder.
+    // A field named only by its placeholder is reported once, under "Placeholder used instead of label".
     if (formData.inputsWithoutLabels > 0) {
       issues.push({
         message: 'Form inputs missing labels',
-        detail: `<a href="${url}">${url}</a> has ${formData.inputsWithoutLabels} form input(s) without associated labels. This breaks screen reader accessibility.`,
+        detail: `<a href="${url}">${url}</a> has ${formData.inputsWithoutLabels} form input(s) with no accessible name (no label, aria-label, aria-labelledby, title or placeholder). Screen readers announce them without saying what to enter (WCAG 2.1 Level A, 4.1.2).`,
         severity: SEVERITY.HIGH,
       });
     }
@@ -188,11 +196,12 @@ class FormAccessibilityAnalyzer {
         });
       }
 
-      // Placeholder as label
+      // Placeholder as the only name: screen readers still announce it (axe-core passes it), so this is
+      // a usability issue, not a WCAG failure: the hint disappears as soon as the visitor types.
       if (formAnalysis.placeholderAsLabel > 0) {
         warnings.push({
           message: 'Placeholder used instead of label',
-          detail: `Form ${formAnalysis.index + 1} has ${formAnalysis.placeholderAsLabel} input(s) using placeholder as the only label. Placeholders disappear when typing.`,
+          detail: `Form ${formAnalysis.index + 1} on <a href="${url}">${url}</a> has ${formAnalysis.placeholderAsLabel} input(s) named only by their placeholder. Screen readers still read it, but the hint disappears once the visitor starts typing and is often low-contrast. A visible label is the recommended practice.`,
           severity: SEVERITY.MEDIUM,
         });
       }
@@ -201,8 +210,7 @@ class FormAccessibilityAnalyzer {
     // Calculate accessibility score
     const totalChecks = formData.totalInputs * 3; // label, autocomplete, aria
     const failedChecks = formData.inputsWithoutLabels * 2 + formData.inputsWithoutAutocomplete;
-    formData.accessibilityScore =
-      totalChecks > 0 ? Math.max(0, 100 - calcPercent(failedChecks, totalChecks)) : 100;
+    formData.accessibilityScore = totalChecks > 0 ? Math.max(0, 100 - calcPercent(failedChecks, totalChecks)) : 100;
 
     return { issues, warnings, formData };
   }
@@ -211,7 +219,13 @@ class FormAccessibilityAnalyzer {
    * Analyze a single form
    * @private
    */
-  static async #analyzeForm(form: ParsedPage, index: number, chromePage: ChromePage): Promise<FormAnalysis> {
+  static async #analyzeForm(
+    form: ParsedPage,
+    index: number,
+    chromePage: ChromePage,
+    root: ParsedPage,
+    labelFor: Set<string | undefined>,
+  ): Promise<FormAnalysis> {
     const analysis: FormAnalysis = {
       index,
       hasAction: !!form.getAttribute('action'),
@@ -232,12 +246,12 @@ class FormAccessibilityAnalyzer {
     const submitButton = form.querySelector('button[type="submit"], input[type="submit"], button:not([type])');
     analysis.hasSubmitButton = !!submitButton;
 
-    // Analyze inputs
-    const inputs = form.querySelectorAll('input, select, textarea');
-    const labelMap = this.#buildLabelMap(form);
+    // Analyze inputs. Fields no visitor meets (hidden in the markup, inside a <template>, honeypots)
+    // are left out: they need no label and are not part of the form a visitor fills in.
+    const inputs = form.querySelectorAll('input, select, textarea').filter((input) => !isUnseenFormField(input));
 
     for (const input of inputs) {
-      const inputAnalysis = this.#analyzeInput(input, labelMap);
+      const inputAnalysis = this.#analyzeInput(input, root, labelFor);
       analysis.inputs.push(inputAnalysis);
 
       if (!inputAnalysis.hasLabel) {
@@ -303,43 +317,22 @@ class FormAccessibilityAnalyzer {
   }
 
   /**
-   * Build map of label associations
-   * @private
-   */
-  static #buildLabelMap(form: ParsedPage) {
-    const labelMap = new Map();
-
-    // Labels with "for" attribute
-    const labels = form.querySelectorAll('label[for]');
-    for (const label of labels) {
-      const forAttr = label.getAttribute('for');
-      if (forAttr) {
-        labelMap.set(forAttr, label.textContent.trim());
-      }
-    }
-
-    return labelMap;
-  }
-
-  /**
    * Analyze a single input
    * @private
    */
-  static #analyzeInput(input: ParsedPage, labelMap: Map<string, string>): FormInput {
+  static #analyzeInput(input: ParsedPage, root: ParsedPage, labelFor: Set<string | undefined>): FormInput {
     const type = input.getAttribute('type') ?? (input.tagName === 'TEXTAREA' ? 'textarea' : 'text');
     const id = input.getAttribute('id');
     const name = input.getAttribute('name');
     const ariaLabel = input.getAttribute('aria-label');
     const ariaLabelledBy = input.getAttribute('aria-labelledby');
-    const placeholder = input.getAttribute('placeholder');
     const autocomplete = input.getAttribute('autocomplete');
     const required = input.hasAttribute('required');
     const ariaRequired = input.getAttribute('aria-required') === 'true';
     const tabindex = parseInt(input.getAttribute('tabindex') ?? '', 10) || 0;
-    const title = input.getAttribute('title');
 
-    // Skip hidden and submit-like inputs
-    if (['hidden', 'submit', 'button', 'reset', 'image'].includes(type)) {
+    // Skip hidden and submit-like inputs (named by their value or alt)
+    if (!needsFormLabel(input)) {
       return {
         type,
         hasLabel: true,
@@ -348,15 +341,17 @@ class FormAccessibilityAnalyzer {
       };
     }
 
-    // Check for label
-    const hasExplicitLabel = !!(id && labelMap.has(id));
+    // Same naming rules as the agentic form-label check: a <label for> anywhere in the document, a
+    // wrapping <label>, aria-label, aria-labelledby or title; else the placeholder, else nothing.
+    const nameSource = formFieldNameSource(root, input, labelFor);
+    const hasExplicitLabel = !!(id && labelFor.has(id));
     const hasImplicitLabel = input.closest('label') !== null;
     const hasAriaLabel = !!ariaLabel || !!ariaLabelledBy;
-    const hasTitle = !!title;
-    const hasLabel = !!(hasExplicitLabel || hasImplicitLabel || hasAriaLabel || hasTitle);
+    // `hasLabel` is false only for a field with no accessible name at all.
+    const hasLabel = nameSource !== 'none';
 
-    // Check if using placeholder as label (anti-pattern)
-    const placeholderAsLabel = !hasLabel && !!placeholder;
+    // Named only by its placeholder (usability anti-pattern, counted once, not as "missing label")
+    const placeholderAsLabel = nameSource === 'placeholder';
 
     // Determine if autocomplete should be used
     const shouldHaveAutocomplete = this.#shouldHaveAutocomplete(type, name ?? null);
@@ -432,7 +427,6 @@ class FormAccessibilityAnalyzer {
     const issues: Issue[] = [];
     const warnings: Issue[] = [];
 
-    let totalForms = 0;
     let totalInputs = 0;
     let totalInputsWithoutLabels = 0;
     let pagesWithFormIssues = 0;
@@ -440,7 +434,6 @@ class FormAccessibilityAnalyzer {
 
     for (const [url, page] of Object.entries(pages)) {
       if (page.formData) {
-        totalForms += page.formData.totalForms ?? 0;
         totalInputs += page.formData.totalInputs ?? 0;
         totalInputsWithoutLabels += page.formData.inputsWithoutLabels ?? 0;
 
@@ -461,20 +454,14 @@ class FormAccessibilityAnalyzer {
       const pctLabel = rawPct > 0 && rawPct < 1 ? '<1' : Math.round(rawPct);
       issues.push({
         message: 'Form inputs across the site are missing labels',
-        detail: `${totalInputsWithoutLabels} form input(s) across ${pagesWithFormIssues} pages (${pctLabel}% of all inputs) lack proper labels. This is a WCAG 2.1 Level A failure affecting screen reader users.`,
+        detail: `${totalInputsWithoutLabels} form input(s) across ${pagesWithFormIssues} pages (${pctLabel}% of all inputs) have no accessible name (no label, aria-label, title or placeholder). This is a WCAG 2.1 Level A failure affecting screen reader users.${withPages('Pages', formIssueUrls)}`,
         severity: SEVERITY.HIGH,
+        pages: pagesWithFormIssues,
       });
     }
 
-    if (totalForms > 0 && pagesWithFormIssues > 0) {
-      for (const url of formIssueUrls) {
-        warnings.push({
-          message: 'Page has form accessibility issues',
-          detail: `<a href="${url}">${shortenUrl(url)}</a> — form inputs lack labels or proper ARIA attributes (WCAG 2.1 Level A).`,
-          severity: SEVERITY.MEDIUM,
-        });
-      }
-    }
+    // No per-page "Page has form accessibility issues" any more: it only restated each page's
+    // "Form inputs missing labels" finding.
 
     return { issues, warnings };
   }

@@ -152,8 +152,16 @@ const VALUE_SLOT =
 
 /** HTML/JSX element markup that reached the page as visible text (escaped, not rendered). */
 export function findRawMarkup(text: string): string[] {
-  const found: string[] = [...(text.match(RAW_MARKUP) ?? [])];
-  if (found.length === 0) found.push(...(text.match(RAW_TAG_TAIL) ?? []).map((m) => m.trim()));
+  // A tag the sentence talks about ("Render <GoogleTagManager gtmId="GTM-XXXX" /> in _app.tsx",
+  // quoted, or named as a tag) is prose about code, as for `{{ … }}` mentions.
+  const tags = [...text.matchAll(RAW_MARKUP)];
+  const found: string[] = tags
+    .filter(
+      (m) =>
+        !MENTION_BEFORE.test(text.slice(0, m.index)) && !MENTION_AFTER.test(text.slice(m.index + m[0].length)),
+    )
+    .map((m) => m[0]);
+  if (tags.length === 0) found.push(...(text.match(RAW_TAG_TAIL) ?? []).map((m) => m.trim()));
   return [...new Set(found.map((m) => (m.length > 80 ? `${m.slice(0, 77)}…` : m)))];
 }
 

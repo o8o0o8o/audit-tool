@@ -201,6 +201,12 @@ void describe('text integrity', async () => {
       'alt=“Next.js logo” height={150} style={{ paddingLeft: 16 }} />',
     ]);
     assert.deepStrictEqual(findRawMarkup('Set width = 100 and close the dialog.'), []);
+    // Live case (focusreactive.com FAQ): a sentence that names a component is not raw code.
+    assert.deepStrictEqual(
+      findRawMarkup('Yes. Render <GoogleTagManager gtmId="GTM-XXXX" /> in pages/_app.tsx to load GTM on every route'),
+      [],
+    );
+    assert.deepStrictEqual(findRawMarkup('Add `<script src="/x.js" defer>` to the head.'), []);
   });
 
   void it('flags lorem ipsum placeholder text', () => {
@@ -268,5 +274,41 @@ void describe('visual catalog', () => {
       assert.ok(ISSUE_CATALOG[m], `catalog: ${m}`);
       assert.ok(EXTENDED_FIX_RECOMMENDATIONS[m]?.fix, `fix: ${m}`);
     }
+  });
+});
+
+void describe('confirmBrokenImages', async () => {
+  const { confirmBrokenImages, EMPTY_SRC_LABEL } = await import('../lib/analyzers/visual/broken-media-analyzer');
+  void it('keeps only images that stay broken on a second request', async () => {
+    const answers: Record<string, 'ok' | 'broken' | 'unknown'> = {
+      'https://s.com/loads.svg': 'ok',
+      'https://s.com/gone.png': 'broken',
+      'https://s.com/waf.png': 'unknown',
+      'https://s.com/429.png': 'broken',
+      'https://s.com/aborted.png': 'broken',
+      'https://s.com/404.png': 'unknown',
+    };
+    const out = await confirmBrokenImages(
+      [...Object.keys(answers), EMPTY_SRC_LABEL],
+      {
+        'https://s.com/429.png': { status: 429, resourceType: 'image' } as never,
+        'https://s.com/aborted.png': { failed: true, resourceType: 'image' } as never,
+        'https://s.com/404.png': { status: 404, resourceType: 'image' } as never,
+      },
+      async (u) => answers[u]!,
+    );
+    assert.deepStrictEqual(out.broken, ['https://s.com/gone.png', 'https://s.com/404.png', EMPTY_SRC_LABEL]);
+    assert.deepStrictEqual(out.loaded, ['https://s.com/loads.svg']);
+  });
+
+  void it('re-requests at most 10 images per page and drops the rest', async () => {
+    const urls = Array.from({ length: 15 }, (_, i) => `https://s.com/${i}.png`);
+    let calls = 0;
+    const out = await confirmBrokenImages(urls, {}, async () => {
+      calls++;
+      return 'broken';
+    });
+    assert.strictEqual(calls, 10);
+    assert.deepStrictEqual(out.broken, urls.slice(0, 10));
   });
 });

@@ -148,6 +148,62 @@ export function classifyFailedMediaRequests(
   return out;
 }
 
+/** Outcome of requesting a flagged image again: it loads, it is gone, or no answer that counts. */
+export type ImageRecheck = 'ok' | 'broken' | 'unknown';
+/** Answers that mean blocked or rate-limited, never a missing image ("a blocked request is never evidence"). */
+const BLOCKED_STATUS = new Set([401, 403, 407, 429, 503]);
+/** Well inside the 10 s analyzer-group timeout (CRAWL_SETTINGS.ANALYZER_TIMEOUT) this runs under. */
+const RECHECK_TIMEOUT_MS = 4000;
+/** Images re-requested per page; any beyond this go unconfirmed and are not reported. */
+const RECHECK_LIMIT = 10;
+
+/**
+ * Keep only images that stay broken. During a crawl an image can fail for reasons a visitor never
+ * sees — rate limiting, a WAF, an aborted request — and then decode to nothing. Kept only when a
+ * crawl request got 404/410, or a second request gets a non-blocked error or an HTML page; dropped
+ * when the crawl request was blocked or failed without a status, or the second one loads, is
+ * blocked or gets no answer. At most {@link RECHECK_LIMIT} are re-requested per page; the rest are
+ * dropped. An `<img src="">` needs no re-check. `loaded` lists the images that loaded when
+ * requested again, so their failed crawl request is not reported either.
+ */
+export async function confirmBrokenImages(
+  broken: string[],
+  requests: Record<string, RequestInfo>,
+  recheck: (url: string) => Promise<ImageRecheck>,
+): Promise<{ broken: string[]; loaded: string[] }> {
+  let rechecks = 0;
+  const loaded: string[] = [];
+  const kept = await Promise.all(
+    broken.map(async (url) => {
+      if (url === EMPTY_SRC_LABEL) return true;
+      const req = requests[url];
+      if (req && typeof req.status === 'number' && BLOCKED_STATUS.has(req.status)) return false;
+      if (req?.failed && typeof req.status !== 'number') return false;
+      if (req?.status === 404 || req?.status === 410) return true;
+      if (rechecks >= RECHECK_LIMIT) return false;
+      rechecks++;
+      const answer = await recheck(url);
+      if (answer === 'ok') loaded.push(url);
+      return answer === 'broken';
+    }),
+  );
+  return { broken: broken.filter((_, i) => kept[i]), loaded };
+}
+
+async function recheckImage(chromePage: ChromePage, url: string): Promise<ImageRecheck> {
+  try {
+    const res = await chromePage.request.get(url, { timeout: RECHECK_TIMEOUT_MS, failOnStatusCode: false });
+    const status = res.status();
+    const type = res.headers()['content-type'] ?? '';
+    // A 2xx HTML page is a soft 404; any other 2xx body is the image (CDNs may send octet-stream).
+    if (status >= 200 && status < 300) return /^text\/html/i.test(type) ? 'broken' : 'ok';
+    if (BLOCKED_STATUS.has(status)) return 'unknown';
+    return 'broken';
+  } catch {
+    return 'unknown';
+  }
+}
+
 function listUrls(urls: string[]): string {
   const shown = urls.slice(0, DETAIL_URL_LIMIT).join(', ');
   return urls.length > DETAIL_URL_LIMIT ? `${shown} (+${urls.length - DETAIL_URL_LIMIT} more)` : shown;
@@ -191,9 +247,13 @@ class BrokenMediaAnalyzer {
       return { imgs, media };
     });
 
-    const brokenImages = classifyBrokenImages(snapshot.imgs);
+    const { broken: brokenImages, loaded } = await confirmBrokenImages(
+      classifyBrokenImages(snapshot.imgs),
+      requests,
+      (u) => recheckImage(chromePage, u),
+    );
     const brokenMedia = classifyBrokenMedia(snapshot.media);
-    const failedRequests = classifyFailedMediaRequests(requests, brokenImages);
+    const failedRequests = classifyFailedMediaRequests(requests, [...brokenImages, ...loaded]);
     const issues: Issue[] = [];
 
     if (brokenImages.length > 0) {

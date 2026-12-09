@@ -1,7 +1,54 @@
 import { SEVERITY } from '../../constants';
 import { calcPercent, incrementCounter } from '../../utils';
 import type { Issue, PageInfo } from '../../types';
-import { withPages } from '../../utils/page-links';
+import { pageLinks, withPages } from '../../utils/page-links';
+import { isPlaceholderTagId } from '../analytics/analytics-tracking-analyzer';
+
+type IdKind = 'ga4' | 'gtm' | 'ua';
+
+/**
+ * Pages grouped by the set of IDs of one kind they carry (pages with none are left out: that is
+ * coverage, not inconsistency). Largest group first.
+ */
+export function groupPagesByIdSet(
+  allPages: Record<string, PageInfo>,
+  kind: IdKind,
+): { ids: string[]; urls: string[] }[] {
+  const groups = new Map<string, { ids: string[]; urls: string[] }>();
+  for (const [url, page] of Object.entries(allPages)) {
+    const raw = (page.analytics?.trackingIds?.[kind] ?? []) as string[];
+    const ids = [...new Set(raw.map((i) => i.toUpperCase()).filter((i) => !isPlaceholderTagId(i)))].sort();
+    if (!ids.length) continue;
+    const key = ids.join(',');
+    const g = groups.get(key) ?? { ids, urls: [] };
+    g.urls.push(url);
+    groups.set(key, g);
+  }
+  return [...groups.values()].sort((a, b) => b.urls.length - a.urls.length || a.ids.join().localeCompare(b.ids.join()));
+}
+
+/** One "Inconsistent … IDs across pages" finding when pages carry different ID sets, else null. */
+function inconsistentIdsIssue(
+  allPages: Record<string, PageInfo>,
+  kind: IdKind,
+  message: string,
+  what: string,
+): Issue | null {
+  const groups = groupPagesByIdSet(allPages, kind);
+  if (groups.length < 2) return null;
+  const list = groups
+    .slice(0, 6)
+    .map((g) => `<li>${g.ids.join(' + ')}: ${g.urls.length} page(s), e.g. ${pageLinks(g.urls, 3)}</li>`)
+    .join('');
+  const more = groups.length > 6 ? `<li>and ${groups.length - 6} more combination(s)</li>` : '';
+  const outside = groups.slice(1).reduce((n, g) => n + g.urls.length, 0);
+  return {
+    message,
+    detail: `Pages carry different ${what}: ${outside} page(s) differ from the most common set. If this is not intended (a second property for one section, a leftover test ID), data is split or missing in your reports:<ul>${list}${more}</ul>`,
+    severity: SEVERITY.MEDIUM,
+    pages: outside,
+  };
+}
 
 /**
  * Site-wide Analytics Validator
@@ -43,6 +90,9 @@ class AnalyticsValidator {
     const warnings: Issue[] = [];
     let pagesAnalyzed = 0;
     const pagesWithoutConsent: string[] = [];
+    // Measured on each page by the cookie consent check: tracking cookies present on load.
+    const cookiePagesWithoutConsent: string[] = [];
+    const trackingCookieNames = new Set<string>();
     const pagesWithPrivacy: string[] = [];
     const pagesWithoutPrivacy: string[] = [];
 
@@ -67,9 +117,18 @@ class AnalyticsValidator {
       if (analytics.hasHotjar) analyticsStats.pagesWithHotjar++;
       if (analytics.hasMicrosoftClarity) analyticsStats.pagesWithClarity++;
 
-      if (!analytics.hasCookieConsent) pagesWithoutConsent.push(url);
+      // A consent prompt seen by either check (tool markup here, or the rendered banner).
+      const hasConsent = analytics.hasCookieConsent || page.consentData?.hasConsentBanner === true;
+      const trackingCookies = page.consentData?.cookiesBeforeConsent ?? [];
+      if (!hasConsent) {
+        pagesWithoutConsent.push(url);
+        if (trackingCookies.length) {
+          cookiePagesWithoutConsent.push(url);
+          for (const name of trackingCookies) trackingCookieNames.add(name);
+        }
+      }
       (analytics.hasPrivacyPolicy ? pagesWithPrivacy : pagesWithoutPrivacy).push(url);
-      if (analytics.hasCookieConsent) {
+      if (hasConsent) {
         analyticsStats.pagesWithCookieConsent++;
         if (analytics.consentTool) {
           incrementCounter(analyticsStats.consentTools, analytics.consentTool);
@@ -128,76 +187,58 @@ class AnalyticsValidator {
         message: `Many pages missing analytics`,
         detail: `${analyticsStats.pagesWithoutAnalytics} page(s) (${calcPercent(analyticsStats.pagesWithoutAnalytics, totalPages)}%) have no analytics or tracking tools. Consider adding GA4 for visitor insights.`,
         severity: SEVERITY.MEDIUM,
+        pages: analyticsStats.pagesWithoutAnalytics,
       });
     }
 
-    // Report 2: Inconsistent GA4 tracking IDs
-    if (analyticsStats.ga4Ids.size > 1) {
-      const idsList = Array.from(analyticsStats.ga4Ids.entries())
-        .map(([id, count]) => `<li>${id}: ${count} page(s)</li>`)
-        .join('');
-
-      issues.push({
-        message: `Inconsistent GA4 measurement IDs across pages`,
-        detail: `Found ${analyticsStats.ga4Ids.size} different GA4 measurement IDs across your site. All pages should use the same ID:<ul>${idsList}</ul>`,
-        severity: SEVERITY.CRITICAL,
-      });
-    }
-
-    // Report 3: Inconsistent GTM container IDs
-    if (analyticsStats.gtmIds.size > 1) {
-      const idsList = Array.from(analyticsStats.gtmIds.entries())
-        .map(([id, count]) => `<li>${id}: ${count} page(s)</li>`)
-        .join('');
-
-      issues.push({
-        message: `Inconsistent GTM container IDs across pages`,
-        detail: `Found ${analyticsStats.gtmIds.size} different GTM container IDs. All pages should use the same container:<ul>${idsList}</ul>`,
-        severity: SEVERITY.HIGH,
-      });
-    }
-
-    // Report 4: Inconsistent UA tracking IDs
-    if (analyticsStats.uaIds.size > 1) {
-      const idsList = Array.from(analyticsStats.uaIds.entries())
-        .map(([id, count]) => `<li>${id}: ${count} page(s)</li>`)
-        .join('');
-
-      issues.push({
-        message: `Inconsistent Universal Analytics IDs across pages`,
-        detail: `Found ${analyticsStats.uaIds.size} different UA tracking IDs across your site:<ul>${idsList}</ul>`,
-        severity: SEVERITY.HIGH,
-      });
+    // Reports 2-4: pages carrying different ID sets. Every page carrying the same two IDs (a
+    // roll-up property, a second container) is consistent; IDs come only from tag contexts.
+    for (const [kind, message, what] of [
+      ['ga4', 'Inconsistent GA4 measurement IDs across pages', 'GA4 measurement IDs'],
+      ['gtm', 'Inconsistent GTM container IDs across pages', 'Google Tag Manager containers'],
+      ['ua', 'Inconsistent Universal Analytics IDs across pages', 'Universal Analytics IDs'],
+    ] as const) {
+      const issue = inconsistentIdsIssue(allPages, kind, message, what);
+      if (issue) issues.push(issue);
     }
 
     // Report 5: Low GA4 coverage
-    if (ga4Coverage < 90 && totalPages > 10) {
+    // A site with no GA4 at all is not "low coverage" (it may use other analytics).
+    if (analyticsStats.pagesWithGA4 > 0 && ga4Coverage < 90 && totalPages > 10) {
       issues.push({
         message: `Low GA4 coverage across site`,
         detail: `Only ${ga4Coverage}% of pages (${analyticsStats.pagesWithGA4}/${totalPages}) have GA4 tracking. Ensure all pages include your analytics code.`,
         severity: SEVERITY.HIGH,
+        pages: totalPages - analyticsStats.pagesWithGA4,
       });
     }
 
-    // Report 6: Cookie consent coverage issues
+    // Report 6: Cookie consent coverage issues. Decided from the tracking cookies measured on each
+    // page, not from tracking scripts alone: a tag that waits for consent (or sets no cookies) is
+    // not a cookie set without consent.
     const hasTracking =
       analyticsStats.pagesWithGA4 > 0 ||
       analyticsStats.pagesWithUA > 0 ||
       analyticsStats.pagesWithGTM > 0 ||
       analyticsStats.pagesWithFacebookPixel > 0;
+    const cookieNames = [...trackingCookieNames].sort().slice(0, 5).join(', ');
+    const REGION_CAVEAT =
+      ' A consent prompt shown only to visitors in some regions (for example only in the EU) may not appear from the location this scan ran from.';
 
-    if (hasTracking && analyticsStats.pagesWithCookieConsent === 0) {
+    if (cookiePagesWithoutConsent.length > 0 && analyticsStats.pagesWithCookieConsent === 0) {
       // No page has consent at all: nothing is "inconsistent", the banner is missing.
       issues.push({
         message: 'Tracking cookies without consent banner',
-        detail: `Your site uses tracking but none of its ${totalPages} pages shows a cookie consent banner. GDPR/CCPA requires consent before tracking.`,
-        severity: SEVERITY.CRITICAL,
+        detail: `Tracking cookies (${cookieNames}) are set on ${cookiePagesWithoutConsent.length} of ${totalPages} page(s) without consent, and none of the pages shows a cookie consent prompt. Under GDPR and the ePrivacy rules, analytics and advertising cookies need the visitor's consent before they are set.${REGION_CAVEAT}${withPages('Pages', cookiePagesWithoutConsent)}`,
+        severity: SEVERITY.HIGH,
+        pages: cookiePagesWithoutConsent.length,
       });
-    } else if (hasTracking && consentCoverage < 80) {
+    } else if (cookiePagesWithoutConsent.length > 0 && consentCoverage < 80) {
       issues.push({
         message: `Inconsistent cookie consent implementation`,
-        detail: `Your site uses tracking but only ${consentCoverage}% of pages (${analyticsStats.pagesWithCookieConsent}/${totalPages}) have cookie consent. GDPR/CCPA requires consent on all pages with tracking.${withPages('Pages without it', pagesWithoutConsent)}`,
-        severity: SEVERITY.CRITICAL,
+        detail: `Only ${consentCoverage}% of pages (${analyticsStats.pagesWithCookieConsent}/${totalPages}) show a cookie consent prompt, and on ${cookiePagesWithoutConsent.length} page(s) without one tracking cookies (${cookieNames}) are set. Under GDPR and the ePrivacy rules, consent is needed on every page that sets them.${REGION_CAVEAT}${withPages('Pages without a prompt that set tracking cookies', cookiePagesWithoutConsent)}`,
+        severity: SEVERITY.MEDIUM,
+        pages: cookiePagesWithoutConsent.length,
       });
     }
 
@@ -236,12 +277,13 @@ class AnalyticsValidator {
       if (privacyCoverage < 80) {
         issues.push({
           message: `Privacy policy link missing on many pages`,
-          detail: `Your site uses tracking but only ${privacyCoverage}% of pages (${analyticsStats.pagesWithPrivacyPolicy}/${totalPages}) have a privacy policy link. Privacy policies are required by GDPR/CCPA.${
+          detail: `Your site uses tracking but only ${privacyCoverage}% of pages (${analyticsStats.pagesWithPrivacyPolicy}/${totalPages}) have a privacy policy link. Privacy laws such as GDPR require you to tell visitors how their data is used; a link in the shared footer makes the policy easy to find from every page.${
             pagesWithPrivacy.length > 0 && pagesWithPrivacy.length <= 10
               ? withPages('Only these pages have one', pagesWithPrivacy)
               : ''
           }${withPages('Pages without it', pagesWithoutPrivacy)}`,
           severity: SEVERITY.HIGH,
+          pages: pagesWithoutPrivacy.length,
         });
       }
     }

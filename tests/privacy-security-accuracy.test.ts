@@ -33,8 +33,15 @@ import {
   type ConsentPage,
   type ConsentRequest,
 } from '../lib/analyzers/site-checks/consent-reject-test';
+import {
+  AnalyticsTrackingAnalyzer,
+  extractTagIds,
+  isPlaceholderTagId,
+} from '../lib/analyzers/analytics/analytics-tracking-analyzer';
+import { GtmContainerAnalyzer, normalizeGtmIds } from '../lib/analyzers/analytics/gtm-container-analyzer';
+import { AnalyticsValidator } from '../lib/analyzers/site-wide/analytics-validator';
 import { parse } from 'node-html-parser';
-import type { ChromePage, PageInfo, ParsedPage } from '../lib/types';
+import type { ChromePage, Issue, PageInfo, ParsedPage } from '../lib/types';
 
 const csp = (policy: string) =>
   CSPQualityAnalyzer.analyze({ responseHeaders: { 'content-security-policy': policy } } as unknown as PageInfo, '');
@@ -493,5 +500,134 @@ void describe('trackers after consent is rejected', () => {
       (await (await inCmp.newContext()).newPage()) as unknown as Parameters<typeof findRejectButton>[0],
     );
     assert.strictEqual(found?.via, 'button text');
+  });
+});
+
+void describe('tag IDs are read only from tag contexts', () => {
+  void it('ignores an image named like a GA4 ID and placeholder IDs', () => {
+    const doc = parse(`<html><head>
+      <script async src="https://www.googletagmanager.com/gtag/js?id=G-R3AL1D0001"></script>
+      <script>gtag('config', 'G-R3AL1D0001'); var c = 'GTM-XXXXXXX';</script>
+      <script>(function(w,d,s,l,i){})(window,document,'script','dataLayer','GTM-K7Q2Z9P');</script>
+      <script type="application/ld+json">{"logo":"G-JSONLD0001"}</script>
+    </head><body><img src="/img/G-ABCDEFGHIJKL.png"><p>Our ID is G-TEXT000001</p></body></html>`);
+    const ids = extractTagIds(doc as unknown as ParsedPage);
+    assert.deepStrictEqual(ids, { ga4: ['G-R3AL1D0001'], ua: [], gtm: ['GTM-K7Q2Z9P'] });
+    assert.ok(isPlaceholderTagId('GTM-XXXXXXX'));
+    assert.ok(isPlaceholderTagId('G-1234567890'));
+    assert.ok(!isPlaceholderTagId('GTM-K7Q2Z9P'));
+  });
+
+  void it('does not try to load a placeholder GTM container', async () => {
+    assert.deepStrictEqual(normalizeGtmIds(['GTM-XXXXXXX', 'gtm-k7q2z9p']), ['GTM-K7Q2Z9P']);
+    const calls: string[] = [];
+    const r = await GtmContainerAnalyzer.analyze(['GTM-XXXXXX'], [], [], async (url) => {
+      calls.push(url);
+      return null;
+    });
+    assert.deepStrictEqual(calls, []);
+    assert.deepStrictEqual(r.issues, []);
+  });
+});
+
+const sitePage = (o: {
+  ga4?: string[];
+  gtm?: string[];
+  banner?: boolean;
+  cookies?: string[];
+  scripts?: boolean;
+}): PageInfo =>
+  ({
+    analytics: {
+      hasGA4: !!o.ga4?.length || !!o.scripts,
+      hasGTM: !!o.gtm?.length,
+      hasCookieConsent: !!o.banner,
+      hasPrivacyPolicy: true,
+      trackingIds: { ga4: o.ga4 ?? [], gtm: o.gtm ?? [], ua: [] },
+    },
+    consentData: { hasConsentBanner: !!o.banner, cookiesBeforeConsent: o.cookies ?? [] },
+  }) as unknown as PageInfo;
+const siteIssues = (pages: Record<string, PageInfo>) =>
+  AnalyticsValidator.validateAnalyticsImplementation(pages).issues as Issue[];
+
+void describe('site-wide analytics findings', () => {
+  void it('does not call the same pair of IDs on every page inconsistent', () => {
+    const pages: Record<string, PageInfo> = {};
+    for (let i = 0; i < 5; i++) pages[`https://ex.com/${i}`] = sitePage({ ga4: ['G-AAAAAAAAA1', 'G-BBBBBBBBB2'] });
+    assert.ok(!siteIssues(pages).some((x) => x.message?.startsWith('Inconsistent GA4')));
+  });
+
+  void it('reports pages with different ID sets as MEDIUM, by group, with a page count', () => {
+    const pages: Record<string, PageInfo> = {};
+    for (let i = 0; i < 4; i++)
+      pages[`https://ex.com/${i}`] = sitePage({ ga4: ['G-AAAAAAAAA1'], gtm: ['GTM-K7Q2Z9P'] });
+    pages['https://ex.com/shop'] = sitePage({ ga4: ['G-CCCCCCCCC3'], gtm: ['GTM-K7Q2Z9P'] });
+    const ga = siteIssues(pages).find((x) => x.message === 'Inconsistent GA4 measurement IDs across pages');
+    assert.strictEqual(ga?.severity, SEVERITY.MEDIUM);
+    assert.strictEqual(ga.pages, 1);
+    assert.match(ga.detail ?? '', /G-CCCCCCCCC3: 1 page\(s\), e\.g\. <a href="https:\/\/ex\.com\/shop">/);
+    assert.ok(!siteIssues(pages).some((x) => x.message === 'Inconsistent GTM container IDs across pages'));
+  });
+
+  void it('does not report low GA4 coverage on a site without GA4', () => {
+    const pages: Record<string, PageInfo> = {};
+    for (let i = 0; i < 12; i++) pages[`https://ex.com/${i}`] = sitePage({ gtm: ['GTM-K7Q2Z9P'] });
+    assert.ok(!siteIssues(pages).some((x) => x.message === 'Low GA4 coverage across site'));
+  });
+
+  void it('reports a missing consent banner only when tracking cookies were measured, HIGH, without CCPA', () => {
+    const scriptsOnly = { 'https://ex.com/': sitePage({ ga4: ['G-AAAAAAAAA1'] }) };
+    assert.ok(!siteIssues(scriptsOnly).some((x) => x.message === 'Tracking cookies without consent banner'));
+    const withCookies = {
+      'https://ex.com/': sitePage({ ga4: ['G-AAAAAAAAA1'], cookies: ['_ga'] }),
+      'https://ex.com/a': sitePage({ ga4: ['G-AAAAAAAAA1'], cookies: ['_ga', '_fbp'] }),
+    };
+    const f = siteIssues(withCookies).find((x) => x.message === 'Tracking cookies without consent banner');
+    assert.strictEqual(f?.severity, SEVERITY.HIGH);
+    assert.strictEqual(f.pages, 2);
+    assert.match(f.detail ?? '', /only to visitors in some regions/);
+    assert.doesNotMatch(f.detail ?? '', /CCPA/);
+  });
+
+  void it('takes the rendered consent banner into account, not only known tool markup', () => {
+    const pages = {
+      'https://ex.com/': {
+        ...sitePage({ ga4: ['G-AAAAAAAAA1'], cookies: ['_ga'] }),
+        consentData: { hasConsentBanner: true, cookiesBeforeConsent: ['_ga'] },
+      } as unknown as PageInfo,
+    };
+    assert.ok(!siteIssues(pages).some((x) => x.message === 'Tracking cookies without consent banner'));
+  });
+});
+
+void describe('consent tools are recognised', () => {
+  for (const [tool, html] of [
+    ['Usercentrics', '<script id="usercentrics-cmp" src="https://web.cmp.usercentrics.eu/ui/loader.js"></script>'],
+    ['CookieYes', '<script id="cookieyes" src="https://cdn-cookieyes.com/client_data/abc/script.js"></script>'],
+    ['Sourcepoint', '<iframe id="sp_message_iframe_123" src="https://cdn.privacy-mgmt.com/index.html"></iframe>'],
+  ]) {
+    void it(tool, async () => {
+      const doc = parse(`<html><head>${html}</head><body></body></html>`);
+      const r = await AnalyticsTrackingAnalyzer.analyzeAnalyticsTracking(
+        null as unknown as ChromePage,
+        doc as unknown as ParsedPage,
+        'https://ex.com/',
+      );
+      assert.strictEqual(r.hasCookieConsent, true);
+      assert.strictEqual(r.consentTool, tool);
+    });
+  }
+
+  void it('the per-page notes no longer cite CCPA', async () => {
+    const doc = parse(
+      `<html><head><script src="https://www.googletagmanager.com/gtag/js?id=G-R3AL1D0001"></script></head><body></body></html>`,
+    );
+    const r = await AnalyticsTrackingAnalyzer.analyzeAnalyticsTracking(
+      null as unknown as ChromePage,
+      doc as unknown as ParsedPage,
+      'https://ex.com/',
+    );
+    assert.ok(r.issues.some((i) => /no cookie consent mechanism/.test(i)));
+    assert.ok(!r.issues.some((i) => /CCPA/.test(i)));
   });
 });

@@ -54,7 +54,8 @@ export function isStrictlyNecessaryCookie(name: string): boolean {
 /** Lower-cased script/link URLs plus element ids and classes, newline-joined, for CMP fingerprinting. */
 export function consentMarkupIdentifiers(parsedPage: ParsedPage): string {
   const parts: string[] = [];
-  for (const el of parsedPage.querySelectorAll('script[src], link[href], [id], [class]')) {
+  // iframe[src]: consent tools that render in an iframe (Sourcepoint, TrustArc, consentmanager).
+  for (const el of parsedPage.querySelectorAll('script[src], link[href], iframe[src], [id], [class]')) {
     for (const attr of ['src', 'href', 'id', 'class']) {
       const v = el.getAttribute(attr);
       if (v) parts.push(v.toLowerCase());
@@ -126,6 +127,16 @@ class CookieConsentAnalyzer {
     { name: 'Didomi', patterns: ['didomi'] },
     { name: 'Cookie Notice', patterns: ['cookie-notice', 'cn-notice'] },
     { name: 'EU Cookie Law', patterns: ['eu-cookie-law'] },
+    { name: 'Sourcepoint', patterns: ['privacy-mgmt.com', 'sourcepoint', 'sp_message'] },
+    { name: 'consentmanager', patterns: ['consentmanager.net', 'cmpbox'] },
+    { name: 'Complianz', patterns: ['complianz', 'cmplz-'] },
+    { name: 'Borlabs Cookie', patterns: ['borlabs-cookie', 'borlabscookie'] },
+    { name: 'CookieHub', patterns: ['cookiehub'] },
+    { name: 'Cookie Script', patterns: ['cookie-script.com'] },
+    { name: 'Ketch', patterns: ['ketchcdn.com'] },
+    { name: 'Axeptio', patterns: ['axeptio'] },
+    { name: 'tarteaucitron', patterns: ['tarteaucitron'] },
+    { name: 'Cookie Information', patterns: ['cookieinformation.com'] },
   ];
 
   // Common cookie types that require consent. Names are matched as a prefix
@@ -222,7 +233,7 @@ class CookieConsentAnalyzer {
     if (!consentData.hasConsentBanner && trackingCookies.length > 0) {
       issues.push({
         message: 'Tracking cookies without consent banner',
-        detail: `<a href="${url}">${url}</a> sets tracking cookies (${trackingCookies.slice(0, 3).join(', ')}) without visible consent mechanism. This may violate GDPR/CCPA.`,
+        detail: `<a href="${url}">${url}</a> sets tracking cookies (${trackingCookies.slice(0, 3).join(', ')}) without a visible consent mechanism. Under GDPR and the ePrivacy rules, analytics and advertising cookies need consent before they are set. A consent prompt shown only in some regions may not appear from the location this scan ran from.`,
         severity: SEVERITY.HIGH,
       });
     }
@@ -240,7 +251,7 @@ class CookieConsentAnalyzer {
     if (!consentData.hasPrivacyPolicy) {
       warnings.push({
         message: 'No privacy policy link found',
-        detail: `<a href="${url}">${url}</a> has no visible privacy policy link. Required for GDPR/CCPA compliance.`,
+        detail: `<a href="${url}">${url}</a> has no visible privacy policy link. Privacy laws such as GDPR require you to tell visitors how their data is used; a link in the shared footer makes the policy easy to find.`,
         severity: SEVERITY.MEDIUM,
       });
     }
@@ -301,6 +312,18 @@ class CookieConsentAnalyzer {
       }
     }
 
+    // Method 1b: a consent tool's iframe (its requests may be missing from the main log).
+    try {
+      for (const frame of chromePage.frames()) {
+        const lowerUrl = frame.url().toLowerCase();
+        if (!/^https?:/.test(lowerUrl)) continue;
+        const platform = this.#consentPlatforms.find((pl) => pl.patterns.some((p) => lowerUrl.includes(p)));
+        if (platform) return { detected: true, platform: platform.name, method: 'iframe-detection' };
+      }
+    } catch {
+      /* no frames */
+    }
+
     // Method 2: Check markup identifiers (script/link URLs, ids, classes) — never
     // page text or comments, where words like "trusted" or an article about
     // cookieconsent would otherwise match.
@@ -323,29 +346,62 @@ class CookieConsentAnalyzer {
       return result;
     }
 
-    // Method 4: Check for visible banner via Playwright
+    // Method 4: a visible consent prompt in the rendered page. Candidates are fixed/sticky
+    // elements, dialogs (role=dialog, <dialog>, aria-modal) and elements named like a consent
+    // tool; open shadow roots are searched too (several consent tools render there). A prompt
+    // names cookies or consent and offers a consent button.
     try {
       const hasBanner = await chromePage.evaluate(() => {
-        const keywords = ['cookie', 'consent', 'privacy', 'gdpr', 'accept all', 'reject all'];
-        const elements = document.querySelectorAll('div, aside, section');
-
-        // A banner offers a consent choice. Without that, a sticky table of contents in an
-        // article about cookie consent matched on its words alone.
+        const TEXT =
+          /cookie|consent|einwilligung|consentement|consentimiento|consenso|toestemming|samtycke|samtykke|zgod[aęy]/i;
+        const NAMED =
+          /cookie|consent|cmp|gdpr|onetrust|optanon|cookiebot|cybot|didomi|usercentrics|truste|osano|cky-|iubenda|qc-cmp|sp_message|termly|ketch|klaro|axeptio|tarteaucitron|cookiehub/i;
         const ACTION =
-          /^(accept|accept all|allow|allow all|agree|i agree|ok|got it|reject|reject all|decline|deny|manage|customi[sz]e|preferences|settings)\b/i;
-        for (const el of elements) {
-          const style = getComputedStyle(el);
-          // Check if visible and fixed/sticky (common for banners)
-          if (style.position === 'fixed' || style.position === 'sticky') {
-            const rect = el.getBoundingClientRect();
-            if (rect.width === 0 || rect.height === 0 || style.visibility === 'hidden') continue;
-            const text = el.textContent.toLowerCase();
-            if (!keywords.some((k) => text.includes(k)) || text.length >= 2000) continue;
-            const hasAction = Array.from(
-              el.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"]'),
-            ).some((b) => ACTION.test(((b as HTMLElement).innerText || (b as HTMLInputElement).value || '').trim()));
-            if (hasAction) return true;
+          /^(accept|accept all|allow|allow all|agree|i agree|ok|got it|reject|reject all|decline|deny|refuse|manage|customi[sz]e|preferences|settings|only necessary|necessary only|akzeptieren|alle akzeptieren|zustimmen|ablehnen|accepter|tout accepter|refuser|aceptar|rechazar|accetta|rifiuta|accepteren|weigeren)\b/i;
+        // An element found only by its position or role must offer a real choice: a fixed nav
+        // with a "Settings" link next to a "Cookie recipes" heading is not a consent prompt.
+        const CHOICE =
+          /^(accept|accept all|allow|allow all|agree|i agree|got it|reject|reject all|decline|deny|refuse|only necessary|necessary only|akzeptieren|alle akzeptieren|zustimmen|ablehnen|accepter|tout accepter|refuser|aceptar|rechazar|accetta|rifiuta|accepteren|weigeren)\b/i;
+        const all: Element[] = [];
+        const walk = (root: Document | ShadowRoot) => {
+          for (const el of Array.from(root.querySelectorAll('*'))) {
+            all.push(el);
+            if (el.shadowRoot) walk(el.shadowRoot);
           }
+        };
+        walk(document);
+        for (const el of all) {
+          const style = getComputedStyle(el);
+          const floating = style.position === 'fixed' || style.position === 'sticky';
+          const dialog =
+            /^(?:dialog|alertdialog)$/.test(el.getAttribute('role') ?? '') ||
+            el.tagName === 'DIALOG' ||
+            el.getAttribute('aria-modal') === 'true';
+          const named = NAMED.test(`${el.id} ${typeof el.className === 'string' ? el.className : ''}`);
+          if (!floating && !dialog && !named) continue;
+          const rect = el.getBoundingClientRect();
+          if (rect.width === 0 || rect.height === 0 || style.visibility === 'hidden' || style.display === 'none')
+            continue;
+          const text = ((el as HTMLElement).innerText || el.shadowRoot?.textContent || '').slice(0, 3000);
+          if (!TEXT.test(text)) continue;
+          const scope: ParentNode = el.shadowRoot ?? el;
+          const buttons = Array.from(
+            scope.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"]'),
+          );
+          const action = named ? ACTION : CHOICE;
+          if (
+            buttons.some((b) =>
+              action.test(
+                (
+                  (b as HTMLElement).innerText ||
+                  (b as HTMLInputElement).value ||
+                  b.getAttribute('aria-label') ||
+                  ''
+                ).trim(),
+              ),
+            )
+          )
+            return true;
         }
         return false;
       });
@@ -526,6 +582,7 @@ class CookieConsentAnalyzer {
         message: 'Inconsistent cookie consent implementation',
         detail: `Only ${pagesWithConsent} of ${totalPages} pages have a consent banner. Ensure consistent implementation site-wide.${withPages('Pages without it', withoutConsentUrls)}`,
         severity: SEVERITY.MEDIUM,
+        pages: withoutConsentUrls.length,
       });
     }
 
@@ -544,6 +601,7 @@ class CookieConsentAnalyzer {
         message: 'Many pages lack privacy policy link',
         detail: `${pagesWithoutPrivacyPolicy} of ${totalPages} pages have no visible privacy policy link.${withPages('Pages', withoutPrivacyUrls)}`,
         severity: SEVERITY.MEDIUM,
+        pages: pagesWithoutPrivacyPolicy,
       });
     }
 

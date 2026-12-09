@@ -12,7 +12,7 @@ import { consolidateFindings, consolidateFindingsTraced } from '../lib/phase2/co
 import { AGENTIC_SHOWN_APART, getIssueTableCounts } from '../lib/reports/sections/issues-detail';
 import { buildAuditModel } from '../lib/model/build/build-audit-model';
 import { writeFixtureRun } from './platform/helpers';
-import { buildReportMarkdown, reportScoring } from '../lib/phase2/phase2-runner';
+import { buildReportMarkdown, leadingSentences, reportScoring } from '../lib/phase2/phase2-runner';
 import type { AuditArtifacts, IssueDetail } from '../lib/phase2/types';
 
 /** Phase 2 artifacts with no pages on disk: page counts come from the manifest counters. */
@@ -279,5 +279,52 @@ void describe('Phase 2 score chips and projections come from the scoring formula
     assert.equal(categoryScores?.seo, html.seo);
     assert.equal(categoryScores?.technical, 100);
     assert.equal(categoryScores?.performance, 40, 'per-page measurements keep their saved value');
+  });
+});
+
+// ─── Fix texts are cut at sentence ends ──────────────────────────────────────
+
+void describe('Quick Wins and Long-term fix texts keep whole sentences', () => {
+  void it('never cuts inside a version number, a file name or an abbreviation', () => {
+    assert.equal(
+      leadingSentences('Disable TLS 1.0 and 1.1 on the server. Then test with SSL Labs.', 1),
+      'Disable TLS 1.0 and 1.1 on the server.',
+    );
+    assert.equal(
+      leadingSentences('Add a consent banner (e.g. Cookiebot. Or OneTrust). Block trackers until consent.', 1),
+      'Add a consent banner (e.g. Cookiebot. Or OneTrust).',
+    );
+    assert.equal(
+      leadingSentences('Add a consent banner, e.g. Cookiebot or OneTrust. Block trackers.', 1),
+      'Add a consent banner, e.g. Cookiebot or OneTrust.',
+    );
+    assert.equal(
+      leadingSentences('Set redirects in a single next.config.js file. Avoid middleware.', 1),
+      'Set redirects in a single next.config.js file.',
+    );
+    assert.equal(leadingSentences('Do not publish .env files. Remove them now.', 1), 'Do not publish .env files.');
+    assert.equal(leadingSentences('One. Two. Three.', 2), 'One. Two.');
+  });
+
+  void it('ends with one full stop, never two', () => {
+    assert.equal(leadingSentences('Compress images', 1), 'Compress images.');
+    assert.equal(leadingSentences('Compress images.', 1), 'Compress images.');
+    assert.equal(leadingSentences('Use `next/image`', 2), 'Use `next/image`.');
+  });
+
+  void it('every catalog fix gives a clean lead', () => {
+    for (const [title, rec] of Object.entries(ScoreCalculator.getFixRecommendations())) {
+      if (!rec.fix) continue;
+      const flat = rec.fix.replace(/\s+/g, ' ').trim();
+      for (const n of [1, 2]) {
+        const lead = leadingSentences(rec.fix, n);
+        assert.doesNotMatch(lead, /\.\.$/, title);
+        const body = lead.replace(/\.$/, '');
+        assert.ok(flat.startsWith(body), `${title}: ${lead}`);
+        // The cut falls on a sentence end: what follows is the next sentence or nothing.
+        assert.match(flat.slice(body.length), /^(?:[.!?]?\s+[A-Z]|[.!?]?$)/, `${title}: cut mid-sentence: ${lead}`);
+        assert.doesNotMatch(lead, /\b(?:e\.g|i\.e)\.$/, `${title}: cut after an abbreviation: ${lead}`);
+      }
+    }
   });
 });

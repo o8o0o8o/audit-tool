@@ -568,6 +568,37 @@ export function sanitizeProse(s: string): string {
   );
 }
 
+/** Words ending in a period that do not end a sentence. */
+const ABBREVIATION = /(?:^|[\s(])(?:e\.g|i\.e|etc|vs|approx|incl|cf|no|fig)\.$/i;
+
+/**
+ * The first `n` sentences of a fix text, ending in exactly one full stop (or
+ * the text's own `!` / `?`). A sentence ends at `.`, `!` or `?` followed by
+ * whitespace and a capital letter, outside parentheses and not after an
+ * abbreviation (e.g., i.e., etc.); a period inside a word, a file name or a
+ * version number (`next.config.js`, `.env`, `TLS 1.0`) never ends one.
+ */
+export function leadingSentences(text: string, n: number): string {
+  const t = text.replace(/\s+/g, ' ').trim();
+  let depth = 0;
+  let found = 0;
+  let end = t.length;
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (c === '(' || c === '[') depth++;
+    else if ((c === ')' || c === ']') && depth > 0) depth--;
+    else if ((c === '.' || c === '!' || c === '?') && depth === 0 && /^\s+[A-Z]/.test(t.slice(i + 1))) {
+      if (c === '.' && ABBREVIATION.test(t.slice(0, i + 1))) continue;
+      if (++found === n) {
+        end = i + 1;
+        break;
+      }
+    }
+  }
+  const out = t.slice(0, end).trim();
+  return /[.!?]$/.test(out) ? out : `${out.replace(/[\s,;:]+$/, '')}.`;
+}
+
 // Re-export the shared utility so existing imports keep working.
 export const normalizeMessage = _normalizeMessage;
 
@@ -1072,7 +1103,7 @@ function buildSummary(
       seen.add(summaryIdentity(q.issue));
       const rw = resolveQuickWin(q, isNextjs);
       lines.push(
-        `- **${sanitizeProse(q.issue)}** — ${sanitizeProse(rw.fix.split('.').slice(0, 1).join('.'))}. *(effort: ${effortLevel(q.effort, q.effortMinutes)})*`,
+        `- **${sanitizeProse(q.issue)}** — ${sanitizeProse(leadingSentences(rw.fix, 1))} *(effort: ${effortLevel(q.effort, q.effortMinutes)})*`,
       );
       if (rw.example && rw.example.trim()) {
         lines.push(...renderIndentedExample(rw.example, rw.lang));
@@ -1114,7 +1145,7 @@ function buildSummary(
       seen.add(summaryIdentity(q.issue));
       const rw = resolveQuickWin(q, isNextjs);
       lines.push(
-        `- ${sanitizeProse(q.issue)} — ${sanitizeProse(rw.fix.split('.').slice(0, 2).join('.'))}. *(effort: ${effortLevel(q.effort, q.effortMinutes)})*`,
+        `- ${sanitizeProse(q.issue)} — ${sanitizeProse(leadingSentences(rw.fix, 2))} *(effort: ${effortLevel(q.effort, q.effortMinutes)})*`,
       );
       if (rw.example && rw.example.trim()) {
         lines.push(...renderIndentedExample(rw.example, rw.lang));

@@ -178,7 +178,7 @@ export function parseReportFindings(md: string): ReportFinding[] {
     // LOW findings are live-checked too (all severities). They share the same
     // checker registry; the only severity-dependent behaviour is the fetch-budget
     // ordering in verifyReportLive, which fills high-severity sample URLs first.
-    const countM = headerLine.match(/affects\s+(\d+)\s+occurrence/);
+    const countM = headerLine.match(/affects\s+(\d+)\s+(?:occurrence|page)/);
     const count = countM ? parseInt(countM[1], 10) : 1;
     // Skip AI-discovered findings: they have no live checker, their example is
     // free-text evidence (no markdown link) so the URL scan would fall through

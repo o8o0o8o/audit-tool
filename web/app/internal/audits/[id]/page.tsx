@@ -45,7 +45,7 @@ export default async function AuditPage({ params }: { params: Promise<{ id: stri
           <p data-testid="run-status">
             Status: {a.status}
             {a.phase && active ? ` · ${a.phase}` : ''}
-            {a.progress.total ? ` · ${a.progress.processed ?? 0}/${a.progress.total} pages` : ''}
+            {a.progress.total ? ` · ${a.progress.processed ?? 0}/${a.progress.total} URLs processed` : ''}
             {a.attempt > 1 ? ` · attempt ${a.attempt}` : ''}
           </p>
           <p>

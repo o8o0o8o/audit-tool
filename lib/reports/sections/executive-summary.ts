@@ -13,6 +13,7 @@ import { getLetterGrade, estimateScoreAfterFixes, escapeHtml } from '../../utils
 import { SCORING } from '../../constants';
 import { scoringRulesHtml } from '../../scoring/scoring-rules';
 import { computePageCounts } from '../../utils/page-counts';
+import { reportDetails } from './issues-detail';
 import type { PageInfo, ReportSectionData, CategoryScores, ComparisonData } from '../../types';
 
 /**
@@ -58,11 +59,29 @@ const ISSUE_TYPES_HINT = 'distinct kinds of issue, not pages';
 const SEVERITY_HINT = 'kinds of issue';
 const PAGES_OK_HINT = 'share of crawled pages that loaded without errors';
 
+/**
+ * Issue counts of the findings the report lists (duplicates folded, as in the
+ * issues table), so the cards agree with the table below them. Falls back to the
+ * saved summary when the run has no finding details.
+ */
+function listedIssueCounts(jsonData: ReportSectionData['jsonData']): Record<string, number> {
+  const details = Object.values(reportDetails(jsonData as Record<string, unknown>));
+  if (!details.length) return {};
+  const bySeverity = (s: string) => details.filter((d) => String(d.severity).toLowerCase() === s).length;
+  return {
+    totalIssues: details.length,
+    criticalCount: bySeverity('critical'),
+    highCount: bySeverity('high'),
+    mediumCount: bySeverity('medium'),
+    lowCount: bySeverity('low'),
+  };
+}
+
 /** Single-origin executive summary (original behavior) */
 function getSingleExecutiveSummary(data: ReportSectionData) {
   const { jsonData } = data;
   const noScore = data.noScore === true;
-  const summary = extractSummary(jsonData);
+  const summary = { ...extractSummary(jsonData), ...listedIssueCounts(jsonData) };
   const overallScore = (summary.overallScore ?? 0) as number;
   const categoryScores = (summary.categoryScores ?? {}) as Record<string, number>;
 

@@ -199,9 +199,9 @@ const DEDUP_GROUPS: DedupGroup[] = [
   // Text in Shadow DOM: links/headings inside it and most of the page text
   // inside it are one problem (crawlers may not read it) on the same pages.
   {
-    // The site-wide "Important content rendered in Shadow DOM" is no longer emitted; the
-    // per-page findings are one problem: most of the text, its headings and its links sit
-    // in shadow roots. Kept under the headings finding (search engines read headings first).
+    // The per-page findings are one problem: most of the text, its headings and its links
+    // sit in shadow roots. Kept under the headings finding (search engines read headings
+    // first). The site-wide "Important content rendered in Shadow DOM" is matched for older runs.
     primary: /^heading content in shadow dom/i,
     members: [
       /^most content in shadow dom/i,

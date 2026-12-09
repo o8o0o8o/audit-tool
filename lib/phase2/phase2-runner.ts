@@ -29,6 +29,7 @@ import { normalizeMessage as _normalizeMessage, normalizeMessageForLookup } from
 import { VISUAL_FINDING_MESSAGES, categorize, isVisualFinding, type Section } from './categorize';
 import { auditTypeLabel, matchesChecks, type CheckName } from '../presets';
 import { benchmarkFor } from './benchmarks';
+import { countLabel } from './finding-reach';
 import { mergeNumericVariants } from '../scoring/merge-variants';
 import { consolidateFindings, consolidateFindingsTraced, findingGroupKey } from './consolidate';
 import {
@@ -1080,7 +1081,7 @@ function buildSummary(
     ranked.forEach(([message, d], i) => {
       seen.add(summaryIdentity(message));
       lines.push(
-        `${i + 1}. ${sevSpan(d.severity)} — ${sanitizeProse(message)} *(${d.count} occurrence${d.count === 1 ? '' : 's'})*`,
+        `${i + 1}. ${sevSpan(d.severity)} — ${sanitizeProse(message)} *(${countLabel(d)})*`,
       );
     });
     lines.push('');
@@ -1123,7 +1124,7 @@ function buildSummary(
       fallback.forEach(([message, d]) => {
         seen.add(summaryIdentity(message));
         lines.push(
-          `- ${sevSpan(d.severity)} **${sanitizeProse(message)}** *(${d.count} occurrence${d.count === 1 ? '' : 's'} — contained)*`,
+          `- ${sevSpan(d.severity)} **${sanitizeProse(message)}** *(${countLabel(d)} — contained)*`,
         );
       });
       lines.push('');
@@ -1172,7 +1173,7 @@ function buildSummary(
       fallback.forEach(([message, d]) => {
         seen.add(summaryIdentity(message));
         const count = d.count ?? 0;
-        const scope = count > 20 ? `${count} occurrences — systemic` : `${count} occurrence${count === 1 ? '' : 's'}`;
+        const scope = count > 20 ? `${countLabel(d)} — systemic` : countLabel(d);
         lines.push(`- ${sevSpan(d.severity)} **${sanitizeProse(message)}** *(${scope})*`);
       });
       lines.push('');
@@ -1230,6 +1231,8 @@ function buildFindingBlock(
 
   const headerParts: string[] = [
     sevSpan(detail.severity),
+    // Kept as "occurrence(s)" whatever the count counts: Phase 3 parses this
+    // header (`parseReportFindings` matches /affects\s+(\d+)\s+occurrence/).
     `affects ${detail.count} occurrence${detail.count === 1 ? '' : 's'}${detail.truncated ? ' (truncated)' : ''}`,
   ];
   // Label LLM-discovered findings so they're auditable and clearly distinct
@@ -1524,7 +1527,7 @@ function buildSection(
     lines.push('');
     for (const [message, detail] of minor) {
       const c = detail.count ?? 0;
-      lines.push(`- ${sanitizeProse(message)}${c > 1 ? ` *(${c} pages)*` : ''}`);
+      lines.push(`- ${sanitizeProse(message)}${c > 1 ? ` *(${countLabel(detail)})*` : ''}`);
     }
     lines.push('');
   }

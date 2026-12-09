@@ -10,6 +10,7 @@ import { getScoringRules } from '../lib/scoring/scoring-rules';
 import type { AnalysisDetail, PageInfo, ReportSectionData } from '../lib/types';
 import { computePageCounts, pageCountsLine, sitemapUrlsLoaded } from '../lib/utils/page-counts';
 import { getConfigInfo } from '../lib/reports/sections';
+import { countLabel } from '../lib/phase2/finding-reach';
 import { consolidateFindings, consolidateFindingsTraced } from '../lib/phase2/consolidate';
 import { AGENTIC_SHOWN_APART, getIssueTableCounts } from '../lib/reports/sections/issues-detail';
 import { buildAuditModel } from '../lib/model/build/build-audit-model';
@@ -371,5 +372,36 @@ void describe('every report counts pages the same way', () => {
     assert.doesNotMatch(html, /Every sitemap URL loaded/);
     assert.match(html, /Sitemap URLs not loaded:<\/span> 2/);
     assert.match(html, /1 page loaded, 2 with errors, 2 redirects\/files/);
+  });
+});
+
+void describe('a count of pages reads as pages', () => {
+  void it('tells pages from occurrences', () => {
+    assert.equal(countLabel({ count: 80, examples: ['80 page(s) are listed in sitemap but noindex'] }), '80 pages');
+    assert.equal(countLabel({ count: 2, examples: [u('/a'), u('/b')] }), '2 pages');
+    assert.equal(countLabel({ count: 1, examples: [u('/a')] }), '1 page');
+    assert.equal(countLabel({ count: 12, examples: [u('/a'), u('/a')], truncated: false }), '12 occurrences');
+    assert.equal(countLabel({ count: 1568, examples: [u('/a')], truncated: true }), '1568 occurrences');
+    assert.equal(
+      countLabel({ count: 300, examples: [u('/a')], siteWide: { pages: 300, totalPages: 400 } }),
+      '300 pages',
+    );
+  });
+
+  void it('Phase 2 summary lists say pages for a site-wide finding about N pages', () => {
+    const md = buildReportMarkdown(
+      artifactsWith(
+        {
+          'Pages in sitemap are marked noindex': {
+            severity: 'critical',
+            count: 80,
+            examples: ['80 page(s) are listed in sitemap but have noindex directive'],
+          },
+        },
+        { seo: 50 },
+        100,
+      ),
+    );
+    assert.match(md, /Pages in sitemap are marked noindex \*\(80 pages\)\*/);
   });
 });

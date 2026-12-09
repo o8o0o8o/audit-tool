@@ -13,6 +13,7 @@ import { ScoreCalculator } from '../../scoring/score-calculator';
 import { extractComparisonLabels } from '../comparison-helpers';
 import { isVisualFinding } from '../../phase2/categorize';
 import { consolidateFindings } from '../../phase2/consolidate';
+import { countUnit } from '../../phase2/finding-reach';
 import { isAgenticFinding } from '../../analyzers/agentic/agentic-checks';
 import type { ReportSectionData, AnalysisDetail, FixRecommendation, ComparisonData } from '../../types';
 
@@ -329,7 +330,7 @@ function renderIssueDetail(
     examples.length > 0
       ? `
     <div>
-      <div style="font-size:var(--font-size-xs);font-weight:var(--font-weight-semibold);color:var(--color-text-muted);margin-bottom:4px;">Affected pages (${count})</div>
+      <div style="font-size:var(--font-size-xs);font-weight:var(--font-weight-semibold);color:var(--color-text-muted);margin-bottom:4px;">${countUnit(detail) === 'pages' ? 'Affected pages' : 'Occurrences'} (${count})</div>
       <div style="display:flex;flex-direction:column;gap:2px;">
         ${renderExpandableList(
           examples,

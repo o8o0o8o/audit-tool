@@ -13,7 +13,7 @@ import { normalizeRunOptions, toCliArgs } from '../model/run-options';
 import { AppClient, StaleAttempt, type RegisteredAudit } from './client';
 import { mtimeOf, restoreSnapshot, Snapshotter } from './snapshot';
 import { uploadRun } from './files';
-import { auditChildEnv } from './env';
+import { auditChildEnv, guardedHostEnv, guardedHostFor } from './env';
 import { killTree } from './proc-tree';
 import { MASK_MARK } from './mask-secrets';
 import { sanitizeDomainName } from '../../validators';
@@ -286,6 +286,7 @@ export async function runWorker(env: WorkerEnv, steps: PlatformSteps = {}): Prom
         env: auditChildEnv(process.env, options, {
           AUDIT_PROGRESS_FILE: progressFile,
           AUDIT_CHECKPOINT_MARKER: marker,
+          ...guardedHostEnv(guardedHostFor(host, audit.host)),
           // A restored checkpoint has masked URLs; they are not loaded again.
           ...(proceed ? { AUDIT_SKIP_URL_MARK: MASK_MARK } : {}),
         }),

@@ -79,7 +79,7 @@ audit-tool/
 │   │       └── social-media-analyzer.ts     # OG tags, Twitter cards
 │   ├── crawler/
 │   │   ├── crawler-engine.ts    # Page crawling, browser management, analysis
-│   │   ├── home-redirect.ts     # Homepage moved to another domain: that domain is crawled as the site (docs/report-rules.md)
+│   │   ├── home-redirect.ts     # Homepage moved to another domain: that domain is crawled as the site (docs/report-rules.md); on the platform only when it is the host the scan guard checked (`AUDIT_GUARDED_HOST`, compared by `normalizeHost`)
 │   │   └── vitals-collector.ts  # Core Web Vitals collection
 │   ├── orchestrators/
 │   │   ├── audit-orchestrator.ts   # Site-wide validation, page analysis workflow

@@ -11,7 +11,7 @@ import type { PageInfo, CrawlProfile } from '../types';
 import { formatBytes } from '../utils';
 import type { FileManager } from '../storage/file-manager';
 import type { SiteChecksData } from '../analyzers/site-checks/site-checks-types';
-import type { HomeRedirect } from '../crawler/home-redirect';
+import type { HomeRedirect, RefusedHomeRedirect } from '../crawler/home-redirect';
 
 interface BatchInfo {
   file: string;
@@ -59,6 +59,7 @@ interface MetadataData {
   leadScan?: unknown;
   singlePage?: unknown;
   homeRedirect?: HomeRedirect;
+  homeRedirectRefused?: RefusedHomeRedirect;
 }
 
 /** The checkpoint's `visual` setting; a legacy checkpoint without the field never ran the visual analyzers. */
@@ -101,6 +102,7 @@ export function buildCheckpointMetadata(results: ProgressResults) {
     ...(results.leadScan ? { leadScan: results.leadScan } : {}),
     ...(results.singlePage ? { singlePage: results.singlePage } : {}),
     ...(results.homeRedirect ? { homeRedirect: results.homeRedirect } : {}),
+    ...(results.homeRedirectRefused ? { homeRedirectRefused: results.homeRedirectRefused } : {}),
     // Only when the page cap stopped the crawl (`PageCapInfo`).
     ...(results.pageCap ? { pageCap: results.pageCap } : {}),
   };
@@ -126,6 +128,8 @@ export interface ProgressResults {
   singlePage?: unknown;
   /** The homepage redirected to another domain, crawled as the site's own. */
   homeRedirect?: HomeRedirect;
+  /** The homepage redirected to a host the platform's scan guard did not check; not followed. */
+  homeRedirectRefused?: RefusedHomeRedirect;
   /** The page cap stopped the crawl (`PageCapInfo`). */
   pageCap?: unknown;
   pageData: CrawlState & {
@@ -264,6 +268,7 @@ class ProgressManager {
       ...(metadataTyped.leadScan ? { leadScan: metadataTyped.leadScan } : {}),
       ...(metadataTyped.singlePage ? { singlePage: metadataTyped.singlePage } : {}),
       ...(metadataTyped.homeRedirect ? { homeRedirect: metadataTyped.homeRedirect } : {}),
+      ...(metadataTyped.homeRedirectRefused ? { homeRedirectRefused: metadataTyped.homeRedirectRefused } : {}),
       pageData: {
         pages,
         processedPages: processedPagesSet,

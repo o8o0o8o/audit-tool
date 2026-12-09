@@ -1,3 +1,4 @@
+import { domainToASCII } from 'node:url';
 import { DEFAULT_USER_AGENT, SEVERITY } from '../constants';
 import { orgDomain } from '../analyzers/site-checks/site-checks-types';
 import { isFetchAllowed } from '../../validators';
@@ -6,6 +7,12 @@ import { escapeHtml } from '../reports/html-utils';
 export interface HomeRedirect {
   from: string;
   to: string;
+}
+
+/** A homepage move to a host other than the one the platform's scan guard checked. */
+export interface RefusedHomeRedirect {
+  to: string;
+  guardedHost: string;
 }
 
 export const HOME_REDIRECT_TITLE = 'Homepage redirects to another domain';
@@ -83,21 +90,47 @@ export function homeRedirectFinding({ from, to }: HomeRedirect) {
 }
 
 /**
+ * The comparable form of a host or URL: hostname only, lower-case, no trailing dot, IDN as punycode.
+ * `www.` is kept: apex and `www.` are different hosts to the scan guard.
+ */
+export function normalizeHost(hostOrUrl: string): string {
+  let host = hostOrUrl.trim();
+  try {
+    host = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(host) ? host : `http://${host}`).hostname;
+  } catch {
+    // Not parseable as a host: compared as given.
+  }
+  host = host.toLowerCase().replace(/\.$/, '');
+  return domainToASCII(host) || host;
+}
+
+/**
  * On a fresh run resolves the move and records it with its finding; on `--proceed` keeps the
- * checkpoint's answer. Returns the move the crawl follows.
+ * checkpoint's answer. With `guardedHost` (the host the platform's scan guard checked), a move to
+ * any other host is not followed: it is recorded as `homeRedirectRefused` and comes back as `dropped`. Returns the move the crawl follows.
  */
 export async function followHomeDomainMove(
-  results: { homeRedirect?: HomeRedirect },
-  opts: { origin: string | null; proceed: boolean; saveError: (title: string, detail: string, severity: string) => void },
+  results: { homeRedirect?: HomeRedirect; homeRedirectRefused?: RefusedHomeRedirect },
+  opts: {
+    origin: string | null;
+    proceed: boolean;
+    guardedHost?: string;
+    saveError: (title: string, detail: string, severity: string) => void;
+  },
   fetchImpl: typeof fetch = fetch,
-): Promise<HomeRedirect | undefined> {
+): Promise<{ move?: HomeRedirect; dropped?: RefusedHomeRedirect }> {
   if (!opts.proceed && opts.origin) {
     const move = await resolveHomeDomainMove(opts.origin, fetchImpl);
+    if (move && opts.guardedHost && normalizeHost(move.to) !== normalizeHost(opts.guardedHost)) {
+      console.warn(`homepage moves to ${new URL(move.to).hostname}, which the scan guard did not check; staying on ${move.from}`);
+      results.homeRedirectRefused = { to: move.to, guardedHost: normalizeHost(opts.guardedHost) };
+      return { dropped: results.homeRedirectRefused };
+    }
     if (move) {
       results.homeRedirect = move;
       const finding = homeRedirectFinding(move);
       opts.saveError(finding.title, finding.detail, finding.severity);
     }
   }
-  return results.homeRedirect;
+  return { move: results.homeRedirect };
 }

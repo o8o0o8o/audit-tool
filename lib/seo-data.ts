@@ -589,9 +589,10 @@ class SEOData {
 
   async #analyzePages() {
     // A homepage redirecting to another domain moved the site there: its pages are crawled as the site's own.
-    const move = await followHomeDomainMove(this.#results, {
+    const { move } = await followHomeDomainMove(this.#results, {
       origin: this.origin,
       proceed: this.#proceed,
+      guardedHost: process.env.AUDIT_GUARDED_HOST,
       saveError: this.saveError.bind(this),
     });
     if (move) this.#crawler.siteAliases = [move.to];

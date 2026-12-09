@@ -5,6 +5,7 @@
  * removes them again after loading and hands the audit an empty value (an existing value wins over `.env`).
  */
 import type { RunOptions } from '../model/run-options';
+import { normalizeHost } from '../crawler/home-redirect';
 
 const PLATFORM_PRIVATE =
   /^(DATABASE_URL.*|INTERNAL_PASSWORD_HASH|SESSION_SECRET|REPORT_TOKEN_SECRET|LOCAL_WORKER_SECRET|TURNSTILE_SECRET_KEY|GITHUB_TOKEN|GITHUB_DISPATCH_TOKEN|CRON_SECRET|(PLATFORM_)?BLOB_READ_WRITE_TOKEN|VERCEL_OIDC_TOKEN)$/;
@@ -69,4 +70,14 @@ export function auditChildEnv(
   }
   for (const k of blank) out[k] = '';
   return { ...out, ...extra };
+}
+
+/** The host the scan guard checked: where the homepage's redirects land, else the audit's own host. */
+export function guardedHostFor(finalHost: string | null, auditHost: string): string {
+  return finalHost ?? auditHost;
+}
+
+/** Tells the audit which host the scan guard checked, so it follows a homepage move only there. */
+export function guardedHostEnv(host?: string): Record<string, string> {
+  return host ? { AUDIT_GUARDED_HOST: normalizeHost(host) } : {};
 }

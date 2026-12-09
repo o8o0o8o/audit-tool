@@ -491,7 +491,7 @@ audit-results/
 - Broken images detected (HIGH); failed image or media requests (MEDIUM)
 - Images / CSS background images upscaled beyond natural resolution (LOW/MEDIUM)
 - Unrendered template tokens in page text (HIGH); raw HTML or JSX code shown as page text (HIGH); placeholder text (lorem ipsum) (MEDIUM)
-- Broken images: an `<img src="">` is named as an empty src (not the page URL); images with no box (0 px wide or tall) are not reported
+- Broken images: an `<img src="">` is named as an empty src (not the page URL); images with no box (0 px wide or tall) are not reported; an image is reported only when its crawl request got 404/410 or a second request fails with a non-blocked error or answers 2xx with first bytes that are not an image (empty, text, JSON; unknown bytes served as image/video/audio are not judged; only the first 64 bytes are read) (a blocked, rate-limited or aborted request, or one that loads on retry, is not a broken image, and one that loads on retry is not a failed request either; at most 10 re-requests per page). A tag named in a sentence ("Render `<Tag a="b" />` in …", quoted, or called a tag) is not raw code
 - Garbled characters (mojibake) in page text (MEDIUM); text clipped by its container (LOW)
 - Text overlaps other text (MEDIUM); image stretched out of proportion (MEDIUM); page scrolls sideways on desktop (MEDIUM)
 - In-page link points to a missing section, duplicate entries in a list, large empty area on page (LOW)

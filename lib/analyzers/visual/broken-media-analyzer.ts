@@ -1,6 +1,7 @@
-import { SEVERITY } from '../../constants';
+import { DEFAULT_USER_AGENT, SEVERITY } from '../../constants';
 import type { ChromePage, Issue } from '../../types';
 import type { RequestInfo } from '../../crawler/crawler-types';
+import { followRedirects } from '../../crawler/home-redirect';
 import { type DocRect, type VisualHighlight, capHighlights } from './visual-highlights';
 
 export interface ImageSnapshot {
@@ -148,6 +149,124 @@ export function classifyFailedMediaRequests(
   return out;
 }
 
+/** Outcome of requesting a flagged image again: it loads, it is gone, or no answer that counts. */
+export type ImageRecheck = 'ok' | 'broken' | 'unknown';
+/** Answers that mean blocked or rate-limited, never a missing image ("a blocked request is never evidence"). */
+const BLOCKED_STATUS = new Set([401, 403, 407, 429, 503]);
+/** Well inside the 10 s analyzer-group timeout (CRAWL_SETTINGS.ANALYZER_TIMEOUT) this runs under. */
+const RECHECK_TIMEOUT_MS = 4000;
+/** Images re-requested per page; any beyond this go unconfirmed and are not reported. */
+const RECHECK_LIMIT = 10;
+
+/**
+ * Keep only images that stay broken. During a crawl an image can fail for reasons a visitor never
+ * sees — rate limiting, a WAF, an aborted request — and then decode to nothing. Kept only when a
+ * crawl request got 404/410, or a second request gets a non-blocked error or a body that is not an image; dropped
+ * when the crawl request was blocked or failed without a status, or the second one loads, is
+ * blocked or gets no answer. At most {@link RECHECK_LIMIT} are re-requested per page; the rest are
+ * dropped. An `<img src="">` needs no re-check. `loaded` lists the images that loaded when
+ * requested again, so their failed crawl request is not reported either.
+ */
+export async function confirmBrokenImages(
+  broken: string[],
+  requests: Record<string, RequestInfo>,
+  recheck: (url: string) => Promise<ImageRecheck>,
+): Promise<{ broken: string[]; loaded: string[] }> {
+  let rechecks = 0;
+  const loaded: string[] = [];
+  const kept = await Promise.all(
+    broken.map(async (url) => {
+      if (url === EMPTY_SRC_LABEL) return true;
+      const req = requests[url];
+      if (req && typeof req.status === 'number' && BLOCKED_STATUS.has(req.status)) return false;
+      if (req?.failed && typeof req.status !== 'number') return false;
+      if (req?.status === 404 || req?.status === 410) return true;
+      if (rechecks >= RECHECK_LIMIT) return false;
+      rechecks++;
+      const answer = await recheck(url);
+      if (answer === 'ok') loaded.push(url);
+      return answer === 'broken';
+    }),
+  );
+  return { broken: broken.filter((_, i) => kept[i]), loaded };
+}
+
+/** Bytes read of a re-requested image: enough for every signature below, never a whole video. */
+const RECHECK_HEAD_BYTES = 64;
+
+const MEDIA_SIGNATURES: Array<(b: Buffer) => boolean> = [
+  (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff, // JPEG
+  (b) => b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), // PNG
+  (b) => /^GIF8[79]a/.test(b.toString('latin1', 0, 6)),
+  (b) => b.toString('latin1', 0, 4) === 'RIFF' && /^(WEBP|AVI |WAVE)$/.test(b.toString('latin1', 8, 12)),
+  (b) => b.toString('latin1', 4, 8) === 'ftyp', // AVIF, HEIF, MP4, MOV
+  (b) => b.toString('latin1', 0, 2) === 'BM',
+  (b) => b.subarray(0, 4).equals(Buffer.from([0, 0, 1, 0])), // ICO
+  (b) => /^(II\*\0|MM\0\*)/.test(b.toString('latin1', 0, 4)), // TIFF
+  (b) => b.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3])), // WebM, MKV
+  (b) => b.toString('latin1', 0, 4) === 'OggS',
+  (b) => b.toString('latin1', 0, 3) === 'ID3' || (b[0] === 0xff && (b[1] & 0xe0) === 0xe0), // MP3
+];
+
+function isSvgHead(head: Buffer): boolean {
+  const text = head.toString('utf8').replace(/^\uFEFF/, '').replace(/^(\s|<!--[\s\S]*?-->)*/, '');
+  return /^<(svg|\?xml)\b/i.test(text);
+}
+
+/**
+ * Judges a re-requested image by its status, content type and first bytes. A 2xx is the image only
+ * when its bytes are one; an empty, text or JSON body is broken. Unknown bytes served as image, video
+ * or audio may be a format not listed here, so they are not judged.
+ */
+export function classifyImageRecheck(status: number, contentType: string, head: Buffer): ImageRecheck {
+  if (status === 416) return 'broken';
+  if (BLOCKED_STATUS.has(status)) return 'unknown';
+  if (status < 200 || status >= 300) return 'broken';
+  if (head.length === 0) return 'broken';
+  if (MEDIA_SIGNATURES.some((matches) => matches(head)) || isSvgHead(head)) return 'ok';
+  if (/^(text\/|application\/(json|[\w.+-]*\+json))/i.test(contentType)) return 'broken';
+  if (/^\s*[{[]/.test(head.toString('utf8'))) return 'broken';
+  return /^(image|video|audio)\//i.test(contentType) ? 'unknown' : 'broken';
+}
+
+async function readHead(body: ReadableStream<Uint8Array> | null): Promise<Buffer> {
+  if (!body) return Buffer.alloc(0);
+  const reader = body.getReader();
+  const chunks: Buffer[] = [];
+  let size = 0;
+  try {
+    while (size < RECHECK_HEAD_BYTES) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(Buffer.from(value));
+      size += value.length;
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  return Buffer.concat(chunks).subarray(0, RECHECK_HEAD_BYTES);
+}
+
+/**
+ * Requests only the first bytes (`Range`); a server that ignores it is still read no further.
+ * Every hop is checked against `originHost` (the audited page's host) before it is requested;
+ * a refused hop is `'unknown'`.
+ */
+export async function recheckImage(url: string, originHost: string, fetchImpl: typeof fetch = fetch): Promise<ImageRecheck> {
+  try {
+    const final = await followRedirects(new URL(url), originHost, fetchImpl, {
+      headers: { 'User-Agent': DEFAULT_USER_AGENT, Range: `bytes=0-${RECHECK_HEAD_BYTES - 1}` },
+      timeoutMs: RECHECK_TIMEOUT_MS,
+    });
+    if (!final) return 'unknown';
+    const { response } = final;
+    const head = await readHead(response.body);
+    return classifyImageRecheck(response.status, response.headers.get('content-type') ?? '', head);
+  } catch {
+    return 'unknown';
+  }
+}
+
 function listUrls(urls: string[]): string {
   const shown = urls.slice(0, DETAIL_URL_LIMIT).join(', ');
   return urls.length > DETAIL_URL_LIMIT ? `${shown} (+${urls.length - DETAIL_URL_LIMIT} more)` : shown;
@@ -191,9 +310,13 @@ class BrokenMediaAnalyzer {
       return { imgs, media };
     });
 
-    const brokenImages = classifyBrokenImages(snapshot.imgs);
+    const { broken: brokenImages, loaded } = await confirmBrokenImages(
+      classifyBrokenImages(snapshot.imgs),
+      requests,
+      (u) => recheckImage(u, new URL(url).hostname),
+    );
     const brokenMedia = classifyBrokenMedia(snapshot.media);
-    const failedRequests = classifyFailedMediaRequests(requests, brokenImages);
+    const failedRequests = classifyFailedMediaRequests(requests, [...brokenImages, ...loaded]);
     const issues: Issue[] = [];
 
     if (brokenImages.length > 0) {

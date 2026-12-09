@@ -11,6 +11,7 @@ import {
   followHomeDomainMove,
   HOME_REDIRECT_TITLE,
   homeRedirectFinding,
+  normalizeHost,
   resolveHomeDomainMove,
   type HomeRedirect,
 } from '../lib/crawler/home-redirect';
@@ -254,7 +255,7 @@ void describe('home domain move', () => {
     const restored = await new ProgressManager(resumed.fileManager).loadProgress('brand.com', runDir);
     const findings: string[] = [];
     const resumeOpts = { origin: ORIGIN, proceed: true, saveError: (t: string) => void findings.push(t) };
-    assert.deepStrictEqual(await followHomeDomainMove(restored.results, resumeOpts, notCalled), MOVE);
+    assert.deepStrictEqual((await followHomeDomainMove(restored.results, resumeOpts, notCalled)).move, MOVE);
     assert.deepStrictEqual(findings, [], 'no second finding on resume');
 
     const stayedDir = await runAudit(false, fakeFetch(`${ORIGIN}/`));
@@ -303,5 +304,94 @@ void describe('pageLinkOrigin', () => {
     assert.strictEqual(pageLinkOrigin('https://www.brand.com/a', 'https://brand.com', aliases), 'https://brand.com');
     assert.strictEqual(pageLinkOrigin('https://other.com/a', 'https://brand.com', aliases), 'https://brand.com');
     assert.strictEqual(pageLinkOrigin('https://brand.co.uk/a', 'https://brand.com', []), 'https://brand.com');
+  });
+
+  void describe('guarded host', () => {
+    const run = async (finalUrl: string, guardedHost: string) => {
+      const results: ProgressResults = {} as ProgressResults;
+      const findings: string[] = [];
+      const opts = { origin: ORIGIN, proceed: false, guardedHost, saveError: (t: string) => void findings.push(t) };
+      const out = await followHomeDomainMove(results, opts, fakeFetch(finalUrl));
+      return { out, results, findings };
+    };
+
+    void it('guarded host: a move to another host is dropped and reported', async () => {
+      const { out, results, findings } = await run('https://www.brand.co.uk/', 'brand.com');
+      assert.strictEqual(out.move, undefined);
+      assert.deepStrictEqual(out.dropped, { to: 'https://www.brand.co.uk', guardedHost: 'brand.com' });
+      assert.strictEqual(results.homeRedirect, undefined);
+      assert.deepStrictEqual(findings, []);
+    });
+
+    void it('guarded host: a refused move reaches metadata and is kept on --proceed', async () => {
+      const REFUSED = { to: 'https://www.brand.co.uk', guardedHost: 'brand.com' };
+      const base = fs.mkdtempSync(path.join(os.tmpdir(), 'home-refused-run-'));
+      const seo = new SEOData(ORIGIN, false, false, false, 1, null, { resultsBase: base });
+      const opts = { origin: ORIGIN, proceed: false, guardedHost: 'brand.com', saveError: seo.saveError.bind(seo) };
+      await followHomeDomainMove(seo.data, opts, fakeFetch('https://www.brand.co.uk/'));
+      const pm = new ProgressManager(seo.fileManager);
+      pm.saveProgress(seo.data as unknown as ProgressResults);
+      await pm.waitForPendingFlush();
+      const runDir = seo.fileManager.resultsDir;
+
+      const { metadata, analysis } = loadArtifacts(runDir) as unknown as {
+        metadata: { homeRedirect?: HomeRedirect; homeRedirectRefused?: object };
+        analysis: { overall: string[] };
+      };
+      assert.deepStrictEqual(metadata.homeRedirectRefused, REFUSED);
+      assert.strictEqual(metadata.homeRedirect, undefined);
+      assert.ok(!analysis.overall.includes(HOME_REDIRECT_TITLE));
+
+      const resumed = new SEOData(ORIGIN, true, false, false, 1, null, { resultsBase: base });
+      const restored = await new ProgressManager(resumed.fileManager).loadProgress('brand.com', runDir);
+      assert.deepStrictEqual(restored.results.homeRedirectRefused, REFUSED);
+      assert.strictEqual(restored.results.homeRedirect, undefined);
+    });
+
+    void it('guarded host: a move to the guarded host is kept', async () => {
+      const { out, findings } = await run('https://www.brand.co.uk/', 'www.brand.co.uk');
+      assert.deepStrictEqual(out.move, { from: ORIGIN, to: 'https://www.brand.co.uk' });
+      assert.strictEqual(out.dropped, undefined);
+      assert.deepStrictEqual(findings, [HOME_REDIRECT_TITLE]);
+    });
+
+    void it('guarded host: matches despite case, trailing dot, port and IDN form', async () => {
+      for (const g of ['WWW.Brand.CO.UK.', 'www.brand.co.uk:443', 'https://www.brand.co.uk/']) {
+        assert.ok((await run('https://www.brand.co.uk/', g)).out.move, g);
+      }
+      assert.ok((await run('https://xn--bcher-kva.de/', 'bücher.de')).out.move);
+      assert.strictEqual(normalizeHost('Bücher.DE.'), 'xn--bcher-kva.de');
+    });
+
+    const resume = async (guardedHost?: string) => {
+      const results = { homeRedirect: { from: ORIGIN, to: 'https://x.example' } } as ProgressResults;
+      let fetched = 0;
+      const fetchImpl = (async () => {
+        fetched++;
+        return new Response('');
+      }) as typeof fetch;
+      const opts = { origin: ORIGIN, proceed: true, guardedHost, saveError: () => undefined };
+      const out = await followHomeDomainMove(results, opts, fetchImpl);
+      return { out, results, fetched };
+    };
+
+    void it('resume drops a restored move to an unguarded host', async () => {
+      const { out, results, fetched } = await resume('y.example');
+      assert.strictEqual(out.move, undefined);
+      assert.deepStrictEqual(out.dropped, { to: 'https://x.example', guardedHost: 'y.example' });
+      assert.strictEqual(results.homeRedirect, undefined);
+      assert.deepStrictEqual(results.homeRedirectRefused, out.dropped);
+      assert.strictEqual(fetched, 0);
+    });
+
+    void it('resume keeps the restored move without a guarded host', async () => {
+      const { out, fetched } = await resume();
+      assert.deepStrictEqual(out.move, { from: ORIGIN, to: 'https://x.example' });
+      assert.strictEqual(fetched, 0);
+    });
+
+    void it('guarded host: www. and apex do not match', async () => {
+      assert.ok((await run('https://www.brand.co.uk/', 'brand.co.uk')).out.dropped);
+    });
   });
 });

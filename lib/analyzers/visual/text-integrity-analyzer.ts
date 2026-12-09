@@ -73,26 +73,53 @@ const RAW_TAG_TAIL = new RegExp(
   `(?:^|\\s)[\\w:-]+\\s*=\\s*${ATTR_VALUE}(?:\\s+[\\w:-]+(?:\\s*=\\s*${ATTR_VALUE})?)*\\s*\\/>`,
   'g',
 );
-const OBJECT_TOKEN = /\[object Object\]/g;
-const BARE_VALUE = /^(?:undefined|NaN)$/;
-const VALUE_SLOT_BEFORE = /(?:[:=]\s*|[$€£¥]\s*|\d\s*)\b(undefined|NaN)\b/g;
-const VALUE_SLOT_AFTER = /\b(undefined|NaN)\b(?=\s*(?:%|px\b|[$€£¥]|\d))/g;
+/**
+ * A text node that is only a field value: an optional short label, then `undefined`, `NaN` or
+ * `[object Object]` with an optional currency sign or unit, and nothing else ("Price: $NaN",
+ * "Discount NaN%", "Name: undefined", a lone "undefined"). The same words inside a sentence
+ * ("value === undefined", "the function returns undefined when …") are prose about code.
+ */
+const FIELD_VALUE =
+  /^\s*(?:([\p{L}][\p{L}\d .'’&/()-]{0,29}?)(?:\s*(:)\s*|\s+))?((?:[$€£¥]\s*)?(undefined|NaN|\[object Object\])\s*(%|px\b|[$€£¥])?)\s*$/u;
+/** Labels of API documentation, where `undefined` / `NaN` are the documented values ("Returns: NaN"). */
+const DOC_LABEL =
+  /^(?:returns?|return value|return type|type|types|default|default value|value|result|output|example|e\.g\.|throws)$/i;
+/**
+ * A `{{ … }}` that the text talks about rather than shows unrendered: quoted, or next to words such
+ * as "write", "use", "variable", "tag" ("write {{ product.title }} in the template").
+ */
+const MENTION_BEFORE =
+  /(?:[`'"“‘«]\s*|\b(?:write|use|using|add|insert|type|enter|put|paste|include|output|print|render|call|like|such as|e\.g\.|syntax|tag|variable|placeholder|example|snippet|liquid|handlebars|mustache|jinja|twig|blade)\s*[:(]?\s*)$/i;
+const MENTION_AFTER =
+  /^\s*[`'"”’»)]|^\s*(?:tags?|variables?|syntax|placeholders?|expressions?|filters?|helpers?|blocks?|outputs?|prints?|renders?)\b/i;
 const LOREM = /\blorem ipsum\b/i;
 // UTF-8 bytes decoded as Latin-1/CP1252: a lead byte (Ã/Â) followed by a continuation byte, or the â€ prefix of curly quotes/dashes.
 const MOJIBAKE_PAIR = /[ÃÂ][\u0080-¿]|â€/g;
 const REPLACEMENT_CHAR = /�/g;
 
-/** Unrendered template output in one visible text node; prose mentions of `undefined`/`NaN` are not flagged. */
+/**
+ * Unrendered template output in one visible text node. `{{ … }}` counts unless it is a JSX attribute
+ * or a mention in prose; `undefined` / `NaN` / `[object Object]` count only as a whole field value
+ * (see {@link FIELD_VALUE}), never inside a sentence.
+ */
 export function findTemplateTokens(text: string): string[] {
   const found = new Set<string>();
   for (const m of text.matchAll(CURLY_TOKEN)) {
-    if (!JSX_ATTR_BEFORE.test(text.slice(0, m.index))) found.add(m[0]);
+    const before = text.slice(0, m.index);
+    const after = text.slice(m.index + m[0].length);
+    if (JSX_ATTR_BEFORE.test(before) || MENTION_BEFORE.test(before) || MENTION_AFTER.test(after)) continue;
+    found.add(m[0]);
   }
-  for (const m of text.match(OBJECT_TOKEN) ?? []) found.add(m);
-  const trimmed = text.trim();
-  if (BARE_VALUE.test(trimmed)) found.add(trimmed);
-  for (const re of [VALUE_SLOT_BEFORE, VALUE_SLOT_AFTER]) {
-    for (const m of text.matchAll(re)) found.add(m[1]!);
+  const field = FIELD_VALUE.exec(text);
+  if (field) {
+    const [, label, colon, , token, unit] = field;
+    const currency = /[$€£¥]/.test(field[3]!);
+    const standalone = !label;
+    const labelled = !!label && !!colon && !DOC_LABEL.test(label.trim());
+    // "Discount NaN%", "Total $NaN": a label without a colon still reads as a field when a unit or
+    // currency sign shows the slot was meant for a number.
+    const unitSlot = !!label && !colon && (!!unit || currency) && !DOC_LABEL.test(label.trim());
+    if (standalone || labelled || unitSlot) found.add(token!);
   }
   return [...found];
 }
@@ -134,7 +161,11 @@ const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;')
 const short = (s: string, n = 40) => (s.length > n ? `${s.slice(0, n)}…` : s);
 
 /** Box the text nodes and elements behind each text finding. Mojibake boxes only nodes containing a reported sequence. */
-export function buildTextHighlights(texts: TextSample[], mojibake: string[], clipped: ClippedSample[]): VisualHighlight[] {
+export function buildTextHighlights(
+  texts: TextSample[],
+  mojibake: string[],
+  clipped: ClippedSample[],
+): VisualHighlight[] {
   const out: VisualHighlight[] = [];
   for (const t of texts) {
     if (!t.rect) continue;
@@ -153,7 +184,10 @@ export function buildTextHighlights(texts: TextSample[], mojibake: string[], cli
 }
 
 function sampleList(items: string[]): string {
-  const shown = items.slice(0, SAMPLE_LIMIT).map((s) => `"${s}"`).join(', ');
+  const shown = items
+    .slice(0, SAMPLE_LIMIT)
+    .map((s) => `"${s}"`)
+    .join(', ');
   return items.length > SAMPLE_LIMIT ? `${shown} (+${items.length - SAMPLE_LIMIT} more)` : shown;
 }
 
@@ -165,6 +199,12 @@ class TextIntegrityAnalyzer {
           ? { x: r.left + window.scrollX, y: r.top + window.scrollY, width: r.width, height: r.height }
           : undefined;
       const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'CODE', 'PRE', 'KBD', 'SAMP', 'TEXTAREA']);
+      // Syntax-highlighted and other code-like blocks that do not use <code>/<pre>.
+      const CODE_LIKE =
+        '.highlight, .token, .hljs, [class*="code"], [class*="language-"], [class*="lang-"], [class*="syntax"], [class*="prism"], [class*="snippet"]';
+      // Only text that could be a finding pays for a style lookup.
+      const SUSPECT = /\{\{|undefined|NaN|\[object Object\]|<[A-Za-z]/;
+      const MONOSPACE = /mono|courier|consolas|menlo|monaco|fira code|source code|jetbrains/i;
       const texts: Array<{ value: string; rect?: { x: number; y: number; width: number; height: number } }> = [];
       const clipCandidates = new Set<Element>();
       const walker = document.createTreeWalker(document.body ?? document.documentElement, NodeFilter.SHOW_TEXT);
@@ -181,6 +221,9 @@ class TextIntegrityAnalyzer {
         if (skip) continue;
         const parent = node.parentElement;
         if (!parent) continue;
+        if (parent.closest(CODE_LIKE)) continue;
+        // Inline code set in a monospace font (<span class="mono">x === undefined</span>).
+        if (SUSPECT.test(value) && MONOSPACE.test(getComputedStyle(parent).fontFamily)) continue;
         const rect = parent.getBoundingClientRect();
         if (rect.width === 0 || rect.height === 0) continue;
         texts.push({ value, rect: docRect(rect) });

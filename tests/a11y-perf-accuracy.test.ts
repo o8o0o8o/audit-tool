@@ -526,3 +526,42 @@ void describe('failed media requests: tracking beacons are not visible images', 
     );
   });
 });
+
+void describe('unrendered template tokens: prose and code are not page defects', () => {
+  void it('prose about code is not flagged', async () => {
+    const { findTemplateTokens } = await import('../lib/analyzers/visual/text-integrity-analyzer');
+    for (const text of [
+      'Check whether value === undefined before reading it.',
+      'Returns: NaN',
+      'Return value: undefined',
+      'In your theme, write {{ product.title }} to show the name.',
+      'Use the {{ cart.total }} variable in the footer.',
+      'The tag "{{ shop.name }}" prints the store name.',
+      'Logging an object prints [object Object] instead of its fields.',
+    ]) {
+      assert.deepStrictEqual(findTemplateTokens(text), [], text);
+    }
+  });
+
+  void it('a value slot that shows undefined / NaN / [object Object] is still flagged', async () => {
+    const { findTemplateTokens } = await import('../lib/analyzers/visual/text-integrity-analyzer');
+    assert.deepStrictEqual(findTemplateTokens('Price: $NaN'), ['NaN']);
+    assert.deepStrictEqual(findTemplateTokens('Name:undefined'), ['undefined']);
+    assert.deepStrictEqual(findTemplateTokens('Total €NaN'), ['NaN']);
+    assert.deepStrictEqual(findTemplateTokens('Author: [object Object]'), ['[object Object]']);
+    assert.deepStrictEqual(findTemplateTokens('Hello {{ user.name }}, welcome back'), ['{{ user.name }}']);
+  });
+
+  void it('in a real page, highlighted and monospace code is skipped; a broken value slot is not', async () => {
+    const { TextIntegrityAnalyzer } = await import('../lib/analyzers/visual/text-integrity-analyzer');
+    const html = `<!doctype html><html><body>
+      <div class="highlight"><span class="token">value === undefined</span></div>
+      <div class="language-liquid">{{ product.title }}</div>
+      <p>Call <span style="font-family: Menlo, monospace">parseInt('x') // NaN</span> to see it.</p>
+      <div class="code-sample">Price: $NaN</div>
+      <dl><dt>Price</dt><dd>$NaN</dd></dl>
+    </body></html>`;
+    const r = await inBrowser(html, (page) => TextIntegrityAnalyzer.analyze(page, PAGE));
+    assert.deepStrictEqual(r.templateTokens, ['NaN']);
+  });
+});

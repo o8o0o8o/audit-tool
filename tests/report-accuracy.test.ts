@@ -12,6 +12,53 @@ import { consolidateFindings, consolidateFindingsTraced } from '../lib/phase2/co
 import { AGENTIC_SHOWN_APART, getIssueTableCounts } from '../lib/reports/sections/issues-detail';
 import { buildAuditModel } from '../lib/model/build/build-audit-model';
 import { writeFixtureRun } from './platform/helpers';
+import { buildReportMarkdown, reportScoring } from '../lib/phase2/phase2-runner';
+import type { AuditArtifacts, IssueDetail } from '../lib/phase2/types';
+
+/** Phase 2 artifacts with no pages on disk: page counts come from the manifest counters. */
+function artifactsWith(
+  details: Record<string, IssueDetail>,
+  categoryScores: Record<string, number>,
+  pages = 10,
+): AuditArtifacts {
+  return {
+    runDir: '/nonexistent/report-accuracy',
+    manifest: {
+      version: 1,
+      format: 'multi',
+      domain: 'e.com',
+      created: '2026-01-01T00:00:00.000Z',
+      progress: { processedPages: [], totalWithoutError: pages, totalWithError: 0, byError: {}, attempts: {} },
+      files: { metadata: '', analysis: '', incomingLinks: '', pageBatches: [] },
+      evidence: null,
+    },
+    analysis: {
+      overall: Object.keys(details),
+      details,
+      bySeverity: {},
+      summary: {
+        totalIssues: 0,
+        criticalCount: 0,
+        highCount: 0,
+        mediumCount: 0,
+        lowCount: 0,
+        categoryScores,
+        overallScore: 50,
+        passRate: 100,
+        quickWins: [],
+      },
+    },
+    metadata: {},
+    repoAnalysis: null,
+  };
+}
+
+/** The header line of a finding block in the Phase 2 markdown. */
+function findingHeader(md: string, title: string): string {
+  const at = md.indexOf(`### ${title}`);
+  assert.ok(at >= 0, `finding ${title} rendered`);
+  return md.slice(at).split('\n')[2] ?? '';
+}
 
 const page = (url: string, extra: Partial<PageInfo> = {}): [string, PageInfo] => [
   url,
@@ -181,5 +228,56 @@ void describe('the HTML report and the model consolidate like Phase 2', () => {
     } finally {
       run.cleanup();
     }
+  });
+});
+
+// ─── Score-impact figures re-run the formula ─────────────────────────────────
+
+const every = (n: number) => Array.from({ length: n }, (_, i) => `https://e.com/p${i}`);
+
+void describe('Phase 2 score chips and projections come from the scoring formula', () => {
+  const details: Record<string, IssueDetail> = {
+    'Missing canonical URL': { severity: 'critical', count: 10, examples: every(10) },
+    'Missing meta description': { severity: 'medium', count: 10, examples: every(10) },
+    'Render-blocking resources': { severity: 'high', count: 10, examples: every(10) },
+  };
+
+  void it('a CRITICAL on every page is worth the 50 points it costs; a warning gets no chip', () => {
+    const md = buildReportMarkdown(artifactsWith(details, { seo: 50, performance: 40 }));
+    assert.match(findingHeader(md, 'Missing canonical URL'), /\+50 pts to SEO/);
+    assert.doesNotMatch(findingHeader(md, 'Missing meta description'), /pts? to/);
+    assert.match(md, /## SEO Audit {2}— {2}SEO 50\/100 → 100/);
+  });
+
+  void it('Performance findings get no chip and no projection', () => {
+    const md = buildReportMarkdown(artifactsWith(details, { seo: 50, performance: 40 }));
+    assert.doesNotMatch(findingHeader(md, 'Render-blocking resources'), /pts? to/);
+    assert.match(md, /Performance 40\/100\n/);
+  });
+
+  void it('a finding dropped by verification no longer lowers the score the report shows', () => {
+    const md = buildReportMarkdown(
+      artifactsWith(details, { seo: 50, performance: 40 }),
+      {},
+      [],
+      new Set(['Missing canonical URL']),
+    );
+    assert.match(md, /## SEO Audit {2}— {2}SEO 100\/100\n/);
+  });
+
+  void it('a checks filter rescores SEO and Technical like the HTML report does', () => {
+    const raw: Record<string, IssueDetail> = {
+      'Missing canonical URL': { severity: 'critical', count: 10, examples: every(10) },
+      'Critical JavaScript errors detected': { severity: 'high', count: 5, examples: every(5) },
+    };
+    const artifacts = artifactsWith(raw, { seo: 50, technical: 38, performance: 40 });
+    const { categoryScores } = reportScoring(artifacts, new Set(), ['seo']);
+    const html = ScoreCalculator.calculateCategoryScores(
+      { bySeverity: NO_SEVERITY, details: { 'Missing canonical URL': raw['Missing canonical URL'] as AnalysisDetail } },
+      Object.fromEntries(every(10).map((url) => page(url))),
+    );
+    assert.equal(categoryScores?.seo, html.seo);
+    assert.equal(categoryScores?.technical, 100);
+    assert.equal(categoryScores?.performance, 40, 'per-page measurements keep their saved value');
   });
 });

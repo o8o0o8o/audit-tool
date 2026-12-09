@@ -18,19 +18,19 @@ import * as path from 'path';
 import * as zlib from 'zlib';
 import { SCORING, THRESHOLDS, isFindingKind } from '../constants';
 import type { VisualOverlays, OverlayItem, OverlayRect } from '../crawler/visual-overlay-collector';
-import { compareExamplesWorstFirst, formatBytes } from '../utils';
+import { compareExamplesWorstFirst, formatBytes, stripIssueSeverity } from '../utils';
 import { renderMarkdownToPdf } from '../reports/pdf-renderer';
 import { pdfRequested } from '../reports/pdf-policy';
-import { ScoreCalculator } from '../scoring/score-calculator';
+import { ScoreCalculator, scoredFindings, type ScoredFinding } from '../scoring/score-calculator';
 import { classifyIssue, isCataloguedErrorTier } from '../scoring/seo-catalog';
 import { nextjsOverrideFor, isNextjsAudit } from '../scoring/nextjs-recommendations';
-import type { FindingKind, FixRecommendation } from '../types';
+import type { AnalysisDetail, FindingKind, FixRecommendation } from '../types';
 import { normalizeMessage as _normalizeMessage, normalizeMessageForLookup } from '../utils/finding-id';
 import { VISUAL_FINDING_MESSAGES, categorize, isVisualFinding, type Section } from './categorize';
 import { auditTypeLabel, matchesChecks, type CheckName } from '../presets';
 import { benchmarkFor } from './benchmarks';
 import { mergeNumericVariants } from '../scoring/merge-variants';
-import { consolidateFindings, findingGroupKey } from './consolidate';
+import { consolidateFindings, consolidateFindingsTraced, findingGroupKey } from './consolidate';
 import {
   buildScoreImpact,
   sectionScoreSuffix,
@@ -73,8 +73,8 @@ export interface Phase2Options {
    *  confirmed duplicates / false positives before the final report. */
   llmVerify?: boolean;
   /** When true, strip every score from the report — the per-category header
-   *  projections (`current → ~projected`), the per-finding point chips
-   *  (`+~N pts`), and the methodology paragraph that explains them. Findings,
+   *  scores and projections (`current → projected`), the per-finding point chips
+   *  (`+N pts`), and the methodology paragraph that explains them. Findings,
    *  severities, counts and fixes are all unaffected. */
   noScore?: boolean;
   /** Report sections to render, in this order; `undefined` ⇒ every section in default order. */
@@ -416,6 +416,99 @@ function applySuppression(
     if (!suppressed.has(message)) out[message] = detail;
   }
   return out;
+}
+
+/**
+ * The raw finding titles behind each prepared finding: numeric variants merged
+ * into it, then duplicates folded into it. The variant merge is re-run on index
+ * markers (each raw finding's only example is its index), so the grouping is
+ * the merge's own.
+ */
+export function preparedSources(raw: Record<string, IssueDetail>): Record<string, string[]> {
+  const keys = Object.keys(raw);
+  const markers = Object.fromEntries(
+    keys.map((k, i) => [k, { severity: raw[k].severity, count: 0, examples: [`#${i}`] }]),
+  );
+  const byVariant: Record<string, string[]> = {};
+  for (const [merged, d] of Object.entries(mergeNumericVariants(markers))) {
+    byVariant[merged] = (d.examples ?? []).map((e) => keys[Number(e.slice(1))]);
+  }
+  const { sources } = consolidateFindingsTraced(mergeNumericVariants(raw));
+  return Object.fromEntries(
+    Object.entries(sources).map(([k, merged]) => [k, merged.flatMap((m) => byVariant[m] ?? [m])]),
+  );
+}
+
+/** What the report's score figures are computed from. */
+export interface ReportScoring {
+  /** The category scores the report shows. */
+  categoryScores: Record<string, number> | undefined;
+  /** Error-tier SEO / Technical raw findings those scores count, with their factors. */
+  scored: ScoredFinding[];
+  /** Prepared finding → raw finding titles. */
+  sources: Record<string, string[]>;
+}
+
+/**
+ * The scores of the findings this report keeps. The run's saved scores count
+ * every finding; with a checks filter, or findings dropped by a verification
+ * pass, SEO and Technical (the scores built from findings) are recomputed from
+ * the raw findings that remain, so the report never scores a finding it does
+ * not show. The checks filter matches the HTML report's, raw finding by raw
+ * finding, so both reports show the same scores. Performance, Accessibility and
+ * Security are per-page measurements and keep their saved values.
+ */
+export function reportScoring(
+  artifacts: AuditArtifacts,
+  suppressed: ReadonlySet<string>,
+  checks?: readonly CheckName[],
+): ReportScoring {
+  const raw = artifacts.analysis.details ?? {};
+  const sources = preparedSources(raw);
+  const dropped = new Set([...suppressed].flatMap((m) => sources[m] ?? [m]));
+  const keep = (title: string) =>
+    !dropped.has(title) && (!checks || matchesChecks(title, categorize(title, raw[title]?.kind), checks));
+  const details = Object.fromEntries(Object.entries(raw).filter(([title]) => keep(title)));
+  const bySeverity = Object.fromEntries(
+    Object.entries(artifacts.analysis.bySeverity ?? {}).map(([sev, list]) => [
+      sev,
+      (list ?? []).filter((labelled) => keep(stripIssueSeverity(labelled))),
+    ]),
+  );
+  const totalPages = Math.max(1, crawlCounts(artifacts).crawled);
+  const scored = scoredFindings(
+    { bySeverity, details: details as unknown as Record<string, AnalysisDetail> },
+    totalPages,
+  );
+  const saved = artifacts.analysis.summary?.categoryScores;
+  if (!saved || (!checks && dropped.size === 0)) return { categoryScores: saved, scored, sources };
+  const score = (cat: 'seo' | 'technical') =>
+    Math.round(100 * scored.filter((f) => f.category === cat).reduce((p, f) => p * f.factor, 1));
+  return { categoryScores: { ...saved, seo: score('seo'), technical: score('technical') }, scored, sources };
+}
+
+/**
+ * Section score projections and per-finding points for the report: the scoring
+ * formula re-run without the findings concerned (`buildScoreImpact`). Each
+ * category's projection leaves out the findings listed in the section that owns
+ * it; Technical has no such section, so its own section's findings are used.
+ */
+function buildReportScoreImpact(
+  artifacts: AuditArtifacts,
+  details: Record<string, IssueDetail>,
+  buckets: Record<Section, Array<[string, IssueDetail]>>,
+  suppressed: ReadonlySet<string>,
+  checks?: readonly CheckName[],
+): ScoreImpact {
+  const { categoryScores, scored, sources } = reportScoring(artifacts, suppressed, checks);
+  const sectionFindings: Partial<Record<ScoredCategory, string[]>> = {
+    technical: buckets.technical.map(([m]) => m),
+  };
+  for (const [section, cat] of Object.entries(SECTION_HOME_CATEGORY) as Array<[Section, ScoredCategory]>) {
+    sectionFindings[cat] = buckets[section].map(([m]) => m);
+  }
+  const reportSources = Object.fromEntries(Object.keys(details).map((m) => [m, sources[m] ?? [m]]));
+  return buildScoreImpact({ categoryScores, scored, sources: reportSources, sectionFindings });
 }
 
 /** Prepared details with verification suppression already applied. Exported
@@ -823,7 +916,7 @@ function buildPurpose(artifacts: AuditArtifacts, noScore = false): string {
   // gone, so the paragraph explaining them would dangle — drop it.
   if (!noScore) {
     lines.push(
-      'Each category section header shows the current 0–100 score and, where there is room to improve, the score we would expect once that category’s issues are addressed across the site (`current → ~projected`). Because a category’s findings can appear in more than one section, the projection is shown once — on the section that owns the score — while individual findings everywhere carry the rough number of points fixing them recovers in their category (`+~N pts`). These projections are estimates — the `~` is deliberate: SEO and Technical scores are direct functions of the findings, while Performance, Accessibility and Security derive from measured per-page signals (Core Web Vitals, axe-core, security headers), so a per-finding figure approximates resolving the class of problem it represents.',
+      'Each category section header shows the current 0–100 score. The SEO header also shows the score we would expect once every issue in that section that counts toward it is fixed (`current → projected`), and each finding that counts toward the SEO or Technical score shows the points fixing it is worth (`+N pts`). Both are worked out with the scoring formula below, leaving those findings out. Issues compound, so fixing several is worth more than the sum of their points. Performance, Accessibility and Security are averages of measurements taken on each page (Core Web Vitals, accessibility scans, security headers); fixing one finding has no exact point value there, so those findings show none.',
       '',
       scoringRulesMarkdown(),
       '',
@@ -1432,12 +1525,11 @@ export function buildReportMarkdown(
     buckets,
     anomalies.filter((a) => matchesChecks(a.title, a.section, selection.checks)),
   );
-  // Score-impact model: ties every category section and finding to the score it
-  // moves. Built from the same prepared details the sections render, so the
-  // annotations and the findings can never disagree. With --no-score we leave it
-  // undefined, which suppresses both the section header projections and the
-  // per-finding point chips downstream.
-  const impact = noScore ? undefined : buildScoreImpact(artifacts.analysis.summary?.categoryScores, details);
+  // Score-impact model: the scoring formula re-run on the findings this report
+  // keeps, so the header projections and the per-finding points agree with the
+  // scores. With --no-score we leave it undefined, which suppresses both the
+  // section header projections and the per-finding point chips downstream.
+  const impact = noScore ? undefined : buildReportScoreImpact(artifacts, details, buckets, suppressed, selection.checks);
   // Screenshot evidence — index the sampled-page captures so findings can embed
   // them. `embedded` is mutated as sections render (deterministic traversal) so
   // each unique page's screenshots appear once across the whole report.

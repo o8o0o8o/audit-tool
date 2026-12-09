@@ -34,7 +34,7 @@ import type {
 } from './crawler-types';
 
 import { SEVERITY, THRESHOLDS, VIEWPORT, CRAWL_SETTINGS, DEFAULT_USER_AGENT } from '../constants';
-import { analyzeUrlStructure, normalizeUrlForComparison, responseHeaderMap } from '../utils';
+import { analyzeUrlStructure, isSameSite, normalizeUrlForComparison, responseHeaderMap } from '../utils';
 import { orgDomain } from '../analyzers/site-checks/site-checks-types';
 import { computeContentHash } from '../utils/content-hash';
 import { escapeHtml } from '../reports/html-utils';
@@ -126,7 +126,6 @@ import { PageAttempt } from './page-attempt';
 
 import type { FindingKind, Issue } from '../types';
 
-/** Same host, ignoring a leading `www.`. */
 /** Same organisation (registrable domain): another subdomain of the site, or of a domain the homepage moved to, counts. */
 export function sameOrganisation(target: string, origin: string, aliases: readonly string[] = []): boolean {
   try {
@@ -134,16 +133,6 @@ export function sameOrganisation(target: string, origin: string, aliases: readon
     return [origin, ...aliases].some((site) => orgDomain(new URL(site).hostname) === org);
   } catch {
     return true;
-  }
-}
-
-function isSameSite(target: string, origin: string, aliases: readonly string[] = []): boolean {
-  try {
-    const strip = (h: string) => h.replace(/^www\./, '');
-    const host = strip(new URL(target).hostname);
-    return [origin, ...aliases].some((site) => strip(new URL(site).hostname) === host);
-  } catch {
-    return false;
   }
 }
 

@@ -38,6 +38,7 @@ import {
   truncateText,
   getPaginationSeriesKey,
   normalizeUrlForComparison,
+  isSameSite,
 } from '../utils';
 import { escapeHtml } from '../reports/html-utils';
 import type { ChromePage } from '../types';
@@ -548,6 +549,26 @@ export function processRedirects(
 }
 
 /**
+ * The address an `<a href>` on `pageUrl` points to when it is a page of this site, else null.
+ * The href is resolved against the page, so relative links (`d/`, `?page=2`, `../x`) count. The
+ * site is the origin's host with or without `www.`; a link to the other variant of the page's own
+ * host is put on the page's host, so it is crawled, and counted as an incoming link, as the page it
+ * names (the host root-relative links already resolve to).
+ */
+export function internalLinkUrl(href: string, pageUrl: string, origin: string): string | null {
+  try {
+    const link = new URL(href, pageUrl);
+    if (link.protocol !== 'http:' && link.protocol !== 'https:') return null;
+    if (!isSameSite(link.href, origin)) return null;
+    const pageHost = new URL(pageUrl).hostname;
+    if (isSameSite(link.href, pageUrl)) link.hostname = pageHost;
+    return link.href;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Collect links from page
  */
 export function collectLinks(
@@ -603,19 +624,10 @@ export function collectLinks(
       }
     }
 
-    const isInternal = href?.startsWith(origin) || href?.startsWith('/');
+    const fullHref = internalLinkUrl(href, url, origin);
+    const isInternal = fullHref !== null;
 
-    if (isInternal) {
-      let fullHref = href;
-      if (href?.startsWith('/')) {
-        try {
-          const baseUrl = new URL(url);
-          fullHref = `${baseUrl.protocol}//${baseUrl.host}${href}`;
-        } catch {
-          continue;
-        }
-      }
-
+    if (fullHref !== null) {
       // Check HTTPS consistency
       if (origin.startsWith('https://') && fullHref?.startsWith('http://')) {
         httpLinksCount++;

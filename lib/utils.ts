@@ -458,6 +458,19 @@ function stripWww(hostname: string): string {
 }
 
 /**
+ * Same site: the target's host equals the origin's host (or one of the aliases' hosts), ignoring a
+ * leading `www.`. False when a URL cannot be parsed.
+ */
+function isSameSite(target: string, origin: string, aliases: readonly string[] = []): boolean {
+  try {
+    const host = stripWww(new URL(target).hostname);
+    return [origin, ...aliases].some((site) => stripWww(new URL(site).hostname) === host);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Check if two URLs belong to the same domain (ignoring www prefix).
  */
 function isSameDomain(url1: string, url2: string): boolean {
@@ -1356,6 +1369,7 @@ export {
   formatBytes,
   calculateDaysDiff,
   isInternalLink,
+  isSameSite,
   getOrigin,
   statAvg,
   statPercentile,

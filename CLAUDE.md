@@ -531,6 +531,7 @@ Site-wide, fetched once per audit (`favicon-manifest-validator.ts`); timeouts, n
 
 - Outbound/external links are checked with a browser user agent: HEAD, confirmed with GET on any error, redirects followed (`lib/utils/link-status.ts`). Only 404/410 and persistent 5xx are broken; 401/403/405/429/999 etc. are "blocked" (bot protection), kept in `blocked`, never reported as broken
 - A link's accessible name is its text, then `aria-label`, then a contained image's `alt`
+- A link is internal when its href, resolved against the page (so `d/` and `?page=2` count), is on the site's host with or without `www.`; a link to the other `www.` variant is crawled and counted as an incoming link on the page's own host, and is not an outbound link
 - Internal links point to a missing page (HIGH): a crawled page answering 404/410 that working pages link to, grouped by path
 - Open-redirect checks only same-site links (third-party share intents are ignored)
 

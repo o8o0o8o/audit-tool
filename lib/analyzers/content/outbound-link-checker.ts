@@ -5,7 +5,7 @@
  */
 
 import { SEVERITY } from '../../constants';
-import { getHostname, shortenUrl } from '../../utils';
+import { getHostname, isSameSite, shortenUrl } from '../../utils';
 import type { Issue, PageInfo } from '../../types';
 import { LINK_CHECK_HEADERS, classifyLinkStatus, needsGetRetry, stripFragment } from '../../utils/link-status';
 import * as https from 'https';
@@ -60,7 +60,8 @@ class OutboundLinkChecker {
       if (!href) continue;
       try {
         const linkUrl = new URL(href, url);
-        if (linkUrl.hostname !== originHost && (linkUrl.protocol === 'http:' || linkUrl.protocol === 'https:')) {
+        // The site's own pages, on its host with or without `www.`, are not outbound links.
+        if (!isSameSite(linkUrl.href, origin) && (linkUrl.protocol === 'http:' || linkUrl.protocol === 'https:')) {
           externalLinks.push(stripFragment(linkUrl.href));
         }
       } catch {

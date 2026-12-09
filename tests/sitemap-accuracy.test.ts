@@ -8,6 +8,7 @@ import { pagesMissingFromSitemap } from '../lib/orchestrators/audit-orchestrator
 import { buildSitemapUnreadBanner } from '../lib/phase2/phase2-runner';
 import { getExecutiveSummary } from '../lib/reports/sections/executive-summary';
 import { isPartialCrawl } from '../lib/crawler/page-cap';
+import { ErrorAggregator } from '../lib/utils/error-aggregator';
 import { isSitemapIncomplete, sitemapUnreadNotice } from '../lib/utils/sitemap-facts';
 import type { AuditArtifacts } from '../lib/phase2/types';
 import type { PageInfo } from '../lib/types';
@@ -211,5 +212,60 @@ void describe('HTML report run notice for an unread sitemap', () => {
 
   void it('shows nothing when every sitemap was read', () => {
     assert.doesNotMatch(getExecutiveSummary(data({ urls: {}, total: 1 })), /Sitemap not fully read/);
+  });
+});
+
+void describe('"Pages in sitemap are marked noindex" and soft 404s', () => {
+  const sitemap = { 'https://e.com/gone': true, 'https://e.com/real': true };
+  const noindexPage = (soft404: boolean) =>
+    ({
+      status: 200,
+      indexability: {
+        isIndexable: false,
+        hasNoindexTag: true,
+        blockingFactors: ['Meta robots: noindex'],
+        statusCode: 200,
+      },
+      ...(soft404 ? { soft404: { isSoft404: true } } : {}),
+    }) as unknown as PageInfo;
+
+  void it('does not report a soft 404 that carries noindex (that is correct for an error page)', () => {
+    const r = IndexabilityValidator.validateIndexabilityCrawlability(
+      { 'https://e.com/gone': noindexPage(true), 'https://e.com/real': noindexPage(false) },
+      sitemap,
+    );
+    const finding = r.issues.find((i) => i.message === 'Pages in sitemap are marked noindex');
+    assert.ok(finding);
+    assert.strictEqual(finding.pages, 1);
+    assert.doesNotMatch(finding.detail ?? '', /e\.com\/gone/);
+  });
+
+  void it('the defective-page cleanup takes out every page a removed site-wide example stood for', () => {
+    const agg = new ErrorAggregator();
+    const urls = ['https://e.com/a', 'https://e.com/b', 'https://e.com/c'];
+    const list = urls.map((u) => `<li><a href="${u}">${u}</a></li>`).join('');
+    agg.addError('Pages in sitemap are marked noindex', `3 page(s) …:<ul>${list}</ul>`, 'critical', undefined, 3);
+    agg.suppressExamplesByUrl(new Set(['https://e.com/a']));
+    // The only example (all three pages) is gone, so nothing is left to report.
+    assert.strictEqual(agg.getData().details['Pages in sitemap are marked noindex'], undefined);
+  });
+
+  void it('keeps per-page examples counting one page each, and the site-wide record in step', () => {
+    const agg = new ErrorAggregator();
+    agg.addError('X', 'on https://e.com/a', 'low');
+    agg.addError('X', 'on https://e.com/b', 'low');
+    agg.addError(
+      'X',
+      '2 page(s): <a href="https://e.com/c">c</a> <a href="https://e.com/d">d</a>',
+      'low',
+      undefined,
+      2,
+    );
+    agg.addError('X', '1 page(s): <a href="https://e.com/e">e</a>', 'low', undefined, 1);
+    assert.strictEqual(agg.getData().details.X.count, 5);
+    agg.suppressExamplesByUrl(new Set(['https://e.com/a', 'https://e.com/c']));
+    const d = agg.getData().details.X;
+    assert.strictEqual(d.count, 2);
+    assert.deepStrictEqual(d.siteReach, { count: 1, examples: ['1 page(s): <a href="https://e.com/e">e</a>'] });
   });
 });

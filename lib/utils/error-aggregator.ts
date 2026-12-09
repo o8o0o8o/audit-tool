@@ -37,6 +37,19 @@ function exampleCitesUrl(example: string, urls: Set<string>): boolean {
 }
 
 /**
+ * Pages one example of a finding stands for: a per-page example is one page; an example added by
+ * a site-wide entry with a page count (`siteReach`) stands for that count — the whole recorded
+ * reach when it is the only such example, else the pages it links to.
+ */
+function examplePages(detail: { siteReach?: { count: number; examples: string[] } }, example: string): number {
+  const reach = detail.siteReach;
+  if (!reach?.examples.includes(example)) return 1;
+  if (reach.examples.length === 1) return Math.max(1, reach.count);
+  const linked = new Set(example.match(/href="[^"]+"/g) ?? []);
+  return Math.max(1, linked.size);
+}
+
+/**
  * Per-page findings that describe one site-level fact: a response header or server setting, the
  * site's PWA setup, cookies, or a form/footer/script shared by every page through the template.
  */
@@ -296,11 +309,11 @@ class ErrorAggregator {
    * stops inflating the occurrence counts of unrelated findings — adding a
    * canonical/alt/etc. to a page that should not exist is never the fix.
    *
-   * Count is reduced by the number of removed examples, floored at the
-   * surviving example count: a non-truncated finding lands on an exact count, a
-   * truncated one is corrected by at least what we observed. A finding left with
-   * no examples and a zeroed count is dropped entirely (severity tally adjusted),
-   * so a finding that was ONLY these phantom pages disappears.
+   * Count is reduced by the pages the removed examples stood for (`examplePages`:
+   * one, or a site-wide entry's page count), floored at the surviving example
+   * count. A finding left with no examples is dropped entirely (severity tally
+   * adjusted) unless its examples were truncated — then other occurrences remain
+   * that no example shows.
    *
    * @returns the number of example entries removed across all findings.
    */
@@ -310,13 +323,29 @@ class ErrorAggregator {
     for (const [key, detail] of Object.entries(this.#analysis.details)) {
       if (keepKey(key)) continue;
       if (!Array.isArray(detail.examples) || detail.examples.length === 0) continue;
-      const kept = detail.examples.filter((ex) => !exampleCitesUrl(ex, urls));
+      const kept: string[] = [];
+      let removedPages = 0;
+      for (const example of detail.examples) {
+        if (!exampleCitesUrl(example, urls)) {
+          kept.push(example);
+          continue;
+        }
+        const pages = examplePages(detail, example);
+        removedPages += pages;
+        // Keep the site-wide record in step, so a resumed run takes out only what is left.
+        const reach = detail.siteReach;
+        const i = reach ? reach.examples.indexOf(example) : -1;
+        if (reach && i >= 0) {
+          reach.examples.splice(i, 1);
+          reach.count = Math.max(0, reach.count - pages);
+        }
+      }
       const removed = detail.examples.length - kept.length;
       if (removed === 0) continue;
       removedTotal += removed;
       detail.examples = kept;
-      detail.count = Math.max((detail.count ?? kept.length) - removed, kept.length);
-      if (kept.length === 0 && detail.count === 0) this.#dropFinding(key, detail.severity);
+      detail.count = Math.max((detail.count ?? kept.length) - removedPages, kept.length);
+      if (kept.length === 0 && (detail.count === 0 || !detail.truncated)) this.#dropFinding(key, detail.severity);
     }
     return removedTotal;
   }

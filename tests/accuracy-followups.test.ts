@@ -414,3 +414,55 @@ void describe('review round 7 fixes', () => {
     assert.ok(!kept.examples.some((e) => e.includes('https://s.com/q')));
   });
 });
+
+void describe('review round 8 fixes', () => {
+  void it('a click error from the site’s own build on a site-builder CDN is still blamed', async () => {
+    const { clickErrors } = await import('../lib/analyzers/visual/interaction-probe');
+    const records = [
+      {
+        message: 'TypeError: x is undefined',
+        file: 'https://cdn.prod.website-files.com/64ab/js/site.js',
+        inClick: false,
+      },
+    ];
+    assert.strictEqual(clickErrors(records, 'https://www.acme.com/').length, 1);
+  });
+
+  void it('the language version standing for its group does not depend on crawl order', async () => {
+    const { DuplicateChecker } = await import('../lib/analyzers/site-wide/duplicate-checker');
+    const O = 'https://s.com';
+    const alts = [
+      { hreflang: 'en', href: `${O}/en/pricing` },
+      { hreflang: 'de', href: `${O}/de/pricing` },
+    ];
+    const page = (url: string) => ({ url, status: 200, title: 'Pricing', alternates: alts }) as unknown as PageInfo;
+    const other = { url: `${O}/plans`, status: 200, title: 'Pricing' } as unknown as PageInfo;
+    const a = DuplicateChecker.checkDuplicates({
+      [`${O}/en/pricing`]: page(`${O}/en/pricing`),
+      [`${O}/de/pricing`]: page(`${O}/de/pricing`),
+      [`${O}/plans`]: other,
+    });
+    const b = DuplicateChecker.checkDuplicates({
+      [`${O}/plans`]: other,
+      [`${O}/de/pricing`]: page(`${O}/de/pricing`),
+      [`${O}/en/pricing`]: page(`${O}/en/pricing`),
+    });
+    assert.deepStrictEqual(
+      a.issues.map((i) => i.detail),
+      b.issues.map((i) => i.detail),
+    );
+  });
+
+  void it('a vendor’s own site and its asset hosts are one organisation; tenants are not', async () => {
+    const { orgDomain } = await import('../lib/analyzers/site-checks/site-checks-types');
+    assert.strictEqual(orgDomain('www.squarespace.com'), orgDomain('static1.squarespace.com'));
+    assert.strictEqual(orgDomain('www.vercel.app'), 'vercel.app');
+    assert.notStrictEqual(orgDomain('a.vercel.app'), orgDomain('b.vercel.app'));
+  });
+
+  void it('prose ending in "returns: undefined" is not a template token', async () => {
+    const { findTemplateTokens } = await import('../lib/analyzers/visual/text-integrity-analyzer');
+    assert.deepStrictEqual(findTemplateTokens('In JavaScript, typeof x returns: undefined'), []);
+    assert.deepStrictEqual(findTemplateTokens('Order total: NaN'), ['NaN']);
+  });
+});

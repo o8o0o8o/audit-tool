@@ -16,7 +16,7 @@ import { SEVERITY } from '../../constants';
 import type { ChromePage, Issue } from '../../types';
 import { collectLayoutSnapshot, desktopHighlights, evaluateDesktopLayout } from './layout-integrity-analyzer';
 import { captureVisualShots, saveVisualShot, type VisualShot } from '../../crawler/visual-shot-capture';
-import { orgDomain } from '../site-checks/site-checks-types';
+import { isFirstPartyCode } from '../performance/code-coverage-analyzer';
 
 export const MENU_DEAD_MESSAGE = 'Menu button does not open a menu';
 export const CONTROL_DEAD_MESSAGE = 'Control does not respond to a click';
@@ -111,12 +111,14 @@ export const errorKey = (e: string) =>
 const STACK_URL = /\b(https?:\/\/[^\s)'"]+?):\d+(?::\d+)?/;
 
 /** Same registrable domain as the page; an error from inline code names the page itself. */
+/** The site's own script: its domain, or a site builder's CDN serving its build (`isFirstPartyCode`). */
 function isFirstPartyScript(file: string, pageUrl: string): boolean {
   try {
-    return orgDomain(new URL(file).hostname) === orgDomain(new URL(pageUrl).hostname);
+    new URL(file);
   } catch {
     return false;
   }
+  return isFirstPartyCode(file, pageUrl);
 }
 
 /**

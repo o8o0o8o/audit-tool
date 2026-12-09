@@ -142,12 +142,13 @@ const OBJECT_TOKEN = /\[object Object\]/;
 const OBJECT_MENTION_BEFORE =
   /(?:[`'"“‘«]\s*|\b(?:prints?|printing|printed|shows?|showing|shown|displays?|displaying|outputs?|returns?|logs?|logging|logged|get|gets|getting|see|seeing|becomes?|turns? into|like|e\.g\.|as)\s*:?\s*)$/i;
 /**
- * `$NaN` / `€undefined` anywhere, or `Label: NaN` followed by at most one short word or a
+ * `$NaN` / `€undefined` anywhere, or a text that is a short label (one to three words) and
+ * `: NaN` followed by at most one short word or a
  * `/unit` ("Total: NaN items", "Price: $NaN/mo"). Groups: 1 the currency-led token; 2 the
  * label and 3 the token of the labelled form.
  */
 const VALUE_SLOT =
-  /(?:[$€£¥]\s*(NaN|undefined)\b|(?:^|[\s(])([\p{L}][\p{L}\d .'’&-]{0,29}?)\s*:\s*(?:[$€£¥]\s*)?(NaN|undefined)(?:\s*\/\s*\p{L}{1,6}|\s+\p{L}{1,12})?\s*$)/u;
+  /(?:[$€£¥]\s*(NaN|undefined)\b|^\s*([\p{L}][\p{L}\d'’&-]*(?:\s+[\p{L}\d'’&-]+){0,2})\s*:\s*(?:[$€£¥]\s*)?(NaN|undefined)(?:\s*\/\s*\p{L}{1,6}|\s+\p{L}{1,12})?\s*$)/u;
 
 /** HTML/JSX element markup that reached the page as visible text (escaped, not rendered). */
 export function findRawMarkup(text: string): string[] {

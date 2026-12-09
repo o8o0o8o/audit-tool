@@ -39,6 +39,8 @@ function listPageNumber(url: string): number {
   return 0;
 }
 
+const byCodePoint = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
 /**
  * Site-wide Duplicate Checker
  * Analyzes all pages to detect duplicate titles and meta descriptions.
@@ -68,8 +70,9 @@ class DuplicateChecker {
     const descriptionSeen: Record<string, Set<string>> = {};
     const languageGroupOf = languageVersionGroups(allPages);
 
-    // Build maps of titles and descriptions
-    for (const url in allPages) {
+    // Build maps of titles and descriptions. URLs in a fixed order: pages are stored in the
+    // order concurrent loads finish, and the first version of a language group stands for it.
+    for (const url of Object.keys(allPages).sort(byCodePoint)) {
       const page = allPages[url];
       if (duplicateExclusionReason(url, page)) continue;
 

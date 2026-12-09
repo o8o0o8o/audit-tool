@@ -185,7 +185,7 @@ class AccessibilityAnalyzer {
         }
         return false;
       };
-      /** Input types named by their value or alt text: they need no label. */
+      /** Input types named by their value or alt text, not a <label>. */
       const BUTTON_INPUTS = ['submit', 'button', 'reset', 'image'];
 
       // Check language attribute
@@ -244,10 +244,19 @@ class AccessibilityAnalyzer {
       // named by their value or alt; fields no visitor meets (hidden, honeypots) are skipped.
       const inputs = document.querySelectorAll('input:not([type="hidden"]), select, textarea');
       for (const input of inputs) {
-        if (input.tagName === 'INPUT' && BUTTON_INPUTS.includes((input as HTMLInputElement).type)) continue;
         if (unseenField(input)) continue;
+        const type = (input as HTMLInputElement).type;
+        const buttonLike = input.tagName === 'INPUT' && BUTTON_INPUTS.includes(type);
         const labels = Array.from((input as HTMLInputElement).labels ?? []);
+        // A button-like input is named by its own text: `value` (submit/reset have a
+        // default label), or `alt` for an image button.
+        const ownText =
+          buttonLike &&
+          (type === 'image'
+            ? filled(input.getAttribute('alt'))
+            : type === 'submit' || type === 'reset' || filled(input.getAttribute('value')));
         const named =
+          ownText ||
           labels.some((l) => hasName(l)) ||
           filled(input.getAttribute('aria-label')) ||
           labelledBy(input) ||

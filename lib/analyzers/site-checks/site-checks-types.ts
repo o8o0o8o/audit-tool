@@ -111,11 +111,12 @@ const SECOND_LEVEL_SUFFIXES = /^(?:co|com|net|org|gov|edu|ac|or|ne|go|gob|nic|mi
 /**
  * Hosting suffixes under which every tenant is a separate site (the private part of the
  * public-suffix list): `mysite.vercel.app` and `other.vercel.app` are not one organisation.
+ * Only suffixes whose subdomains are customer sites: a vendor whose apex is also its own
+ * website with asset subdomains (squarespace.com, wordpress.com) is not listed.
  */
 const SHARED_HOSTING_SUFFIXES = [
   'vercel.app',
   'netlify.app',
-  'netlify.com',
   'github.io',
   'gitlab.io',
   'herokuapp.com',
@@ -134,10 +135,7 @@ const SHARED_HOSTING_SUFFIXES = [
   'myshopify.com',
   'webflow.io',
   'wixsite.com',
-  'squarespace.com',
   'blogspot.com',
-  'wordpress.com',
-  'wpengine.com',
   'wpenginepowered.com',
   'framer.app',
   'framer.website',
@@ -162,7 +160,7 @@ export function orgDomain(host: string): string {
       .slice(0, -shared.length - 1)
       .split('.')
       .pop();
-    return tenant ? `${tenant}.${shared}` : h;
+    return tenant && tenant !== 'www' ? `${tenant}.${shared}` : shared;
   }
   const labels = h.split('.');
   if (labels.length <= 2) return labels.join('.');

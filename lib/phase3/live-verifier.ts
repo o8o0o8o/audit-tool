@@ -1172,9 +1172,11 @@ async function captureOne(
       selfPostGetForms: dom.selfPostGetForms,
       // The analyzer reads the served HTML (scripts a tag manager injects are not the page's
       // markup); so does this check when the document body is available.
-      scriptsNoSri: (servedHtml ? servedScriptsWithoutIntegrity(servedHtml, url) : dom.scriptsWithoutIntegrity).filter(
-        (src) => needsSri(src, url),
-      ).length,
+      // Resolved and judged against the URL the page was served from (after redirects).
+      scriptsNoSri: (servedHtml
+        ? servedScriptsWithoutIntegrity(servedHtml, finalUrl)
+        : dom.scriptsWithoutIntegrity
+      ).filter((src) => needsSri(src, finalUrl)).length,
       maxChildren: dom.maxChildren,
       jpgPngImages: dom.jpgPngImages,
       modernImages: dom.modernImages,

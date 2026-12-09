@@ -322,10 +322,10 @@ class CodeCoverageAnalyzer {
 
     // The site's own biggest unused files, taken before the top-10 cut below (third-party
     // files can fill all ten slots on a tag-heavy page).
-    const ownFilesAll = [...info.js.files, ...info.css.files]
-      .filter((f) => isFirstPartyCode(f.url, url))
-      .sort((a, b) => b.unused - a.unused)
-      .slice(0, 5);
+    const byUnused = (a: { unused: number }, b: { unused: number }) => b.unused - a.unused;
+    const ownJsFiles = info.js.files.filter((f) => isFirstPartyCode(f.url, url)).sort(byUnused);
+    const ownCssFiles = info.css.files.filter((f) => isFirstPartyCode(f.url, url)).sort(byUnused);
+    const ownFilesAll = [...ownJsFiles, ...ownCssFiles].sort(byUnused).slice(0, 5);
 
     // Sort files by unused bytes
     info.js.files.sort((a, b) => b.unused - a.unused);
@@ -373,7 +373,7 @@ class CodeCoverageAnalyzer {
 
     // Report issues with top offending files for actionable insights
     if (!largeUnused && ownJsRatio > 70 && firstPartyJsTotal > THRESHOLDS.INLINE_JS_SIZE_WARNING) {
-      const topFiles = info.js.files.filter((f) => isFirstPartyCode(f.url, url)).slice(0, 3);
+      const topFiles = ownJsFiles.slice(0, 3);
       const fileList =
         topFiles.length > 0
           ? '<br>Top unused scripts:<ul style="margin:4px 0;">' +
@@ -393,7 +393,7 @@ class CodeCoverageAnalyzer {
     }
 
     if (!largeUnused && ownCssRatio > 80 && firstPartyCssTotal > 20000) {
-      const topCssFiles = info.css.files.filter((f) => isFirstPartyCode(f.url, url)).slice(0, 3);
+      const topCssFiles = ownCssFiles.slice(0, 3);
       const cssFileList =
         topCssFiles.length > 0
           ? '<br>Top unused stylesheets:<ul style="margin:4px 0;">' +

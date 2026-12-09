@@ -216,7 +216,9 @@ class KeywordCannibalisationAnalyzer {
     const h1Keywords = new Map<string, H1ConflictPage[]>(); // keyword -> [urls]
     const topicClusters = new Map<string, string[]>(); // topic -> [urls]
 
-    for (const [url, page] of Object.entries(pages)) {
+    // In a fixed URL order: the first page of a language group stands for it, and pages are
+    // stored in the order concurrent loads finish.
+    for (const [url, page] of Object.entries(pages).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
       // Skip error pages
       if (page.status !== 200) continue;
       // Skip redirect sources (e.g. trailing-slash twin /x → /x/): they hold the

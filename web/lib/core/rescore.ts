@@ -18,7 +18,15 @@ import type { FileStore } from '../platform/types';
 import { repoRootFrom } from '../platform/local/dispatcher';
 import { materialize } from './render-report';
 
-const SCORING_SOURCES = ['lib/scoring', 'lib/constants.ts', 'lib/utils.ts', 'scripts/score-run.ts'];
+// classifyIssue (lib/scoring) reads the agentic and visual finding matchers, so they are scoring code too.
+const SCORING_SOURCES = [
+  'lib/scoring',
+  'lib/constants.ts',
+  'lib/utils.ts',
+  'lib/phase2/categorize.ts',
+  'lib/analyzers/agentic/agentic-checks.ts',
+  'scripts/score-run.ts',
+];
 let cache: { at: number; root: string; value: string } | null = null;
 
 function walk(p: string, out: string[]): void {
@@ -77,7 +85,8 @@ const needsScoring = (version: string) =>
   );
 
 interface Scored {
-  overallScore: number;
+  /** Absent when the run has no score (no page loaded). */
+  overallScore?: number;
   categoryScores: Record<string, number>;
   performanceSource?: string;
 }
@@ -158,10 +167,14 @@ async function scoreOne(
       ),
     );
     const scored = JSON.parse(out.trim().split('\n').pop() ?? '{}') as Scored;
-    if (typeof scored.overallScore !== 'number') throw new Error('score-run printed no scores');
+    if (typeof scored.categoryScores !== 'object' || scored.categoryScores === null) {
+      throw new Error('score-run printed no scores');
+    }
     const blocked = quality?.state === 'blocked';
+    // No page loaded: the run has no score at all (no overall, no categories), stored as null.
+    const overall = typeof scored.overallScore === 'number' ? scored.overallScore : null;
     const rows = [
-      { category: 'overall', score: blocked ? null : scored.overallScore, source: null },
+      { category: 'overall', score: blocked ? null : overall, source: null },
       ...Object.entries(scored.categoryScores ?? {}).map(([category, score]) => ({
         category,
         score: blocked ? null : Math.round(score),

@@ -214,7 +214,7 @@ function printAuditSummary(results: AuditResultsExtended, domainName: string, ht
     for (const cat of categories) {
       const score = categoryScores[cat.key];
       if (typeof score !== 'number') {
-        // Only Performance can be missing: no lab run and no real-user data.
+        // Not measured: Performance without lab or real-user data; Accessibility or Security when no page carried their results.
         line(`  ${cat.icon} ${cat.name.padEnd(14)} ${C.DIM}not measured${C.RESET}`);
         continue;
       }

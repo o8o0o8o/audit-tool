@@ -43,7 +43,7 @@ void describe('reach of a finding (SEO / technical score)', () => {
 
   void it('a small known count is never site-wide', () => {
     const three = seoScore({ [TITLE]: { severity: 'critical', count: 3, examples: ['/a', '/b', '/c'] } });
-    assert.ok(three > 99);
+    assert.ok(three! > 99);
     const examplesOnly = seoScore({ [TITLE]: { severity: 'critical', examples: ['/a'] } });
     assert.equal(examplesOnly, 100);
   });

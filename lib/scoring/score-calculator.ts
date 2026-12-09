@@ -168,19 +168,27 @@ class ScoreCalculator {
     field: FieldMetrics | null = null,
   ): CategoryScores {
     const pageArray = Object.values(pages || {}) as PageInfo[];
+    // No page loaded (every response an error, e.g. a firewall answering 403 everywhere): nothing
+    // on the site was measured, so there is no score at all. Scoring the error pages gave 100 for
+    // Accessibility and Security (the analyzers never ran) next to a "Site blocked the crawler" note.
+    if (loadedPageCount(pages) === 0) return {};
     const totalPages = scoredPageCount(pages);
     const issues = enrichIssues(analysisData);
 
-    const performance = scorePerformance(pageArray, field);
-    const scores: CategoryScores = {
-      seo: roundScore(scoreFromUrlPass(issues, 'seo', totalPages)),
-      technical: roundScore(scoreFromUrlPass(issues, 'technical', totalPages)),
-      ...(performance === null ? {} : { performance: roundScore(performance) }),
-      accessibility: roundScore(scoreAccessibility(pageArray)),
-      security: roundScore(scoreSecurity(pageArray)),
-    };
-    const agentic = scoreAgentic(pages, analysisData.details);
-    return agentic === null ? scores : { ...scores, agentic };
+    // A category with nothing measured is absent (left out of the overall and of deltas), never 100.
+    const measured = (value: number | null): number | undefined =>
+      value === null || !Number.isFinite(value) ? undefined : roundScore(value);
+    const scores: CategoryScores = {};
+    const entries: Array<[keyof CategoryScores, number | undefined]> = [
+      ['seo', measured(scoreFromUrlPass(issues, 'seo', totalPages))],
+      ['technical', measured(scoreFromUrlPass(issues, 'technical', totalPages))],
+      ['performance', measured(scorePerformance(pageArray, field))],
+      ['accessibility', measured(scoreAccessibility(pageArray))],
+      ['security', measured(scoreSecurity(pageArray))],
+      ['agentic', scoreAgentic(pages, analysisData.details) ?? undefined],
+    ];
+    for (const [key, value] of entries) if (value !== undefined) scores[key] = value;
+    return scores;
   }
 
   static identifyQuickWins(issueDetails: Record<string, AnalysisDetail>): QuickWinFull[] {
@@ -192,7 +200,7 @@ class ScoreCalculator {
       const affected = data.count || data.examples?.length || 0;
       if (affected <= 0 || !recommendation.effort) continue;
 
-      const desc = classifyIssue(title, data.severity);
+      const desc = classifyIssue(title, data.severity, data.kind);
       const impactScore = this.calculateImpactScore(desc.tier, affected);
       const effortMinutes = this.parseEffort(recommendation.effort);
 
@@ -271,9 +279,19 @@ class ScoreCalculator {
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
-function roundScore(value: number | null): number {
-  if (value === null || !Number.isFinite(value)) return 100;
+function roundScore(value: number): number {
   return Math.round(Math.max(0, Math.min(100, value)));
+}
+
+/**
+ * Pages that loaded: an HTML page answered 200 (a page without a recorded status counts, as in
+ * older runs). Redirect stubs, non-HTML files and error responses (403, 404, 500, a bot challenge)
+ * are not: the page analyzers never ran on them.
+ */
+export function loadedPageCount(pages: Record<string, PageInfo> | undefined | null): number {
+  return Object.values(pages ?? {}).filter(
+    (p) => p && !p.redirectOnly && !p.nonHtml && (p.status === undefined || p.status === 200),
+  ).length;
 }
 
 function enrichIssues(analysisData: {
@@ -284,7 +302,7 @@ function enrichIssues(analysisData: {
   const seen = new Set<string>();
 
   for (const [title, detail] of Object.entries(analysisData.details ?? {})) {
-    const { tier, category } = classifyIssue(title, detail.severity);
+    const { tier, category } = classifyIssue(title, detail.severity, detail.kind);
     const urls: string[] = [];
     for (const example of detail.examples ?? []) {
       urls.push(...extractUrlsFromExample(example));

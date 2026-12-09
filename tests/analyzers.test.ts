@@ -698,7 +698,7 @@ void describe('ScoreCalculator', () => {
       analysisData,
       dummyPages as unknown as Record<string, PageInfo>,
     );
-    assert.ok(scores.seo < 100, `Expected seo < 100, got ${scores.seo}`);
+    assert.ok(scores.seo! < 100, `Expected seo < 100, got ${scores.seo}`);
   });
 
   void it('Warning-tier SEO issue does NOT reduce SEO score', () => {
@@ -723,7 +723,7 @@ void describe('ScoreCalculator', () => {
       analysisData,
       dummyPages as unknown as Record<string, PageInfo>,
     );
-    assert.ok(scores.seo < 100, `Expected seo < 100, got ${scores.seo}`);
+    assert.ok(scores.seo! < 100, `Expected seo < 100, got ${scores.seo}`);
   });
 
   void it('Performance without any measurement has no score (findings never stand in for one)', () => {
@@ -843,7 +843,7 @@ void describe('ScoreCalculator', () => {
       pages100 as unknown as Record<string, PageInfo>,
     );
     assert.ok(
-      scoresMany.seo < scoresFew.seo,
+      scoresMany.seo! < scoresFew.seo!,
       `Expected many-affected score (${scoresMany.seo}) < few-affected score (${scoresFew.seo})`,
     );
   });

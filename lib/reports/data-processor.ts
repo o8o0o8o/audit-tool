@@ -16,6 +16,12 @@ import type { PageInfo, PageData, AnalysisDetail, FailedBatch, ComparisonData } 
 import { computePageCounts } from '../utils/page-counts';
 import { withFieldPerformance } from '../scoring/score-calculator';
 
+/** Run folder name of an audit file (`…/<domain>/YYYY-MM-DD_HH-MM-SS/manifest.json.gz`), or null. */
+export function runTimestampOf(file: string): string | null {
+  const name = path.basename(path.dirname(path.resolve(file)));
+  return /^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$/.test(name) ? name : null;
+}
+
 class ReportDataProcessor {
   /**
    * Load audit data from multi-file format or legacy single file
@@ -228,21 +234,35 @@ class ReportDataProcessor {
   }
 
   /**
-   * Load audit history for trend data
-   * @param {string} domainName - Domain name
-   * @returns {Object|null} History data with trendData and previousAudit, or null
+   * Load audit history for trend data, as of the run being rendered.
+   *
+   * The run's own snapshot is found by its run folder name (`runTimestamp`); the trend stops there
+   * and the previous audit is the snapshot before it, so re-rendering an older run never compares
+   * it with a later one. A run that has no snapshot (a `--sites` batch run, a failed history save)
+   * gets no history: its numbers are on no trend. Only a history written before snapshots recorded
+   * their run (no snapshot has a `runTimestamp`), or an unknown run, falls back to the newest two.
+   * @param domainName - Domain name
+   * @param runTimestamp - The rendered run's folder name (`YYYY-MM-DD_HH-MM-SS`), or null when unknown
+   * @returns History data with trendData, previousAudit and this run's snapshot, or null
    */
-  static loadHistory(domainName: string) {
+  static loadHistory(domainName: string, runTimestamp: string | null = null) {
     try {
       const historyManager = new HistoryManager(domainName);
-      const audits = historyManager.getAllAudits();
+      const all = historyManager.getAllAudits();
 
-      if (!audits || audits.length === 0) {
+      if (!all || all.length === 0) {
         return null;
       }
 
+      let audits = all;
+      if (runTimestamp && all.some((a) => a.runTimestamp)) {
+        const own = all.findIndex((a) => a.runTimestamp === runTimestamp);
+        if (own < 0) return null;
+        audits = all.slice(0, own + 1);
+      }
+
       // Use HistoryManager's generateTrendData which includes issueTrends
-      const fullTrendData = historyManager.generateTrendData();
+      const fullTrendData = historyManager.generateTrendData(audits);
 
       // Map to expected field names for compatibility
       const trendData = fullTrendData
@@ -258,11 +278,12 @@ class ReportDataProcessor {
           }
         : null;
 
+      const currentSnapshot = audits[audits.length - 1] ?? null;
       const previousAudit = audits.length >= 2 ? audits[audits.length - 2] : null;
 
-      const comparable = scoresComparable(audits[audits.length - 1], previousAudit);
+      const comparable = scoresComparable(currentSnapshot, previousAudit);
 
-      return { trendData, previousAudit, audits, scoresComparable: comparable };
+      return { trendData, previousAudit, currentSnapshot, audits, scoresComparable: comparable };
     } catch (e: unknown) {
       console.log('Could not load history data:', (e as Error).message);
       return null;
@@ -401,7 +422,7 @@ class ReportDataProcessor {
     // A single-page audit is not part of it either: one page's score is no point on the site's trend.
     const isLeadScan = Boolean((jsonData as { leadScan?: unknown }).leadScan);
     const isSinglePage = Boolean((jsonData as { singlePage?: unknown }).singlePage);
-    const historyData = isLeadScan || isSinglePage ? null : this.loadHistory(domainName);
+    const historyData = isLeadScan || isSinglePage ? null : this.loadHistory(domainName, runTimestampOf(file));
 
     const pageData = (jsonData.pageData ?? {
       pages: {},
@@ -430,6 +451,7 @@ class ReportDataProcessor {
       topIssues: this.getTopIssues(analysis.details as Record<string, AnalysisDetail> | undefined),
       trendData: historyData?.trendData ?? null,
       previousAudit: historyData?.previousAudit ?? null,
+      currentSnapshot: historyData?.currentSnapshot ?? null,
       scoresComparable: historyData?.scoresComparable ?? true,
       sitemaps: jsonData.sitemaps ?? {},
       robots: jsonData.robots ?? {},

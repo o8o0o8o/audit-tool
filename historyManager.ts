@@ -31,6 +31,18 @@ export type ScoredComparison = AuditComparison & { scoresComparable: boolean; sc
  * Tracks audit results over time for trend analysis and comparison
  */
 
+/** New minus old overall score; null when either audit had no score (no page loaded), never a jump from 0. */
+function overallScoreChange(oldAudit: AuditSnapshot, newAudit: AuditSnapshot): number | null {
+  const oldScore = oldAudit.summary.overallScore;
+  const newScore = newAudit.summary.overallScore;
+  return typeof oldScore === 'number' && typeof newScore === 'number' ? newScore - oldScore : null;
+}
+
+/** An overall score for the CLI listing: the number, or "not measured". */
+function shownScore(score: number | null | undefined): string {
+  return typeof score === 'number' ? String(score) : 'not measured';
+}
+
 class HistoryManager {
   domainName: string;
   baseResultsDir: string;
@@ -178,7 +190,8 @@ class HistoryManager {
       // Scores from different scoring rules are never subtracted (see compareAudits).
       scoringVersion: SCORING_VERSION,
       summary: {
-        overallScore: auditData.analysis?.summary?.overallScore ?? 0,
+        // No score (no page loaded) is stored as null, never 0: a 0 would chart as a collapse.
+        overallScore: auditData.analysis?.summary?.overallScore ?? null,
         totalIssues: auditData.analysis?.summary?.totalIssues ?? 0,
         criticalCount: auditData.analysis?.summary?.criticalCount ?? 0,
         highCount: auditData.analysis?.summary?.highCount ?? 0,
@@ -299,7 +312,9 @@ class HistoryManager {
   /**
    * When the two snapshots were scored by different rules (or one has no scoring version),
    * `scoresComparable` is false, `scoresNote` says why, and no score delta is given: `scoreChange`
-   * is 0 and `categoryDeltas` is empty. Issue counts and metrics are compared as usual.
+   * is 0 and `categoryDeltas` is empty. Issue counts and metrics are compared as usual. When either
+   * audit had no overall score (no page loaded), `scoreChange` is null; a category measured in only
+   * one of them has no delta.
    */
   compareAudits(oldAudit: AuditSnapshot, newAudit: AuditSnapshot): ScoredComparison {
     const comparable = scoresComparable(oldAudit, newAudit);
@@ -309,7 +324,7 @@ class HistoryManager {
       newDate: newAudit.date,
       scoresComparable: comparable,
       ...(comparable ? {} : { scoresNote: SCORES_NOT_COMPARABLE_NOTE }),
-      scoreChange: comparable ? newAudit.summary.overallScore - oldAudit.summary.overallScore : 0,
+      scoreChange: comparable ? overallScoreChange(oldAudit, newAudit) : 0,
       improvements: [],
       regressions: [],
       fixed: [],
@@ -526,8 +541,9 @@ class HistoryManager {
     return n > 0 ? out : undefined;
   }
 
-  generateTrendData() {
-    const history = this.loadHistory();
+  /** Trend series over `audits` (default: the whole history), oldest first. */
+  generateTrendData(audits: AuditSnapshot[] = this.loadHistory().audits) {
+    const history = { audits };
 
     if (history.audits.length === 0) {
       return null;
@@ -538,16 +554,17 @@ class HistoryManager {
 
     return {
       labels: history.audits.map((a) => a.date),
-      overallScores: history.audits.map((a) => a.summary.overallScore),
+      overallScores: history.audits.map((a) => a.summary.overallScore ?? null),
       totalIssues: history.audits.map((a) => a.summary.totalIssues),
       criticalIssues: history.audits.map((a) => a.summary.criticalCount),
       highIssues: history.audits.map((a) => a.summary.highCount),
       categoryScores: {
-        seo: history.audits.map((a) => a.summary.categoryScores?.seo ?? 0),
+        // A category an audit did not measure is a gap (null), never 0.
+        seo: history.audits.map((a) => a.summary.categoryScores?.seo ?? null),
         performance: history.audits.map((a) => a.summary.categoryScores?.performance ?? null),
-        accessibility: history.audits.map((a) => a.summary.categoryScores?.accessibility ?? 0),
-        security: history.audits.map((a) => a.summary.categoryScores?.security ?? 0),
-        technical: history.audits.map((a) => a.summary.categoryScores?.technical ?? 0),
+        accessibility: history.audits.map((a) => a.summary.categoryScores?.accessibility ?? null),
+        security: history.audits.map((a) => a.summary.categoryScores?.security ?? null),
+        technical: history.audits.map((a) => a.summary.categoryScores?.technical ?? null),
       },
       performance: {
         // Keep nulls to maintain alignment with labels array (Chart.js handles null as gaps)
@@ -670,7 +687,7 @@ if (require.main === module) {
     console.log(`\n📊 Audit History for ${domainName}\n`);
     audits.forEach((audit, i: number) => {
       console.log(
-        `${i + 1}. ${audit.date} - Score: ${audit.summary.overallScore}, Issues: ${audit.summary.totalIssues}`,
+        `${i + 1}. ${audit.date} - Score: ${shownScore(audit.summary.overallScore)}, Issues: ${audit.summary.totalIssues}`,
       );
     });
     console.log(`\nTotal audits: ${audits.length}`);
@@ -691,9 +708,11 @@ if (require.main === module) {
     const comparison = manager.compareAudits(oldAudit, newAudit);
     console.log(`\n📊 Comparison: ${comparison.oldDate} → ${comparison.newDate}\n`);
     console.log(
-      comparison.scoresComparable
-        ? `Overall Score: ${oldAudit.summary.overallScore} → ${newAudit.summary.overallScore} (${comparison.scoreChange > 0 ? '+' : ''}${comparison.scoreChange})`
-        : `Overall Score: ${oldAudit.summary.overallScore} → ${newAudit.summary.overallScore}\n${comparison.scoresNote}`,
+      !comparison.scoresComparable
+        ? `Overall Score: ${shownScore(oldAudit.summary.overallScore)} → ${shownScore(newAudit.summary.overallScore)}\n${comparison.scoresNote}`
+        : comparison.scoreChange === null
+          ? `Overall Score: ${shownScore(oldAudit.summary.overallScore)} → ${shownScore(newAudit.summary.overallScore)}`
+          : `Overall Score: ${shownScore(oldAudit.summary.overallScore)} → ${shownScore(newAudit.summary.overallScore)} (${comparison.scoreChange > 0 ? '+' : ''}${comparison.scoreChange})`,
     );
     console.log(
       `Total Issues: ${oldAudit.summary.totalIssues} → ${newAudit.summary.totalIssues} (${comparison.deltaMetrics.totalIssues > 0 ? '+' : ''}${comparison.deltaMetrics.totalIssues})`,

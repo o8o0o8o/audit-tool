@@ -143,7 +143,7 @@ Handles file operations with:
 Score calculation system:
 
 - Overall score (0-100)
-- Category scores: SEO, Performance, Accessibility, Security, Technical
+- Category scores: SEO, Performance, Accessibility, Security, Technical. A category with nothing measured has no score (never 0 or 100) and is left out of the overall; a run where no page loaded has no score at all (see `docs/report-rules.md`)
 - Quick wins identification (high impact, low effort)
 - Fix recommendations with effort estimates
 
@@ -238,7 +238,7 @@ Input validation and security:
 
 ### Visual (`visual` check family)
 
-Opt-in via `--visual` (or `visual: true` in `.seoauditrc`; `--no-visual` overrides). Findings route to the UX section; Phase 3 never refutes them. The run's metadata records `visual` (a `--proceed` resume keeps the checkpoint's value), and a clean run shows "No UI issues found" in the HTML and Phase 2 reports. The HTML report has a dedicated **UI Issues** section with crawl-time screenshots of each defect and highlight boxes (`lib/crawler/visual-shot-capture.ts`, `lib/reports/sections/ui-issues.ts`; needs evidence on).
+Opt-in via `--visual` (or `visual: true` in `.seoauditrc`; `--no-visual` overrides). Findings route to the UX section and never count in the SEO or Technical score; Phase 3 never refutes them. The run's metadata records `visual` (a `--proceed` resume keeps the checkpoint's value), and a clean run shows "No UI issues found" in the HTML and Phase 2 reports. The HTML report has a dedicated **UI Issues** section with crawl-time screenshots of each defect and highlight boxes (`lib/crawler/visual-shot-capture.ts`, `lib/reports/sections/ui-issues.ts`; needs evidence on).
 
 - **broken-media-analyzer.ts**: Broken `<img>` (loaded with naturalWidth 0) and failed 4xx/5xx image/media requests
 - **text-integrity-analyzer.ts**: Unrendered template tokens (`{{ }}`, `undefined`, `NaN`, `[object Object]` standing alone as a value; a JSX `={{ … }}` attribute, code or monospace text, and a mention inside a sentence are not one), HTML/JSX tags printed as page text, lorem ipsum, mojibake, clipped text
@@ -251,7 +251,7 @@ Spike notes on screenshot diffing and an LLM vision pass: `docs/visual-checks-sp
 
 ### Agentic Browsing (`agentic` check family)
 
-On by default; `--no-agentic` (or `agentic: false` in `.seoauditrc`) turns it off. `lib/analyzers/agentic/` — findings go to the Agentic Browsing section with its own `agentic` score; Phase 3 never refutes them.
+On by default; `--no-agentic` (or `agentic: false` in `.seoauditrc`) turns it off. `lib/analyzers/agentic/` — findings go to the Agentic Browsing section with its own `agentic` score and never count in the SEO or Technical score; Phase 3 never refutes them.
 
 - Interactive elements without an accessible name (HIGH)
 - Unlabeled click targets without an interactive role (MEDIUM)

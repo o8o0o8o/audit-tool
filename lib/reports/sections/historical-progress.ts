@@ -10,6 +10,10 @@ import { getDeltaCssColor } from '../comparison-helpers';
 import { SCORES_NOT_COMPARABLE_NOTE } from '../../scoring/scoring-version';
 import type { ReportSectionData, TrendDataCompat, AuditSnapshot, IssueTrend } from '../../types';
 
+/** Shown instead of score and issue-count changes when a findings filter is active. */
+export const FILTERED_HISTORY_NOTE =
+  'This report counts only the selected checks, while earlier audits counted every check, so score and issue-count changes are not shown.';
+
 const SCORE_RULES_LINK = '<a href="#score-rules" class="score-rules-link" title="How is this score calculated?">ⓘ</a>';
 
 type IssueTrendItem = IssueTrend & { issue: string; priorityScore: number };
@@ -30,7 +34,9 @@ function getHistoricalProgress(data: ReportSectionData) {
   const noScore = data.noScore === true;
 
   const summaryObj = extractSummary(jsonData);
-  const currentScore = (summaryObj.overallScore ?? 0) as number;
+  // No page loaded: no score (absent), shown as "n/a" and never subtracted.
+  const currentScore = typeof summaryObj.overallScore === 'number' ? summaryObj.overallScore : null;
+  const previousScore = previousAudit?.summary.overallScore;
   const currentIssues = (summaryObj.totalIssues ?? 0) as number;
   const auditCount = trendData?.labels?.length ?? 1;
 
@@ -39,8 +45,13 @@ function getHistoricalProgress(data: ReportSectionData) {
 
   // Scores from different scoring rules are never subtracted: the change may not be the site's.
   const comparable = data.scoresComparable !== false;
-  const scoreDelta = currentScore - previousAudit.summary.overallScore;
+  // A findings filter (--checks, a role preset) rescored this report from part of the findings;
+  // earlier audits counted every finding, so neither scores nor issue counts are compared.
+  const filtered = data.findingsFiltered === true;
+  const scoreDelta =
+    typeof currentScore === 'number' && typeof previousScore === 'number' ? currentScore - previousScore : null;
   const issuesDelta = currentIssues - previousAudit.summary.totalIssues;
+  const showScoreChange = !noScore && comparable && !filtered && scoreDelta !== null;
 
   return `
     <div class="charts-section">
@@ -48,16 +59,20 @@ function getHistoricalProgress(data: ReportSectionData) {
       <p style="text-align: center; color: var(--color-text-muted); margin-bottom: 25px;">Track your SEO improvements over ${auditCount} audit${auditCount > 1 ? 's' : ''}</p>
 
       <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 20px; margin-bottom: 30px;">
-        ${noScore || !comparable ? '' : getDeltaCard(`Score Change ${SCORE_RULES_LINK}`, scoreDelta, scoreDelta >= 0, 'Since last audit')}
-        ${getDeltaCard('Issues Change', issuesDelta, issuesDelta <= 0, 'Since last audit', true)}
+        ${showScoreChange && scoreDelta !== null ? getDeltaCard(`Score Change ${SCORE_RULES_LINK}`, scoreDelta, scoreDelta >= 0, 'Since last audit') : ''}
+        ${filtered ? '' : getDeltaCard('Issues Change', issuesDelta, issuesDelta <= 0, 'Since last audit', true)}
         ${getInfoCard('Total Audits', auditCount, 'var(--color-info)', 'var(--color-link)', 'Tracked over time')}
-        ${noScore ? '' : getInfoCard(`Current Score ${SCORE_RULES_LINK}`, currentScore, 'var(--purple-500)', 'var(--purple-600)', 'Out of 100')}
+        ${noScore ? '' : getInfoCard(`Current Score ${SCORE_RULES_LINK}`, currentScore ?? 'n/a', 'var(--purple-500)', 'var(--purple-600)', currentScore === null ? 'Not measured' : 'Out of 100')}
       </div>
 
-      ${noScore || comparable ? '' : `<p style="text-align: center; color: var(--color-text-muted); margin-bottom: 25px;">${escapeHtml(SCORES_NOT_COMPARABLE_NOTE)}</p>`}
-      ${noScore || !comparable ? '' : getCategoryDeltaCards(jsonData, previousAudit)}
+      ${filtered ? `<p style="text-align: center; color: var(--color-text-muted); margin-bottom: 25px;">${escapeHtml(FILTERED_HISTORY_NOTE)}</p>` : ''}
+      ${noScore || comparable || filtered ? '' : `<p style="text-align: center; color: var(--color-text-muted); margin-bottom: 25px;">${escapeHtml(SCORES_NOT_COMPARABLE_NOTE)}</p>`}
+      ${noScore || !comparable || filtered ? '' : getCategoryDeltaCards(jsonData, previousAudit)}
 
-      <div class="charts-grid">
+      ${
+        filtered
+          ? ''
+          : `<div class="charts-grid">
         ${
           noScore
             ? ''
@@ -75,7 +90,8 @@ function getHistoricalProgress(data: ReportSectionData) {
             <canvas id="issuesTrendChart"></canvas>
           </div>
         </div>
-      </div>
+      </div>`
+      }
 
       ${getIssueTrendsSection(trendData)}
 

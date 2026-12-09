@@ -161,7 +161,8 @@ class ErrorAggregator {
    * @param {string} severity - Error severity (critical, high, medium, low)
    * @param kind - Stable finding kind; the first one seen for a message is kept
    * @param pages - Pages this one entry stands for (a site-wide finding about
-   *   "N page(s)"); counted instead of 1. Ignored unless a positive integer.
+   *   "N page(s)"); counted instead of 1. `0` for a restatement of pages another
+   *   entry of the same title already counts. Ignored unless a whole number.
    */
   addError(
     generalError: string,
@@ -223,7 +224,18 @@ class ErrorAggregator {
       // Always increment count to track total occurrences accurately
       // Note: count may exceed examples.length when truncated is true
       // Safety limit on count to prevent unbounded growth (but much higher than examples)
-      const add = pages !== undefined && Number.isInteger(pages) && pages > 0 ? pages : 1;
+      // `pages: 0` is a restatement of pages another entry already counts: it adds its
+      // detail but no reach.
+      // Site-wide validators run after the crawl, so a restatement normally follows the
+      // per-page entries; alone (count still 0) it is the finding and counts 1.
+      const add =
+        pages === 0
+          ? details.count === 0
+            ? 1
+            : 0
+          : pages !== undefined && Number.isInteger(pages) && pages > 0
+            ? pages
+            : 1;
       if (details.count < MAX_COUNT) {
         details.count = Math.min(MAX_COUNT, details.count + add);
       } else {

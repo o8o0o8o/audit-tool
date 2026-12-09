@@ -586,7 +586,7 @@ void describe('site-wide analytics findings', () => {
     assert.strictEqual(f?.severity, SEVERITY.HIGH);
     // The per-page analyzer already counts each page under this title; the site-wide
     // restatement adds none, or the reach would be counted twice.
-    assert.strictEqual(f.pages, undefined);
+    assert.strictEqual(f.pages, 0);
     assert.match(f.detail ?? '', /only to visitors in some regions/);
     assert.doesNotMatch(f.detail ?? '', /CCPA/);
   });

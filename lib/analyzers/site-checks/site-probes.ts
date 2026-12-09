@@ -35,6 +35,7 @@ import { mergeSiteHints } from './crawl-hints';
 import { TagBehaviorProbe, type ProbeBrowser } from './tag-behavior-probe';
 import { GtmContainerAnalyzer } from '../analytics/gtm-container-analyzer';
 import { siteDomain, type SiteChecksData, type SiteProbeResult } from './site-checks-types';
+import { isSensitiveCookieName } from '../security/security-analyzer';
 
 type SaveErrorFn = (message: string, detail: string, severity?: string, kind?: FindingKind, pages?: number) => void;
 
@@ -227,15 +228,25 @@ function ga4HitsCheck(pages: Record<string, PageInfo>): SiteProbeResult {
 
 type Step = [string, () => Promise<SiteProbeResult>];
 
-/** Domains of the first-party cookies the crawl saw (a credentialed CORS reflection matters only where the site sets cookies). */
+/**
+ * Domains of the site's own session or login cookies the crawl saw. A credentialed CORS
+ * reflection matters where such a cookie reaches; analytics cookies (`_ga` on the apex) say
+ * nothing about a logged-in visitor.
+ */
 export function siteCookieDomains(pages: Record<string, PageInfo>): string[] {
   const domains = new Set<string>();
   for (const page of Object.values(pages)) {
     for (const c of page.consentData?.cookies ?? []) {
-      if (!c.isThirdParty && c.domain) domains.add(c.domain.replace(/^\./, '').toLowerCase());
+      if (c.isThirdParty || !c.domain || !isSessionCookieName(c.name)) continue;
+      domains.add(c.domain.replace(/^\./, '').toLowerCase());
     }
   }
   return [...domains];
+}
+
+/** A cookie named like a session or login: `session`, `auth`, `token` (not CSRF), `PHPSESSID`, `sid`, `jwt`, `login`. */
+function isSessionCookieName(name: string): boolean {
+  return isSensitiveCookieName(name) || /sess|(?:^|[_.-])sid$|^sid$|jwt|login/i.test(name);
 }
 
 /**

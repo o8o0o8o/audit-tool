@@ -43,9 +43,17 @@ void describe('finding kind: base behaviour', () => {
       assert.equal(categorize(m), 'ux', m);
       assert.equal(evidenceKindFor(m), null, m);
     }
+    // The two agentic entries that absorb the empty-anchor and form-label findings
+    // (consolidate.ts dedup groups) keep those findings' screenshot overlay.
+    const ABSORBING: Record<string, string> = {
+      'Interactive elements without an accessible name': 'empty-anchor',
+      'Form inputs without a label': 'form-label',
+    };
     for (const m of AGENTIC_MESSAGES) {
       assert.equal(categorize(m), 'agentic', m);
-      assert.equal(evidenceKindFor(m), null, m);
+      const absorbing = Object.keys(ABSORBING).find((t) => m.startsWith(t));
+      if (absorbing) assert.deepEqual(evidenceKindFor(m), { type: 'overlay', kind: ABSORBING[absorbing] }, m);
+      else assert.equal(evidenceKindFor(m), null, m);
     }
   });
 });
@@ -137,7 +145,7 @@ void describe('finding kind: kind first', () => {
   void it('kind first: evidenceKindFor with a kind matches the base result for every message', () => {
     const messages = [...VISUAL_FINDING_MESSAGES, ...AGENTIC_MESSAGES];
     for (const kind of FINDING_KINDS) {
-      for (const m of messages) assert.equal(evidenceKindFor(m, kind), evidenceKindFor(m));
+      for (const m of messages) assert.deepEqual(evidenceKindFor(m, kind), evidenceKindFor(m));
     }
   });
 
@@ -165,7 +173,10 @@ void describe('finding kind: callers route by kind first', () => {
         source.analysis = { ...source.analysis, details };
         return buildAuditModel({ runDir, auditId: '11111111-1111-4111-8111-111111111111' }, source).findings;
       };
-      const kinds = { 'Pictures look broken': 'visual:broken-images', 'Buttons have no name': 'agentic:interactive-names' };
+      const kinds = {
+        'Pictures look broken': 'visual:broken-images',
+        'Buttons have no name': 'agentic:interactive-names',
+      };
       const withKind = build(kinds);
       const noKind = build({ 'Pictures look broken': undefined, 'Buttons have no name': undefined });
       assert.deepEqual(

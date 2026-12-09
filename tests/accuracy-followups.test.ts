@@ -3,8 +3,8 @@ import assert from 'node:assert';
 import { siteCookieDomains } from '../lib/analyzers/site-checks/site-probes';
 import type { PageInfo } from '../lib/types';
 
-const cookie = (domain: string, isThirdParty: boolean) => ({
-  name: 'c',
+const cookie = (domain: string, isThirdParty: boolean, name = 'c') => ({
+  name,
   domain,
   isThirdParty,
   secure: true,
@@ -14,12 +14,16 @@ const cookie = (domain: string, isThirdParty: boolean) => ({
 });
 
 void describe('CORS probe input', () => {
-  void it('passes only first-party cookie domains, without the leading dot', () => {
+  void it('passes only the domains of first-party session cookies, without the leading dot', () => {
     const pages = {
-      a: { consentData: { cookies: [cookie('.example.com', false), cookie('.doubleclick.net', true)] } },
-      b: { consentData: { cookies: [cookie('www.example.com', false)] } },
-      c: {},
+      a: {
+        consentData: { cookies: [cookie('.example.com', false, 'PHPSESSID'), cookie('.doubleclick.net', true, 'IDE')] },
+      },
+      b: { consentData: { cookies: [cookie('www.example.com', false, 'auth_token')] } },
+      c: { consentData: { cookies: [cookie('.analytics.example.com', false, '_ga')] } },
+      d: {},
     } as unknown as Record<string, PageInfo>;
+    // Session and login cookies only: an analytics cookie says nothing about a logged-in visitor.
     assert.deepStrictEqual(siteCookieDomains(pages).sort(), ['example.com', 'www.example.com']);
   });
 });
@@ -149,10 +153,54 @@ void describe('review round 2 fixes', () => {
     const restated = [...result.issues, ...(result.warnings ?? [])].find(
       (i) => i.message === 'Tracking cookies without consent banner',
     );
-    if (restated) assert.strictEqual(restated.pages, undefined);
+    if (restated) assert.strictEqual(restated.pages, 0);
     const agg = new ErrorAggregator();
     for (const url of Object.keys(pages)) agg.addError('Tracking cookies without consent banner', url, 'high');
     if (restated) agg.addError(restated.message!, restated.detail!, restated.severity, undefined, restated.pages);
-    assert.ok(agg.getRawData().details['Tracking cookies without consent banner'].count <= 5);
+    assert.strictEqual(agg.getRawData().details['Tracking cookies without consent banner'].count, 4);
+  });
+});
+
+void describe('review round 3 fixes', () => {
+  void it('the reject test does not take an AEM cmp- component for a consent container', async () => {
+    const { chromium } = await import('playwright');
+    const { REJECT_TEXT_SELECTOR } = await import('../lib/analyzers/site-checks/consent-reject-test');
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      await page.setContent(
+        '<div class="cmp-container"><div class="cmp-text">Join our webinar</div><button>Decline</button></div>' +
+          '<div id="cmpbox"><p>We use cookies</p><button>Decline</button></div>',
+      );
+      const matches = await page
+        .locator(REJECT_TEXT_SELECTOR)
+        .evaluateAll((els) => els.map((e) => e.parentElement?.id || e.parentElement?.className));
+      assert.deepStrictEqual(matches, ['cmpbox']);
+    } finally {
+      await browser.close();
+    }
+  });
+
+  void it('a restated consent finding adds no reach on top of the per-page entries', async () => {
+    const { ErrorAggregator } = await import('../lib/utils/error-aggregator');
+    const agg = new ErrorAggregator();
+    for (let i = 0; i < 5; i++) agg.addError('Inconsistent cookie consent implementation', `p${i}`, 'medium');
+    agg.addError('Inconsistent cookie consent implementation', 'site-wide', 'medium', undefined, 0);
+    assert.strictEqual(agg.getRawData().details['Inconsistent cookie consent implementation'].count, 5);
+  });
+
+  void it('the agentic entries that absorb empty-anchor and form-label findings keep their screenshots', async () => {
+    const { evidenceKindFor } = await import('../lib/phase2/phase2-runner');
+    assert.deepStrictEqual(
+      evidenceKindFor('Interactive elements without an accessible name', 'agentic:accessible-name'),
+      {
+        type: 'overlay',
+        kind: 'empty-anchor',
+      },
+    );
+    assert.deepStrictEqual(evidenceKindFor('Form inputs without a label', 'agentic:form-label'), {
+      type: 'overlay',
+      kind: 'form-label',
+    });
   });
 });

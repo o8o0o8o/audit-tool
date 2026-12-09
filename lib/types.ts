@@ -30,7 +30,8 @@ export interface Issue {
   /**
    * Pages this finding reaches, for a finding reported once for many pages
    * ("80 page(s) are …"). The aggregator adds it to the finding's count instead
-   * of 1, so the report, the score and the platform count those pages.
+   * of 1, so the report, the score and the platform count those pages. `0` marks a
+   * site-wide restatement of pages another entry of the same title already counts.
    */
   pages?: number;
 }

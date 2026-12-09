@@ -231,16 +231,18 @@ class AnalyticsValidator {
         message: 'Tracking cookies without consent banner',
         detail: `Tracking cookies (${cookieNames}) are set on ${cookiePagesWithoutConsent.length} of ${totalPages} page(s) without consent, and none of the pages shows a cookie consent prompt. Under GDPR and the ePrivacy rules, analytics and advertising cookies need the visitor's consent before they are set.${REGION_CAVEAT}${withPages('Pages', cookiePagesWithoutConsent)}`,
         severity: SEVERITY.HIGH,
-        // No `pages`: the per-page cookie-consent analyzer already counts each of these
-        // pages under the same title, so adding them again would double the reach.
+        // The per-page cookie-consent analyzer already counts each of these pages under the
+        // same title: this restatement adds its detail, not reach.
+        pages: 0,
       });
     } else if (cookiePagesWithoutConsent.length > 0 && consentCoverage < 80) {
       issues.push({
         message: `Inconsistent cookie consent implementation`,
         detail: `Only ${consentCoverage}% of pages (${analyticsStats.pagesWithCookieConsent}/${totalPages}) show a cookie consent prompt, and on ${cookiePagesWithoutConsent.length} page(s) without one tracking cookies (${cookieNames}) are set. Under GDPR and the ePrivacy rules, consent is needed on every page that sets them.${REGION_CAVEAT}${withPages('Pages without a prompt that set tracking cookies', cookiePagesWithoutConsent)}`,
         severity: SEVERITY.MEDIUM,
-        // No `pages`: CookieConsentAnalyzer.analyzeSiteWide reports the same title with
-        // the pages that lack a prompt (a superset of these), so the reach is counted once.
+        // CookieConsentAnalyzer.analyzeSiteWide reports the same title with the pages that
+        // lack a prompt (a superset of these): this restatement adds no reach.
+        pages: 0,
       });
     }
 

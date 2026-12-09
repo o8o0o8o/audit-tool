@@ -407,15 +407,24 @@ function prepareDetails(
   // agentic findings are not shown (a --checks filter without them, or a preset
   // whose sections leave the Agentic block out) they must leave first, or the
   // findings folded into them would vanish with them.
+  const raw = shownRawDetails(artifacts.analysis.details ?? {}, checks, sections);
+  return moderateSeverities(consolidateFindings(mergeNumericVariants(raw)), artifacts.analysis.summary?.categoryScores);
+}
+
+/** The raw findings a report with these checks and sections can show, before consolidation. */
+function shownRawDetails(
+  details: Record<string, IssueDetail>,
+  checks?: readonly CheckName[],
+  sections?: readonly Section[],
+): Record<string, IssueDetail> {
   const agenticShown = (!checks || checks.includes('agentic')) && (!sections || sections.includes('agentic'));
-  const raw = Object.fromEntries(
-    Object.entries(artifacts.analysis.details ?? {}).filter(([message, detail]) => {
+  return Object.fromEntries(
+    Object.entries(details).filter(([message, detail]) => {
       const category = categorize(message, detail.kind);
       if (!agenticShown && category === 'agentic') return false;
       return !checks || matchesChecks(message, category, checks);
     }),
   );
-  return moderateSeverities(consolidateFindings(mergeNumericVariants(raw)), artifacts.analysis.summary?.categoryScores);
 }
 
 /**
@@ -479,9 +488,12 @@ export function reportScoring(
   artifacts: AuditArtifacts,
   suppressed: ReadonlySet<string>,
   checks?: readonly CheckName[],
+  sections?: readonly Section[],
 ): ReportScoring {
   const raw = artifacts.analysis.details ?? {};
-  const sources = preparedSources(raw);
+  // Merged the way the report merged them (prepareDetails), so a prepared key stands
+  // for the same raw findings here.
+  const sources = preparedSources(shownRawDetails(raw, checks, sections));
   const dropped = new Set([...suppressed].flatMap((m) => sources[m] ?? [m]));
   const keep = (title: string) =>
     !dropped.has(title) && (!checks || matchesChecks(title, categorize(title, raw[title]?.kind), checks));
@@ -516,8 +528,9 @@ function buildReportScoreImpact(
   buckets: Record<Section, Array<[string, IssueDetail]>>,
   suppressed: ReadonlySet<string>,
   checks?: readonly CheckName[],
+  sections?: readonly Section[],
 ): ScoreImpact {
-  const { categoryScores, scored, sources } = reportScoring(artifacts, suppressed, checks);
+  const { categoryScores, scored, sources } = reportScoring(artifacts, suppressed, checks, sections);
   const sectionFindings: Partial<Record<ScoredCategory, string[]>> = {
     technical: buckets.technical.map(([m]) => m),
   };
@@ -1576,7 +1589,7 @@ export function buildReportMarkdown(
   // keeps, so the header projections and the per-finding points agree with the
   // scores. With --no-score we leave it undefined, which suppresses both the
   // section header projections and the per-finding point chips downstream.
-  const impact = noScore ? undefined : buildReportScoreImpact(artifacts, details, buckets, suppressed, selection.checks);
+  const impact = noScore ? undefined : buildReportScoreImpact(artifacts, details, buckets, suppressed, selection.checks, selection.sections);
   // Screenshot evidence — index the sampled-page captures so findings can embed
   // them. `embedded` is mutated as sections render (deterministic traversal) so
   // each unique page's screenshots appear once across the whole report.
@@ -2030,9 +2043,13 @@ export function looksLikeProseExample(example: string): boolean {
 }
 
 export function evidenceKindFor(message: string, findingKind?: unknown): EvidenceKind | null {
-  // No visual or agentic finding has an evidence card.
-  if (isFindingKind(findingKind)) return null;
   const t = message.toLowerCase();
+  // The two agentic findings that absorb the SEO / accessibility wordings (dedup groups in
+  // consolidate.ts) keep the screenshot those wordings carried.
+  if (/^interactive elements without an accessible name/.test(t)) return { type: 'overlay', kind: 'empty-anchor' };
+  if (/^form inputs without a label/.test(t)) return { type: 'overlay', kind: 'form-label' };
+  // No other visual or agentic finding has an evidence card.
+  if (isFindingKind(findingKind)) return null;
   if (/\balt (text|attribute)\b/.test(t) && /(without|missing|no\b|empty)/.test(t)) return { type: 'overlay', kind: 'missing-alt' };
   if (/\bcls\b|layout shift/.test(t)) return { type: 'cls' };
   if (/\btitles?\b/.test(t) && /(too long|too short|missing|empty|duplicat)/.test(t)) return { type: 'serp', field: 'title' };

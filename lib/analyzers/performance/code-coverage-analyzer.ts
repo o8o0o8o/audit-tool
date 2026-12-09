@@ -126,11 +126,18 @@ class CodeCoverageAnalyzer {
     };
     let firstPartyJsUnused = 0;
     let firstPartyCssUnused = 0;
+    let firstPartyJsTotal = 0;
+    let firstPartyCssTotal = 0;
     const thirdPartyHosts = new Map<string, number>();
-    const tally = (fileUrl: string, unused: number, kind: 'js' | 'css') => {
+    const tally = (fileUrl: string, unused: number, total: number, kind: 'js' | 'css') => {
       if (isFirstPartyCode(fileUrl, url)) {
-        if (kind === 'js') firstPartyJsUnused += unused;
-        else firstPartyCssUnused += unused;
+        if (kind === 'js') {
+          firstPartyJsUnused += unused;
+          firstPartyJsTotal += total;
+        } else {
+          firstPartyCssUnused += unused;
+          firstPartyCssTotal += total;
+        }
       } else {
         info.thirdPartyUnusedBytes += unused;
         const host = hostOf(fileUrl);
@@ -188,7 +195,7 @@ class CodeCoverageAnalyzer {
           info.js.total += totalLengthWire;
           info.js.used += usedBytes;
           info.js.unused += unusedBytes;
-          tally(scriptUrl, unusedBytes, 'js');
+          tally(scriptUrl, unusedBytes, totalLengthWire, 'js');
 
           if (totalLengthWire > 3000 && unusedBytes / totalLengthWire > 0.5) {
             info.js.files.push({
@@ -254,7 +261,7 @@ class CodeCoverageAnalyzer {
           info.css.total += textLengthWire;
           info.css.used += usedBytes;
           info.css.unused += unusedBytes;
-          tally(sheetUrl, unusedBytes, 'css');
+          tally(sheetUrl, unusedBytes, textLengthWire, 'css');
 
           if (textLengthWire > 1500 && unusedBytes / textLengthWire > 0.5) {
             info.css.files.push({
@@ -341,9 +348,14 @@ class CodeCoverageAnalyzer {
       });
     }
 
+    // The percentage findings judge the site's own code too (third-party tags are not the
+    // site's to trim); `info.js` / `info.css` keep every file for the data panels.
+    const ownJsRatio = calcPercent(firstPartyJsUnused, firstPartyJsTotal);
+    const ownCssRatio = calcPercent(firstPartyCssUnused, firstPartyCssTotal);
+
     // Report issues with top offending files for actionable insights
-    if (!largeUnused && info.js.ratio > 70 && info.js.total > THRESHOLDS.INLINE_JS_SIZE_WARNING) {
-      const topFiles = info.js.files.slice(0, 3);
+    if (!largeUnused && ownJsRatio > 70 && firstPartyJsTotal > THRESHOLDS.INLINE_JS_SIZE_WARNING) {
+      const topFiles = info.js.files.filter((f) => isFirstPartyCode(f.url, url)).slice(0, 3);
       const fileList =
         topFiles.length > 0
           ? '<br>Top unused scripts:<ul style="margin:4px 0;">' +
@@ -357,13 +369,13 @@ class CodeCoverageAnalyzer {
           : '';
       issues.push({
         message: 'High percentage of unused JavaScript',
-        detail: `<a href="${url}">${url}</a>: ${info.js.ratio}% of JavaScript is unused (${formatBytes(info.js.unused)} of ${formatBytes(info.js.total)}).${fileList}`,
+        detail: `<a href="${url}">${url}</a>: ${ownJsRatio}% of the site's own JavaScript is unused (${formatBytes(firstPartyJsUnused)} of ${formatBytes(firstPartyJsTotal)}).${fileList}`,
         severity: SEVERITY.MEDIUM,
       });
     }
 
-    if (!largeUnused && info.css.ratio > 80 && info.css.total > 20000) {
-      const topCssFiles = info.css.files.slice(0, 3);
+    if (!largeUnused && ownCssRatio > 80 && firstPartyCssTotal > 20000) {
+      const topCssFiles = info.css.files.filter((f) => isFirstPartyCode(f.url, url)).slice(0, 3);
       const cssFileList =
         topCssFiles.length > 0
           ? '<br>Top unused stylesheets:<ul style="margin:4px 0;">' +
@@ -383,7 +395,7 @@ class CodeCoverageAnalyzer {
         '<br><em>Recommendation:</em> extract critical CSS (above-the-fold rules) and inline it in <code>&lt;head&gt;</code>; defer the rest. See <code>beasties</code> / <code>critters</code>.';
       issues.push({
         message: 'High percentage of unused CSS',
-        detail: `<a href="${url}">${url}</a>: ${info.css.ratio}% of CSS is unused (${formatBytes(info.css.unused)} of ${formatBytes(info.css.total)}).${cssFileList}${criticalCssHint}`,
+        detail: `<a href="${url}">${url}</a>: ${ownCssRatio}% of the site's own CSS is unused (${formatBytes(firstPartyCssUnused)} of ${formatBytes(firstPartyCssTotal)}).${cssFileList}${criticalCssHint}`,
         severity: SEVERITY.MEDIUM,
       });
     }

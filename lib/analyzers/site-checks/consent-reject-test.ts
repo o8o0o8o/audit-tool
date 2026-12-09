@@ -111,7 +111,11 @@ export const CONSENT_CONTAINER_SELECTOR = [
   'cookie',
   'consent',
   'gdpr',
-  'cmp',
+  // Not a bare "cmp": Adobe AEM names every component `cmp-…`. The consent tools' own names.
+  'cmpbox',
+  'cmp-banner',
+  'cmp-consent',
+  'cmpwrapper',
   'privacy-banner',
   'onetrust',
   'cookiebot',
@@ -126,6 +130,8 @@ export const CONSENT_CONTAINER_SELECTOR = [
   'sp_message',
 ]
   .flatMap((k) => [`[id*="${k}" i]`, `[class*="${k}" i]`])
+  // A whole `cmp` class or id token (consentmanager's `#cmpbox` aside, some tools use `class="cmp"`).
+  .concat(['[class~="cmp" i]', '[id="cmp" i]'])
   .concat(['[aria-label*="cookie" i]', '[aria-label*="consent" i]'])
   .join(', ');
 /** The text fallback on the site's own pages: a reject button inside a cookie or consent container. */

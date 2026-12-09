@@ -195,12 +195,6 @@ class LinkDepthAnalyzer {
   }
 
   /**
-   * Build a link graph from page data
-   * @param {Object} pages - Pages data
-   * @param {string} origin - Site origin
-   * @returns {Map} Link graph (url -> Set of linked urls)
-   */
-  /**
    * The incoming-links record with each redirect's links also counted for its
    * target: the crawler keys links by the URL as linked, so `/team` linked only
    * through a redirecting `/old-team` had no entry of its own. A redirect is a
@@ -258,6 +252,12 @@ class LinkDepthAnalyzer {
     return null;
   }
 
+  /**
+   * Build a link graph from page data
+   * @param {Object} pages - Pages data
+   * @param {string} origin - Site origin
+   * @returns {Map} Link graph (url -> Set of linked urls)
+   */
   static buildLinkGraph(
     pages: Record<string, PageInfo>,
     origin: string,

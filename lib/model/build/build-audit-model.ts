@@ -16,6 +16,7 @@ import { categorize } from '../../phase2/categorize';
 import { consolidateFindings } from '../../phase2/consolidate';
 import { deriveCode, findingId } from '../finding-codes';
 import { pgSafe } from '../pg-safe';
+import { computePageCounts } from '../../utils/page-counts';
 import { computeScanQuality, wasRead } from '../scan-quality';
 import { SiteDocument, type Finding } from '../site';
 import { MODEL_VERSION } from '../version';
@@ -560,7 +561,13 @@ export function buildAuditModel(input: BuildInput, source?: RunSource): SiteDocu
     fieldMetrics,
     robots: { sitemaps: (metadata.robots?.sitemaps ?? []) as string[], userAgents: Object.keys(ua) },
     sitemaps: { total: typeof metadata.sitemaps?.total === 'number' ? metadata.sitemaps.total : null },
-    pages: { crawled: pages.length, ok: okPages.length },
+    // Pages crawled as every report counts them: loaded pages, error responses included; redirect
+    // sources and non-HTML files are records of a URL, not pages. The platform's progress count
+    // (processed + skipped) is URLs processed, a different number.
+    pages: {
+      crawled: computePageCounts(Object.fromEntries(pages.map((p) => [p.url, p])), {}).crawled,
+      ok: okPages.length,
+    },
     leadScan: ls
       ? {
           cap: ls.cap ?? null,

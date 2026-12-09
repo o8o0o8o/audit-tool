@@ -185,7 +185,13 @@ export const SiteDocument = z
     fieldMetrics: z.array(FieldMetric),
     robots: z.object({ sitemaps: z.array(z.string()), userAgents: z.array(z.string()) }),
     sitemaps: z.object({ total: nullableInt }),
-    pages: z.object({ crawled: z.number().int(), ok: z.number().int() }),
+    pages: z.object({
+      crawled: z
+        .number()
+        .int()
+        .describe('Pages the crawl loaded, error responses included; redirects and non-HTML files are not counted'),
+      ok: z.number().int().describe('Pages that answered 2xx and were not blocked'),
+    }),
     leadScan: z
       .object({
         cap: nullableInt,

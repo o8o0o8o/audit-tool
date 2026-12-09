@@ -10,7 +10,7 @@ import { sanitizeDomainName } from './validators';
 // Import report modules
 import { ReportDataProcessor } from './lib/reports/data-processor';
 import { FileManager } from './lib/storage/file-manager';
-import { computePageCounts, type PageCounts } from './lib/utils/page-counts';
+import { computePageCounts, pageCountsLine, sitemapUrlsLoaded, type PageCounts } from './lib/utils/page-counts';
 import { escapeHtml } from './lib/reports/html-utils';
 import { extractSummary } from './lib/reports/data-processor';
 import { statPercentile } from './lib/utils';
@@ -468,7 +468,7 @@ function generateHTML(
     'executive-summary': () =>
       [
         !selection.noScore && typeof overallScore === 'number' ? `Site health ${overallScore}/100` : '',
-        `${crawlCounts.crawled} pages crawled`,
+        pageCountsLine(crawlCounts),
       ]
         .filter(Boolean)
         .join(' · '),
@@ -542,10 +542,20 @@ function generateHTML(
   const safeCompareDomain = isComparison && comparisonOpts ? sanitizeDomainName(comparisonOpts.compareDomainName) : '';
   const generatedAt = new Date();
   const timingInfo = timing as Record<string, unknown>;
-  const notCrawled = (jsonData.sitemaps?.total ?? 0) - pages.length;
+  // Sitemap URLs with no 200 page record: not crawled, an error response or a redirect.
+  const sitemapNotLoaded = Math.max(
+    0,
+    (jsonData.sitemaps?.total ?? 0) -
+      sitemapUrlsLoaded(
+        (jsonData.sitemaps as { urls?: Record<string, unknown> } | undefined)?.urls,
+        rawPageData.pages as Parameters<typeof sitemapUrlsLoaded>[1],
+      ),
+  );
   const headerStats = [
     ...pageCountStats(crawlCounts),
-    ...(notCrawled > 0 ? [{ label: 'Not Crawled', value: notCrawled, tone: '--color-warning' }] : []),
+    ...(sitemapNotLoaded > 0
+      ? [{ label: 'Sitemap URLs not loaded', value: sitemapNotLoaded, tone: '--color-warning' }]
+      : []),
   ];
   const scope = [
     `${pagesFromSitemap} from sitemap`,
@@ -667,7 +677,7 @@ function generateHTML(
                   <a class="fr-wordmark" href="https://focusreactive.com" target="_blank" rel="noopener">Focus Reactive<span class="fr-wordmark-dot">.</span></a>
                   <div class="fr-footer-meta">
                       <p>Audit Tool v${pkg.version} - Generated ${generatedAt.toISOString()}</p>
-                      <p>Node.js ${process.version} | Playwright | ${pages.length} pages analyzed · Press <kbd>?</kbd> for keyboard shortcuts</p>
+                      <p>Node.js ${process.version} | Playwright | ${escapeHtml(pageCountsLine(crawlCounts))} · Press <kbd>?</kbd> for keyboard shortcuts</p>
                   </div>
                   <div class="fr-footer-actions">
                       <button onclick="copyScoreSummary()" class="fr-btn fr-btn--sm fr-btn--outline">Copy summary</button>

@@ -5,7 +5,7 @@
 ## fixture.example
 
 **Generated:** 2026-01-01  
-**Pages:** 5 crawled (sitemap listed 5)  
+**Pages:** 5 pages loaded (sitemap listed 5)  
 
 ## Purpose of the Audit
 
@@ -43,7 +43,7 @@ Grades: A+ 95–100 · A 90–94 · B 80–89 · C 70–79 · D 60–69 · F 0�
 
 **This run:**
 
-- **Pages crawled:** 5
+- **Pages:** 5 pages loaded
 - **Sitemap entries:** 5
 - **Representative-page evidence:** not captured (`--no-evidence` or no sampled pages)
 

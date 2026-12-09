@@ -50,7 +50,7 @@ import { generateSectionAnalysis } from './llm-narrative';
 import { verifyFindings } from './llm-verify';
 import { isClaudeCliAvailable } from './claude-cli';
 import { PhaseProgress, timedStep } from '../utils/phase-progress';
-import { computePageCounts, type PageCounts } from '../utils/page-counts';
+import { computePageCounts, pageCountsLine, type PageCounts } from '../utils/page-counts';
 import { loadAllPages } from '../phase3/finding-verifier';
 import type {
   AnalysisData,
@@ -851,7 +851,7 @@ function crawlCounts(artifacts: AuditArtifacts): PageCounts {
   if (index.size === 0) {
     const ok = progress.totalWithoutError ?? 0;
     const err = progress.totalWithError ?? 0;
-    counts = { crawled: ok + err, successful: ok, withErrors: err, failedToLoad: 0 };
+    counts = { crawled: ok + err, successful: ok, withErrors: err, failedToLoad: 0, redirectsOrFiles: 0 };
   }
   pageCountsCache.set(artifacts, counts);
   return counts;
@@ -878,12 +878,10 @@ function buildCover(artifacts: AuditArtifacts, preset?: string): string {
   lines.push('');
   lines.push(`**Generated:** ${date}  `);
   // Avoid the confusing "354 of 314" framing — crawled count includes pages
-  // discovered outside the sitemap. Report each number plainly.
-  const ok = counts.successful;
-  const err = counts.withErrors + counts.failedToLoad;
-  const crawledLine = err > 0 ? `${ok} crawled, ${err} errored` : `${ok} crawled`;
+  // discovered outside the sitemap. Report each number plainly, in the wording
+  // every report uses (`pageCountsLine`).
   const sitemapLine = sitemapCount && !singleUrl ? ` (sitemap listed ${sitemapCount})` : '';
-  lines.push(`**Pages:** ${crawledLine}${sitemapLine}  `);
+  lines.push(`**Pages:** ${pageCountsLine(counts)}${sitemapLine}  `);
   if (metadata.isMultiLang) lines.push(`**Multilingual:** yes  `);
   lines.push('');
   return lines.join('\n');
@@ -964,7 +962,7 @@ function buildPurpose(artifacts: AuditArtifacts, noScore = false): string {
   const axeCaptured = evidence ? Object.values(evidence).filter((e) => e.files.includes('axe.json')).length : 0;
 
   const stats: string[] = [];
-  stats.push(`- **Pages crawled:** ${crawlCounts(artifacts).successful}`);
+  stats.push(`- **Pages:** ${pageCountsLine(crawlCounts(artifacts))}`);
   if (artifacts.metadata.sitemaps?.total) {
     stats.push(`- **Sitemap entries:** ${artifacts.metadata.sitemaps.total}`);
   }

@@ -8242,7 +8242,7 @@ void describe('page counts', () => {
     assert.strictEqual(results.pageData.byError.totalCrashed, 0);
 
     const c = computePageCounts(results.pageData.pages, results.pageData.byError);
-    assert.deepStrictEqual(c, { crawled: 1, successful: 1, withErrors: 0, failedToLoad: 0 });
+    assert.deepStrictEqual(c, { crawled: 1, successful: 1, withErrors: 0, failedToLoad: 0, redirectsOrFiles: 0 });
   });
 
   void it('counts a failure whose earlier attempt bypassed handlePageError (outer timeout)', () => {
@@ -8289,13 +8289,13 @@ void describe('page counts', () => {
       total404: 1,
     };
     const c = computePageCounts(pages, byError);
-    assert.deepStrictEqual(c, { crawled: 4, successful: 2, withErrors: 2, failedToLoad: 2 });
+    assert.deepStrictEqual(c, { crawled: 4, successful: 2, withErrors: 2, failedToLoad: 2, redirectsOrFiles: 0 });
     assert.strictEqual(c.successful + c.withErrors, c.crawled);
   });
 
   void it('handles legacy pageData without byError', () => {
     const c = computePageCounts({ a: { status: 200 }, b: { status: 500 } }, undefined);
-    assert.deepStrictEqual(c, { crawled: 2, successful: 1, withErrors: 1, failedToLoad: 0 });
+    assert.deepStrictEqual(c, { crawled: 2, successful: 1, withErrors: 1, failedToLoad: 0, redirectsOrFiles: 0 });
   });
 });
 

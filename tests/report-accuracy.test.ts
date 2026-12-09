@@ -7,7 +7,9 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { ScoreCalculator, scoredPageCount } from '../lib/scoring/score-calculator';
 import { getScoringRules } from '../lib/scoring/scoring-rules';
-import type { AnalysisDetail, PageInfo } from '../lib/types';
+import type { AnalysisDetail, PageInfo, ReportSectionData } from '../lib/types';
+import { computePageCounts, pageCountsLine, sitemapUrlsLoaded } from '../lib/utils/page-counts';
+import { getConfigInfo } from '../lib/reports/sections';
 import { consolidateFindings, consolidateFindingsTraced } from '../lib/phase2/consolidate';
 import { AGENTIC_SHOWN_APART, getIssueTableCounts } from '../lib/reports/sections/issues-detail';
 import { buildAuditModel } from '../lib/model/build/build-audit-model';
@@ -326,5 +328,48 @@ void describe('Quick Wins and Long-term fix texts keep whole sentences', () => {
         assert.doesNotMatch(lead, /\b(?:e\.g|i\.e)\.$/, `${title}: cut after an abbreviation: ${lead}`);
       }
     }
+  });
+});
+
+// ─── One set of page counts ──────────────────────────────────────────────────
+
+void describe('every report counts pages the same way', () => {
+  const records = {
+    'https://e.com/a': { url: 'https://e.com/a', status: 200, foundIn: 'sitemap' },
+    'https://e.com/b': { url: 'https://e.com/b', status: 404, foundIn: 'sitemap' },
+    'https://e.com/old': { url: 'https://e.com/old', status: 301, redirectOnly: true, foundIn: 'sitemap' },
+    'https://e.com/doc.pdf': { url: 'https://e.com/doc.pdf', status: 200, nonHtml: true },
+  } as unknown as Record<string, PageInfo>;
+  const byError = { timeout: ['https://e.com/slow'] };
+
+  void it('one line names loaded pages, errors and redirects/files', () => {
+    const counts = computePageCounts(records, byError);
+    assert.deepEqual(counts, { crawled: 2, successful: 1, withErrors: 1, failedToLoad: 1, redirectsOrFiles: 2 });
+    assert.equal(pageCountsLine(counts), '1 page loaded, 2 with errors, 2 redirects/files');
+    assert.equal(
+      pageCountsLine({ crawled: 3, successful: 3, withErrors: 0, failedToLoad: 0, redirectsOrFiles: 0 }),
+      '3 pages loaded',
+    );
+  });
+
+  void it('Phase 2 cover and run facts use that line', () => {
+    const md = buildReportMarkdown(artifactsWith({}, { seo: 100 }, 7));
+    assert.match(md, /\*\*Pages:\*\* 7 pages loaded {2}/);
+    assert.match(md, /- \*\*Pages:\*\* 7 pages loaded\n/);
+    assert.doesNotMatch(md, /Pages crawled:/);
+  });
+
+  void it('a sitemap URL counts as loaded only with a 200 page record', () => {
+    const urls = { 'https://e.com/a': {}, 'https://e.com/b': {}, 'https://e.com/old': {} };
+    assert.equal(sitemapUrlsLoaded(urls, records), 1);
+    assert.equal(sitemapUrlsLoaded({}, records), 1, 'falls back to pages found in the sitemap');
+    const html = getConfigInfo({
+      jsonData: { sitemaps: { total: 3, urls } },
+      pages: Object.values(records),
+      pageData: { pages: records, byError } as unknown as ReportSectionData['pageData'],
+    });
+    assert.doesNotMatch(html, /Every sitemap URL loaded/);
+    assert.match(html, /Sitemap URLs not loaded:<\/span> 2/);
+    assert.match(html, /1 page loaded, 2 with errors, 2 redirects\/files/);
   });
 });

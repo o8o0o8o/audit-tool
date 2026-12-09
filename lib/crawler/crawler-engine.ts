@@ -221,6 +221,12 @@ function sameResource(a: string, b: string): boolean | null {
  * secrets in URLs replaced by this mark, so such an address is no longer the real one and loading
  * it would report a page that does not exist. Unset in every other run.
  */
+/**
+ * The SIGINT listeners of running crawls (their graceful stop: finish the batch, save). The CLI's
+ * own Ctrl+C handler (robots.ts) leaves the signal to them while one is registered.
+ */
+export const crawlStopHandlers = new WeakSet<(...args: never[]) => void>();
+
 export function isMaskedUrl(url: string, mark = process.env.AUDIT_SKIP_URL_MARK): boolean {
   return !!mark && (url.includes(mark) || url.includes(encodeURIComponent(mark)));
 }
@@ -906,7 +912,9 @@ class CrawlerEngine {
     let browser;
     let sigintHandler: (() => void) | undefined;
     try {
-      browser = await chromium.launch();
+      // Ctrl+C is the crawl's graceful stop (below); Playwright's own handler would close the
+      // browser and exit before the batch settles and the checkpoint is saved.
+      browser = await chromium.launch({ handleSIGINT: false });
       const contextOptions: Record<string, unknown> = {
         viewport: { width: VIEWPORT.WIDTH, height: VIEWPORT.HEIGHT },
         // Always send a realistic UA. Falling back to Playwright's default
@@ -1031,6 +1039,7 @@ class CrawlerEngine {
         console.log('\n\n⚠️  Graceful shutdown requested (Ctrl+C again to force quit)...');
         console.log('   Finishing current batch and saving progress...');
       };
+      crawlStopHandlers.add(sigintHandler);
       process.on('SIGINT', sigintHandler);
 
       // Process pages in batches for parallel execution

@@ -10,8 +10,9 @@ export interface ComputedHints {
   /** Elements hidden by default that only a `:hover` rule reveals. */
   hoverOnlySelectors: string[];
   /**
-   * Form fields no visitor meets, by {@link fieldKey}: not rendered, or visually hidden behind a
-   * rendered `<label for>` that is the control the visitor clicks. Absent in older data.
+   * Form fields no visitor meets, by {@link fieldKey}: a radio or checkbox not rendered or visually
+   * hidden (a colour swatch), or a field hidden behind a rendered `<label for>` that is the control
+   * the visitor clicks. Text fields in a closed menu or modal are not listed. Absent in older data.
    */
   unseenFields?: string[];
 }

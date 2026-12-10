@@ -7,8 +7,8 @@ import { EXTENDED_FIX_RECOMMENDATIONS } from '../lib/scoring/fix-recommendations
 import { nextjsOverrideFor } from '../lib/scoring/nextjs-recommendations';
 import { buildSiteHints, renderBlockingUrls } from '../lib/analyzers/site-checks/crawl-hints';
 import { RobotsParser, blockingRule, cssJsBlockedIssue, robotsBlockedAssets } from '../lib/parsers/robots-parser';
-import { SEVERITY } from '../lib/constants';
-import { AgenticBrowsingAnalyzer } from '../lib/analyzers/agentic/agentic-browsing-analyzer';
+import { AGENTIC_HINTS_TIMEOUT_MS, SEVERITY } from '../lib/constants';
+import { AgenticBrowsingAnalyzer, collectHints } from '../lib/analyzers/agentic/agentic-browsing-analyzer';
 import { runAgenticChecks } from '../lib/analyzers/agentic/agentic-checks';
 import { MediaSEOAnalyzer } from '../lib/analyzers/seo/media-seo-analyzer';
 import { parse } from 'node-html-parser';
@@ -196,21 +196,47 @@ void describe('Form inputs without a label: computed visibility', () => {
       .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
       .ghost { opacity: 0; }
       .chip { display: inline-block; width: 24px; height: 24px; background: #c00; }
+      .closed { display: none; }
     </style></head><body>
       <input type="radio" class="swatch-input" id="swatch-1" name="color">
       <input type="radio" class="sr" id="swatch-2" name="color2"><label for="swatch-2" class="chip"></label>
-      <input type="radio" class="ghost" id="lonely" name="x">
+      <div class="ghost"><input type="checkbox" id="toggle"></div>
+      <input type="text" class="ghost" id="ghost-text">
+      <div class="closed" role="dialog"><input type="email" id="newsletter-email"></div>
+      <nav class="closed"><input type="search" id="nav-search"></nav>
       <input type="text" id="visible-unlabelled">
     </body></html>`;
 
-  void it('leaves out fields hidden by a stylesheet or hidden behind the label the visitor clicks', async () => {
+  void it('leaves out hidden radios/checkboxes and fields behind a rendered label, keeps text fields', async () => {
     const data = await withPage(html, (page) => AgenticBrowsingAnalyzer.analyze(page, 'https://ex.com/', html));
-    assert.deepStrictEqual(data.checks.formLabels.offenders, ['<input#lonely>', '<input#visible-unlabelled>']);
+    assert.deepStrictEqual(data.checks.formLabels.offenders.sort(), [
+      '<input#ghost-text>',
+      '<input#nav-search>',
+      '<input#newsletter-email>',
+      '<input#visible-unlabelled>',
+    ]);
   });
 
   void it('without computed hints the markup-only rule still applies', () => {
     const offenders = runAgenticChecks(html).checks.formLabels.offenders;
     assert.ok(offenders.includes('<input#swatch-1>'));
+  });
+
+  void it('collects hints for a page with thousands of fields well within the time limit', async () => {
+    const fields = Array.from(
+      { length: 1000 },
+      (_, i) =>
+        `<div><div><input type="radio" class="sr" id="r${i}" name="g${i % 50}"><label for="r${i}" class="chip"></label>` +
+        `<input type="text" name="t${i}"></div></div>`,
+    ).join('');
+    const big = `<!doctype html><html><head><style>.sr{position:absolute;width:1px;height:1px;clip:rect(0 0 0 0)}.chip{display:inline-block;width:20px;height:20px}</style></head><body>${fields}</body></html>`;
+    const { ms, hints } = await withPage(big, async (page) => {
+      const t = Date.now();
+      const h = await collectHints(page);
+      return { ms: Date.now() - t, hints: h };
+    });
+    assert.strictEqual(hints.unseenFields?.length, 1000);
+    assert.ok(ms < AGENTIC_HINTS_TIMEOUT_MS / 3, `collectHints took ${ms} ms`);
   });
 });
 

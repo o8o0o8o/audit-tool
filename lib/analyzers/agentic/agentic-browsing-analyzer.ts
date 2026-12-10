@@ -51,28 +51,44 @@ async function collectHints(chromePage: ChromePage): Promise<ComputedHints> {
         // selector the DOM API cannot query
       }
     }
-    // Form fields no visitor meets, from the computed style: not rendered (display:none on it or an
-    // ancestor, visibility:hidden), or visually hidden (opacity 0, 1px or clipped) while a rendered
-    // <label for> is the control the visitor clicks (colour swatches, styled radios). Keyed like
-    // fieldKey in agentic-checks.ts; a key without an id counts only when every field with it is unseen.
-    const rendered = (el: Element) => el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible';
-    const visuallyHidden = (el: Element) => {
+    // Form fields no visitor meets, from the computed style. Only two patterns: a radio or checkbox
+    // not rendered or visually hidden (a colour swatch, a styled toggle: the visitor clicks what
+    // stands for it), and a field hidden behind a rendered <label for> (the label is the control).
+    // A text field hidden in a closed menu, drawer or modal is still a field visitors fill in, so it
+    // stays in. Keyed like fieldKey in agentic-checks.ts; a key without an id counts only when every
+    // field with it is unseen. Rendered labels are collected once; the ancestor walk runs only for
+    // radios and checkboxes.
+    const isRendered = (el: Element) => el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible';
+    const renderedLabelFor = new Set<string>();
+    for (const label of Array.from(document.querySelectorAll('label[for]'))) {
+      const id = label.getAttribute('for');
+      if (id && !renderedLabelFor.has(id) && isRendered(label)) renderedLabelFor.add(id);
+    }
+    const ownHidden = (el: Element, cs: CSSStyleDeclaration) => {
       const r = el.getBoundingClientRect();
-      if (r.width <= 1 && r.height <= 1) return true;
-      for (let n: Element | null = el; n; n = n.parentElement) {
-        const cs = getComputedStyle(n);
-        if (cs.opacity === '0') return true;
-        if (n === el && (/rect\(\s*0/.test(cs.clip) || /inset\(\s*50%/.test(cs.clipPath))) return true;
-      }
-      return false;
+      return (
+        (r.width <= 1 && r.height <= 1) ||
+        cs.opacity === '0' ||
+        /rect\(\s*0/.test(cs.clip) ||
+        /inset\(\s*50%/.test(cs.clipPath)
+      );
     };
     const unseenByKey = new Map<string, boolean>();
     for (const el of Array.from(document.querySelectorAll('input, select, textarea')).slice(0, 2000)) {
       const id = el.getAttribute('id');
       const key = id ? `#${id}` : `${describe(el)}|${el.getAttribute('name') ?? ''}`;
-      let unseen = !rendered(el);
-      if (!unseen && id && visuallyHidden(el)) {
-        unseen = Array.from(document.querySelectorAll(`label[for="${CSS.escape(id)}"]`)).some(rendered);
+      const type = (el.getAttribute('type') ?? '').toLowerCase();
+      const choice = el.tagName === 'INPUT' && (type === 'radio' || type === 'checkbox');
+      const labelled = !!id && renderedLabelFor.has(id);
+      let unseen = false;
+      if (choice || labelled) {
+        const rects = el.getClientRects().length;
+        const cs = getComputedStyle(el);
+        unseen = rects === 0 || cs.visibility !== 'visible' || ownHidden(el, cs);
+        if (!unseen && choice) {
+          for (let n = el.parentElement; n && !unseen; n = n.parentElement)
+            unseen = getComputedStyle(n).opacity === '0';
+        }
       }
       unseenByKey.set(key, (unseenByKey.get(key) ?? true) && unseen);
     }

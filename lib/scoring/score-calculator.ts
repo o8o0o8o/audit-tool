@@ -20,7 +20,7 @@ import { stripIssueSeverity, compareExamplesWorstFirst, blendOverallScore } from
 import { EXTENDED_FIX_RECOMMENDATIONS } from './fix-recommendations-extended';
 import { logNormalScore, urlPassScore, mean } from './methodologies';
 import { classifyIssue, type IssueTier, type IssueCategory } from './seo-catalog';
-import { wasRead } from '../model/scan-quality';
+import { pageStatus } from '../utils/page-status';
 import type {
   PerformanceSource,
   PageInfo,
@@ -285,13 +285,14 @@ function roundScore(value: number): number {
 }
 
 /**
- * Pages that loaded: HTML pages that were read (`wasRead`, the platform's scan-quality rule: a 2xx
- * status, `status` or a salvage record's `statusCode`). Redirect stubs, non-HTML files, error
- * responses (403, 404, 500, a bot challenge) and pages without a status are not: the page analyzers
- * never ran on them.
+ * Pages the page analyzers ran on: HTML pages that answered 200 (`status`, or a salvage record's
+ * `statusCode`). The crawler analyzes only a 200; any other answer — another 2xx such as a 202
+ * firewall challenge, a redirect stub, 403, 404, 500 — and a page without a status is recorded as
+ * an error, so no score may be made from it.
  */
 export function loadedPageCount(pages: Record<string, PageInfo> | undefined | null): number {
-  return Object.values(pages ?? {}).filter((p) => p && !p.nonHtml && wasRead(p)).length;
+  return Object.values(pages ?? {}).filter((p) => p && !p.nonHtml && !p.redirectOnly && pageStatus(p) === 200)
+    .length;
 }
 
 function enrichIssues(analysisData: {

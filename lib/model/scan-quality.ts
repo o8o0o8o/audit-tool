@@ -68,11 +68,11 @@ export function computeScanQuality(input: ScanQualityInput): ScanQuality & { blo
     if (isBlockedErrorKey(key)) urls.forEach((u) => blockedUrls.add(u));
     else failed += urls.length;
   }
-  for (const p of input.pages) if (isBlockedStatus(p.status)) blockedUrls.add(p.url);
+  for (const p of input.pages) if (isBlockedStatus(pageStatus(p))) blockedUrls.add(p.url);
   const okPages = input.pages.filter((p) => !blockedUrls.has(p.url) && wasRead(p));
   // A page record without a status, listed under no error, was still not read.
   failed += input.pages.filter(
-    (p) => !p.redirectOnly && typeof p.status !== 'number' && !errorUrls.has(p.url) && !blockedUrls.has(p.url),
+    (p) => !p.redirectOnly && typeof pageStatus(p) !== 'number' && !errorUrls.has(p.url) && !blockedUrls.has(p.url),
   ).length;
   const blocked = blockedUrls.size;
   const requested = okPages.length + blocked + failed;

@@ -79,10 +79,13 @@ void describe('a category with nothing measured has no score', () => {
         { bySeverity: NO_SEVERITY, details: {} },
         { 'https://example.com/': { url: 'https://example.com/', ...page } as PageInfo },
       );
-    assert.deepEqual(scoreOf({}), {}, 'no status: not read (the scan-quality rule), was 100/100/100');
+    assert.deepEqual(scoreOf({}), {}, 'no status: not analyzed, was 100/100/100');
     assert.deepEqual(scoreOf({ statusCode: 403 }), {}, 'a salvage record carries statusCode');
     assert.equal(scoreOf({ statusCode: 200 }).seo, 100, 'statusCode 200 is read');
     assert.deepEqual(scoreOf({ status: 200, redirectOnly: true }), {}, 'a redirect stub is not a page');
+    // The crawler analyzes only a 200: a 202 firewall challenge or a 204 is an error, not a page.
+    assert.deepEqual(scoreOf({ status: 202 }), {}, 'a 202 challenge page was not analyzed');
+    assert.deepEqual(scoreOf({ status: 204 }), {}, 'a 204 was not analyzed');
   });
 
   void it('measured accessibility and security still score', () => {

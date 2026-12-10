@@ -751,7 +751,7 @@ async function captureOne(
       }
 
       // Script URLs without integrity; which of them need SRI is decided in Node by the
-      // analyzer's own `needsSri` (vendor loaders and the site's own hosts are exempt).
+      // analyzer's own `needsSri` (only pinned third-party files: an exact version or content hash in the URL).
       const scriptsWithoutIntegrity: string[] = [];
       for (const s of Array.from(document.querySelectorAll('script[src]'))) {
         if (s.getAttribute('integrity')) continue;

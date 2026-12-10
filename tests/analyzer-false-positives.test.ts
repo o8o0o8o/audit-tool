@@ -11,6 +11,7 @@ import { AgenticBrowsingAnalyzer } from '../lib/analyzers/agentic/agentic-browsi
 import { runAgenticChecks } from '../lib/analyzers/agentic/agentic-checks';
 import { MediaSEOAnalyzer } from '../lib/analyzers/seo/media-seo-analyzer';
 import { parse } from 'node-html-parser';
+import { isPinnedUrl, needsSri } from '../lib/analyzers/security/sri-analyzer';
 import { JavaScriptRenderingAnalyzer } from '../lib/analyzers/seo/javascript-rendering-analyzer';
 import {
   allowsSharedCache,
@@ -329,5 +330,34 @@ void describe('Same JavaScript library loaded more than once', () => {
       'https://code.jquery.com/jquery-1.12.4.min.js': { resourceType: 'script' },
     };
     assert.strictEqual(dupes(r).length, 1);
+  });
+});
+
+void describe('External scripts missing SRI: only pinned third-party files', () => {
+  const page = 'https://www.example.com/';
+  void it('asks for SRI on files whose URL names one version', () => {
+    for (const src of [
+      'https://cdn.jsdelivr.net/npm/lodash@4.17.21/lodash.min.js',
+      'https://cdnjs.cloudflare.com/ajax/libs/jquery/3.6.0/jquery.min.js',
+      'https://code.jquery.com/jquery-3.7.1.min.js',
+      'https://cdn.vendor.test/build/app.3f9a1c2b.js',
+      'https://cdn.vendor.test/lib.js?ver=6.4.2',
+    ]) {
+      assert.strictEqual(needsSri(src, page), true, src);
+    }
+  });
+
+  void it('leaves out loaders that change behind a fixed URL, with no vendor list', () => {
+    for (const src of [
+      'https://analytics.ahrefs.com/analytics.js',
+      'https://js.stripe.com/v3/',
+      'https://www.googletagmanager.com/gtm.js?id=GTM-ABC1234',
+      'https://widget.unknown-vendor.test/loader.js',
+      'https://cdn.jsdelivr.net/npm/bootstrap@5/dist/js/bootstrap.min.js',
+      'https://fonts.googleapis.com/css2?family=Inter:wght@400;700',
+    ]) {
+      assert.strictEqual(needsSri(src, page), false, src);
+    }
+    assert.strictEqual(isPinnedUrl('https://widget.test/bundle.min.js'), false);
   });
 });

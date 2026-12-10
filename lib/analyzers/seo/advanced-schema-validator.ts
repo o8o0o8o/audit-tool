@@ -21,6 +21,41 @@ interface SchemaObject {
 type SchemaValue = string | number | boolean | null | undefined | SchemaObject | SchemaValue[];
 type SchemaValidator = (schema: SchemaObject, url: string) => SchemaValidationResult;
 
+/** Every JSON-LD node on the page that has an `@id` and describes the thing (more than the `@id`). */
+export function jsonLdIdIndex(roots: unknown[]): Map<string, SchemaObject> {
+  const index = new Map<string, SchemaObject>();
+  const seen = new Set<unknown>();
+  const visit = (node: unknown, depth: number) => {
+    if (!node || typeof node !== 'object' || depth > 12 || seen.has(node)) return;
+    seen.add(node);
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item, depth + 1);
+      return;
+    }
+    const obj = node as SchemaObject;
+    const id = obj['@id'];
+    if (typeof id === 'string' && Object.keys(obj).length > 1 && !index.has(id)) index.set(id, obj);
+    for (const value of Object.values(obj)) visit(value, depth + 1);
+  };
+  for (const root of roots) visit(root, 0);
+  return index;
+}
+
+const isReference = (v: SchemaValue): v is SchemaObject =>
+  !!v && typeof v === 'object' && !Array.isArray(v) && typeof v['@id'] === 'string' && Object.keys(v).length === 1;
+
+/**
+ * The schema with its property values that only reference another node (`{"@id": "…#primaryimage"}`)
+ * replaced by that node from the page's JSON-LD graph, as Google reads them. A reference to a node
+ * not on the page stays as it is.
+ */
+export function resolveReferences(schema: SchemaObject, index: Map<string, SchemaObject>): SchemaObject {
+  if (!index.size) return schema;
+  const resolve = (v: SchemaValue): SchemaValue =>
+    isReference(v) ? (index.get(v['@id'] as string) ?? v) : Array.isArray(v) ? v.map(resolve) : v;
+  return Object.fromEntries(Object.entries(schema).map(([k, v]) => [k, k === '@id' ? v : resolve(v)]));
+}
+
 /**
  * Validate required and recommended fields on a schema object.
  * Pushes issues for missing required fields, warnings for missing recommended fields.
@@ -122,16 +157,19 @@ class AdvancedSchemaValidator {
       return { issues, warnings, schemaData };
     }
 
+    const idIndex = jsonLdIdIndex(schemas.map((x) => x.raw));
     for (const schemaInfo of schemas) {
       const type = schemaInfo.type;
-      const schema = schemaInfo.raw as SchemaObject | undefined;
-      if (!type || !schema) continue;
+      const raw = schemaInfo.raw as SchemaObject | undefined;
+      if (!type || !raw) continue;
+      const schema = resolveReferences(raw, idIndex);
 
       schemaData.types.push(type);
 
       // schema.org vocabulary: unknown types/properties, wrong domain, bad @context
-      const contextValue = schema['@context'] ?? schemaInfo.context;
-      for (const f of validateSchemaVocabulary(schema, contextValue)) {
+      // (read on the block as written: a resolved reference is checked where it is defined)
+      const contextValue = raw['@context'] ?? schemaInfo.context;
+      for (const f of validateSchemaVocabulary(raw, contextValue)) {
         const issue = vocabFindingToIssue(f, url);
         (issue.severity === SEVERITY.LOW ? warnings : issues).push(issue);
       }

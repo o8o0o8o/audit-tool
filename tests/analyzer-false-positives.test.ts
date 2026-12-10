@@ -11,6 +11,8 @@ import { AgenticBrowsingAnalyzer } from '../lib/analyzers/agentic/agentic-browsi
 import { runAgenticChecks } from '../lib/analyzers/agentic/agentic-checks';
 import { MediaSEOAnalyzer } from '../lib/analyzers/seo/media-seo-analyzer';
 import { parse } from 'node-html-parser';
+import { copyrightYear } from '../lib/analyzers/content/freshness-analyzer';
+import { AdvancedSchemaValidator } from '../lib/analyzers/seo/advanced-schema-validator';
 import { hasPlaceholderText } from '../lib/analyzers/visual/text-integrity-analyzer';
 import { isPinnedUrl, needsSri } from '../lib/analyzers/security/sri-analyzer';
 import { JavaScriptRenderingAnalyzer } from '../lib/analyzers/seo/javascript-rendering-analyzer';
@@ -373,5 +375,46 @@ void describe('Placeholder text (lorem ipsum)', () => {
   void it('is the filler itself: its opening words, or a run of its Latin words', () => {
     assert.strictEqual(hasPlaceholderText('Lorem ipsum dolor sit amet, consectetur adipiscing elit.'), true);
     assert.strictEqual(hasPlaceholderText('Sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.'), true);
+  });
+});
+
+void describe('copyright year and JSON-LD @id references', () => {
+  void it('takes the last year of a copyright range', () => {
+    assert.strictEqual(copyrightYear('© 2003-2026 Yoast BV'), 2026);
+    assert.strictEqual(copyrightYear('Copyright © 2010 – 2025 Acme'), 2025);
+    assert.strictEqual(copyrightYear('© 2024 Acme'), 2024);
+    assert.strictEqual(copyrightYear('All rights reserved'), null);
+  });
+
+  void it('resolves an Article image given as an @id reference within the page graph', () => {
+    const graph = {
+      '@context': 'https://schema.org',
+      '@graph': [
+        {
+          '@type': 'Article',
+          headline: 'Post',
+          author: { '@id': 'https://ex.com/#me' },
+          datePublished: '2024-01-01',
+          image: { '@id': 'https://ex.com/post/#primaryimage' },
+        },
+        { '@type': 'ImageObject', '@id': 'https://ex.com/post/#primaryimage', url: 'https://ex.com/img.jpg' },
+        { '@type': 'Person', '@id': 'https://ex.com/#me', name: 'Ann' },
+      ],
+    };
+    const items = graph['@graph'];
+    const pageData = {
+      structuredData: { jsonLdSchemas: items.map((raw) => ({ type: raw['@type'], raw })) },
+    } as unknown as PageInfo;
+    const r = AdvancedSchemaValidator.validate(pageData, 'https://ex.com/post/');
+    assert.ok(![...r.issues, ...r.warnings].some((i) => i.message === 'Article image URL may be invalid'));
+
+    // A reference to a node that is not on the page is still flagged.
+    const dangling = {
+      structuredData: {
+        jsonLdSchemas: [{ type: 'Article', raw: { ...items[0], image: { '@id': 'https://ex.com/#nothing' } } }],
+      },
+    } as unknown as PageInfo;
+    const r2 = AdvancedSchemaValidator.validate(dangling, 'https://ex.com/post/');
+    assert.ok(r2.warnings.some((i) => i.message === 'Article image URL may be invalid'));
   });
 });

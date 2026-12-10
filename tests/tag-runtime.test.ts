@@ -155,6 +155,22 @@ void test('dataLayer overwrite, consent order, internal UTM links, view_item', (
   assert.ok(m.includes('Product page sends no view_item event'));
 });
 
+void test('consent default after tags start is decided from the hits, not the dataLayer order', () => {
+  // GTM's Consent Initialization sets the default after the gtm.js event: hits carry gcs/gcd.
+  const late = { consentDefaultIndex: 3, firstTagIndex: 0, hasViewItem: false };
+  const withConsent = messages(input({ [hit('tid=G-AAAA111111&en=page_view&gcs=G100&gcd=13l3l3l3l1')]: {} }, { dataLayer: late }));
+  assert.ok(!withConsent.includes('Consent Mode default set after tags start'));
+  // No hit at all: nothing was sent without consent state.
+  assert.ok(!messages(input({}, { dataLayer: late })).includes('Consent Mode default set after tags start'));
+  // A hit without consent state on a page that sets a default went out before it.
+  const before = { consentDefaultIndex: 0, firstTagIndex: 1, hasViewItem: false };
+  assert.ok(
+    messages(input({ [hit('tid=G-AAAA111111&en=page_view')]: {} }, { dataLayer: before })).includes(
+      'Consent Mode default set after tags start',
+    ),
+  );
+});
+
 void test('behaviour probe helpers', () => {
   assert.deepEqual(brandSiblingHosts('www.acmeshoes.com', ['shop.acmeshoes.de', 'blog.acmeshoes.com', 'twitter.com']), [
     'shop.acmeshoes.de',

@@ -9,7 +9,7 @@
  *   page views to several properties; duplicate page_view on load
  * - GA4 debug mode in production; personal data (emails, credentials) in hits
  * - duplicate Meta Pixel PageView
- * - dataLayer overwritten after GTM loads; consent default set after tags start
+ * - dataLayer overwritten after GTM loads; GA4 hits sent before the consent default (no gcs/gcd)
  * - internal links carrying utm_ parameters
  * - product pages without a view_item event
  */
@@ -437,12 +437,16 @@ export function tagRuntimeIssues(input: TagPageInput): { issues: Issue[]; info: 
       severity: SEVERITY.MEDIUM,
     });
   }
+  // Decided from the hits: a GA4 hit sent once a consent default is in place carries the consent
+  // state (gcs / gcd). The dataLayer order alone says nothing: GTM's Consent Initialization trigger
+  // sets the default after the gtm.js event, before any tag fires.
   const dl = input.dataLayer;
-  if (dl && dl.consentDefaultIndex >= 0 && dl.firstTagIndex >= 0 && dl.consentDefaultIndex > dl.firstTagIndex) {
+  const hitsWithoutConsent = events.filter((e) => !e.params.gcs && !e.params.gcd);
+  if (dl && dl.consentDefaultIndex >= 0 && hitsWithoutConsent.length > 0) {
+    const names = [...new Set(hitsWithoutConsent.map((e) => e.en))].slice(0, 3).map(escapeHtml).join(', ');
     issues.push({
       message: 'Consent Mode default set after tags start',
-      detail:
-        'The dataLayer has the consent default command after a config command or the gtm.js event, so the first hits are sent without consent state. Set the consent default before loading GTM / gtag config.',
+      detail: `The page sets a Consent Mode default, but ${hitsWithoutConsent.length} GA4 hit(s) (${names}) were sent without consent state (no gcs / gcd parameter), so they went out before the default was set. Set the consent default before loading GTM / gtag config.`,
       severity: SEVERITY.MEDIUM,
     });
   }

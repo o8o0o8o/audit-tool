@@ -11,6 +11,7 @@ import { AgenticBrowsingAnalyzer } from '../lib/analyzers/agentic/agentic-browsi
 import { runAgenticChecks } from '../lib/analyzers/agentic/agentic-checks';
 import { MediaSEOAnalyzer } from '../lib/analyzers/seo/media-seo-analyzer';
 import { parse } from 'node-html-parser';
+import { hasPlaceholderText } from '../lib/analyzers/visual/text-integrity-analyzer';
 import { isPinnedUrl, needsSri } from '../lib/analyzers/security/sri-analyzer';
 import { JavaScriptRenderingAnalyzer } from '../lib/analyzers/seo/javascript-rendering-analyzer';
 import {
@@ -359,5 +360,18 @@ void describe('External scripts missing SRI: only pinned third-party files', () 
       assert.strictEqual(needsSri(src, page), false, src);
     }
     assert.strictEqual(isPinnedUrl('https://widget.test/bundle.min.js'), false);
+  });
+});
+
+void describe('Placeholder text (lorem ipsum)', () => {
+  void it('is not prose that mentions Lorem Ipsum', () => {
+    assert.strictEqual(hasPlaceholderText('Why you should never publish Lorem Ipsum on a live page.'), false);
+    assert.strictEqual(hasPlaceholderText('Designers use lorem ipsum as filler text in mock-ups.'), false);
+    assert.strictEqual(hasPlaceholderText('Sit in the sun et al.'), false);
+  });
+
+  void it('is the filler itself: its opening words, or a run of its Latin words', () => {
+    assert.strictEqual(hasPlaceholderText('Lorem ipsum dolor sit amet, consectetur adipiscing elit.'), true);
+    assert.strictEqual(hasPlaceholderText('Sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.'), true);
   });
 });

@@ -3,7 +3,14 @@ import assert from 'node:assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { callLlmText, llmClientDeps, type LlmJsonRequest } from '../lib/phase4/llm-client';
+import {
+  callLlmText,
+  llmClientDeps,
+  retryDelayMs,
+  LLM_MAX_ATTEMPTS,
+  LLM_MAX_CONCURRENT,
+  type LlmJsonRequest,
+} from '../lib/phase4/llm-client';
 import { getLlmUsageSnapshot, resetLlmUsage } from '../lib/utils/llm-usage-tracker';
 
 interface FetchCall {
@@ -19,6 +26,7 @@ const realKey = process.env.ANTHROPIC_API_KEY;
 let fetchCalls: FetchCall[];
 let cliPrompts: string[];
 let cliAvailable: boolean;
+let sleeps: number[];
 
 function stubFetch(status = 200, text = 'api reply'): void {
   globalThis.fetch = (async (url: string, init: RequestInit) => {
@@ -41,7 +49,9 @@ void describe('llm client — shared client', () => {
     fetchCalls = [];
     cliPrompts = [];
     cliAvailable = false;
+    sleeps = [];
     resetLlmUsage();
+    llmClientDeps.sleep = async (ms: number) => void sleeps.push(ms);
     stubFetch();
     llmClientDeps.isClaudeCliAvailable = () => cliAvailable;
     llmClientDeps.callClaudeCli = async (prompt: string) => {
@@ -140,6 +150,157 @@ void describe('llm client — shared client', () => {
     assert.strictEqual(cliPrompts.length, 0);
     assert.strictEqual(await callLlmText(request({ apiKey: 'k', transport: 'cli' })), 'cli reply');
     assert.strictEqual(fetchCalls.length, 0);
+  });
+});
+
+void describe('llm client — failed replies, retries and concurrency', () => {
+  const cacheDirs: string[] = [];
+  const newCacheDir = () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'llm-client-'));
+    cacheDirs.push(d);
+    return d;
+  };
+
+  beforeEach(() => {
+    fetchCalls = [];
+    sleeps = [];
+    resetLlmUsage();
+    llmClientDeps.sleep = async (ms: number) => void sleeps.push(ms);
+    llmClientDeps.isClaudeCliAvailable = () => false;
+    delete process.env.ANTHROPIC_API_KEY;
+  });
+
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    Object.assign(llmClientDeps, realDeps);
+    if (realKey === undefined) delete process.env.ANTHROPIC_API_KEY;
+    else process.env.ANTHROPIC_API_KEY = realKey;
+  });
+
+  /** A fetch that answers each call from `replies` in turn (the last one repeats). */
+  function scriptedFetch(replies: Array<{ status: number; body: unknown; headers?: Record<string, string> }>): void {
+    globalThis.fetch = (async () => {
+      const r = replies[Math.min(fetchCalls.length, replies.length - 1)]!;
+      fetchCalls.push({ url: '', headers: {}, body: {} });
+      return new Response(JSON.stringify(r.body), { status: r.status, headers: r.headers });
+    }) as typeof fetch;
+  }
+  const ok = (text: string, stop_reason = 'end_turn') => ({
+    status: 200,
+    body: { content: [{ type: 'text', text }], model: 'm', stop_reason, usage: { input_tokens: 1, output_tokens: 1 } },
+  });
+
+  void it('does not use or cache a reply cut off at max_tokens', async () => {
+    const cacheDir = newCacheDir();
+    scriptedFetch([ok('{"drop":[', 'max_tokens')]);
+    assert.strictEqual(await callLlmText(request({ apiKey: 'k', cacheDir })), null);
+    assert.deepStrictEqual(fs.readdirSync(cacheDir), []);
+    // The next run asks again rather than reading a truncated cache entry.
+    scriptedFetch([ok('{"drop":[]}')]);
+    fetchCalls = [];
+    assert.strictEqual(await callLlmText(request({ apiKey: 'k', cacheDir })), '{"drop":[]}');
+    assert.strictEqual(fetchCalls.length, 1);
+    assert.strictEqual(fs.readdirSync(cacheDir).length, 1);
+  });
+
+  void it('does not cache a failed CLI reply', async () => {
+    const cacheDir = newCacheDir();
+    llmClientDeps.isClaudeCliAvailable = () => true;
+    llmClientDeps.callClaudeCli = async () => null;
+    assert.strictEqual(await callLlmText(request({ cacheDir })), null);
+    assert.deepStrictEqual(fs.readdirSync(cacheDir), []);
+  });
+
+  void it('retries 429 and 529 with backoff, then answers', async () => {
+    scriptedFetch([
+      { status: 429, body: { type: 'error' }, headers: { 'retry-after': '3' } },
+      { status: 529, body: { type: 'error', error: { type: 'overloaded_error' } } },
+      ok('third time'),
+    ]);
+    assert.strictEqual(await callLlmText(request({ apiKey: 'k' })), 'third time');
+    assert.strictEqual(fetchCalls.length, 3);
+    assert.deepStrictEqual(sleeps, [3000, retryDelayMs(2, null)]);
+  });
+
+  void it('does not use a refused reply and gives up when retry-after is beyond the cap', async () => {
+    scriptedFetch([ok('no', 'refusal')]);
+    assert.strictEqual(await callLlmText(request({ apiKey: 'k' })), null);
+    fetchCalls = [];
+    scriptedFetch([{ status: 429, body: {}, headers: { 'retry-after': '600' } }, ok('late')]);
+    assert.strictEqual(await callLlmText(request({ apiKey: 'k' })), null);
+    assert.strictEqual(fetchCalls.length, 1);
+    assert.deepStrictEqual(sleeps, []);
+  });
+
+  void it('frees the slot while a call waits to retry', async () => {
+    let releaseSleep: () => void = () => undefined;
+    let sleeping = 0;
+    llmClientDeps.sleep = () =>
+      new Promise<void>((resolve) => {
+        sleeping++;
+        releaseSleep = resolve;
+      });
+    let calls = 0;
+    let active = 0;
+    let peak = 0;
+    globalThis.fetch = (async () => {
+      calls++;
+      // The first call is rate limited once; every other call answers after a moment.
+      if (calls === 1) return new Response('{}', { status: 429 });
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise((r) => setTimeout(r, 5));
+      active--;
+      return new Response(JSON.stringify(ok('x').body), { status: 200 });
+    }) as typeof fetch;
+    const first = callLlmText(request({ apiKey: 'k', user: 'first' }));
+    await new Promise((r) => setTimeout(r, 5));
+    assert.strictEqual(sleeping, 1);
+    // With the first call asleep, a full set of other calls still runs.
+    const others = await Promise.all(
+      Array.from({ length: LLM_MAX_CONCURRENT }, (_, i) => callLlmText(request({ apiKey: 'k', user: `o${i}` }))),
+    );
+    assert.deepStrictEqual(others, Array(LLM_MAX_CONCURRENT).fill('x'));
+    assert.strictEqual(peak, LLM_MAX_CONCURRENT, 'the sleeping call held no slot');
+    releaseSleep();
+    assert.strictEqual(await first, 'x');
+  });
+
+  void it(`gives up after ${LLM_MAX_ATTEMPTS} attempts and never retries other errors`, async () => {
+    scriptedFetch([{ status: 529, body: {} }]);
+    assert.strictEqual(await callLlmText(request({ apiKey: 'k' })), null);
+    assert.strictEqual(fetchCalls.length, LLM_MAX_ATTEMPTS);
+    fetchCalls = [];
+    scriptedFetch([{ status: 400, body: { error: { type: 'invalid_request_error' } } }]);
+    assert.strictEqual(await callLlmText(request({ apiKey: 'k' })), null);
+    assert.strictEqual(fetchCalls.length, 1);
+  });
+
+  void it('backs off exponentially, capped, and honours retry-after', () => {
+    assert.strictEqual(retryDelayMs(1, null), 2000);
+    assert.strictEqual(retryDelayMs(2, null), 4000);
+    assert.strictEqual(retryDelayMs(10, null), 30_000);
+    assert.strictEqual(retryDelayMs(1, '5'), 5000);
+    assert.strictEqual(retryDelayMs(1, '30'), 30_000);
+    assert.strictEqual(retryDelayMs(1, '999'), null, 'a longer wait than the cap gives up');
+    assert.strictEqual(retryDelayMs(1, 'soon'), 2000);
+  });
+
+  void it(`runs at most ${LLM_MAX_CONCURRENT} calls at once across callers`, async () => {
+    let active = 0;
+    let peak = 0;
+    globalThis.fetch = (async () => {
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise((r) => setTimeout(r, 5));
+      active--;
+      return new Response(JSON.stringify(ok('x').body), { status: 200 });
+    }) as typeof fetch;
+    const replies = await Promise.all(
+      Array.from({ length: 12 }, (_, i) => callLlmText(request({ apiKey: 'k', user: `u${i}` }))),
+    );
+    assert.deepStrictEqual(replies, Array(12).fill('x'));
+    assert.strictEqual(peak, LLM_MAX_CONCURRENT);
   });
 });
 

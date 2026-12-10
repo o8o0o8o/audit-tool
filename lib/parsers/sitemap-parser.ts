@@ -5,7 +5,7 @@
 
 import { parse, type HTMLElement } from 'node-html-parser';
 import { SEVERITY, THRESHOLDS } from '../constants';
-import { fetchWithTimeout, readResponseTextCapped } from '../utils';
+import { readResponseTextCapped } from '../utils';
 import { fetchTextViaBrowser, type BrowserFetchResult } from '../crawler/browser-fetch';
 import {
   describeBlockedResponse,
@@ -75,10 +75,31 @@ export interface SitemapFetchOutcome {
 
 /** Injected in tests; the defaults are the network fetch and the real-browser fallback. */
 export interface SitemapFetchDeps {
-  fetchPlain?: (url: string, timeoutMs: number) => Promise<Response>;
+  /** One request; `signal` aborts it, its body included, after `timeoutMs`. */
+  fetchPlain?: (url: string, init: { signal: AbortSignal; timeoutMs: number }) => Promise<Response>;
   fetchBrowser?: (url: string, maxBytes: number) => Promise<BrowserFetchResult>;
   sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+  /** First and longer retry timeouts; default `FETCH_TIMEOUT`, `SITEMAP_RETRY_TIMEOUT`. */
+  timeoutsMs?: [number, number];
 }
+
+/**
+ * Limits on reading one run's sitemaps, shared by every fetch of `parseSitemaps`: a total time
+ * budget (sitemaps not started before it runs out are counted as not read), and per host the
+ * number of sitemaps that timed out — after two, that host gets one short try, no long retry
+ * and no browser.
+ */
+export interface SitemapReadBudget {
+  deadline: number;
+  timeoutsByHost: Map<string, number>;
+}
+
+/** Sitemaps of a host that timed out before its further sitemaps get only one short try. */
+const HOST_TIMEOUTS_BEFORE_SHORT_TRY = 2;
+
+/** Gateway errors a CDN gives while the origin is still building a large sitemap: worth one longer try. */
+const RETRYABLE_STATUSES = new Set([502, 503, 504]);
 
 /** An aborted fetch (our timeout) as opposed to a network failure. */
 function isTimeoutError(error: unknown): boolean {
@@ -86,38 +107,76 @@ function isTimeoutError(error: unknown): boolean {
   return name === 'AbortError' || name === 'TimeoutError';
 }
 
+const defaultFetchPlain: NonNullable<SitemapFetchDeps['fetchPlain']> = (url, { signal }) => fetch(url, { signal });
+
+/** One request whose timeout covers the body too (`fetchWithTimeout` stops timing at the headers). */
+async function fetchTimed(
+  fetchPlain: NonNullable<SitemapFetchDeps['fetchPlain']>,
+  url: string,
+  timeoutMs: number,
+): Promise<{ status: number; headers: Headers; text: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetchPlain(url, { signal: controller.signal, timeoutMs });
+    const text = await readResponseTextCapped(response, THRESHOLDS.MAX_SITEMAP_FETCH);
+    if (controller.signal.aborted) throw Object.assign(new Error('This operation was aborted'), { name: 'AbortError' });
+    return { status: response.status, headers: response.headers, text };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function hostOfUrl(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
 /**
- * Fetch a sitemap document. A fetch that times out or fails on the network is tried once more
- * with a longer timeout; when the plain fetch is still not sitemap XML (bot protection, a
- * challenge page, no answer) a real browser tries it. Returns the best text obtained and, when it
- * is not sitemap XML, why: our timeout, a network error, a refused request (never evidence
- * against the site) or a 5xx. Any other answer (404, an HTML page) is the file's own problem and
- * has no `failure`.
+ * Fetch a sitemap document. A fetch that times out, fails on the network or gets a gateway error
+ * (502/503/504, not a bot challenge) is tried once more with a longer timeout; when the plain
+ * fetch is still not sitemap XML (bot protection, a challenge page, no answer) a real browser
+ * tries it. Returns the best text obtained and, when it is not sitemap XML, why: our timeout, a
+ * network error, a refused request (never evidence against the site) or a 5xx. Any other answer
+ * (404, an HTML page) is the file's own problem and has no `failure`.
  */
-export async function fetchSitemapText(url: string, deps: SitemapFetchDeps = {}): Promise<SitemapFetchOutcome> {
-  const fetchPlain = deps.fetchPlain ?? fetchWithTimeout;
+export async function fetchSitemapText(
+  url: string,
+  deps: SitemapFetchDeps = {},
+  budget?: SitemapReadBudget,
+): Promise<SitemapFetchOutcome> {
+  const fetchPlain = deps.fetchPlain ?? defaultFetchPlain;
   const fetchBrowser = deps.fetchBrowser ?? fetchTextViaBrowser;
+  const host = hostOfUrl(url);
+  // A host whose sitemaps keep timing out gets one short try: no long retry, no browser.
+  const shortTry = (budget?.timeoutsByHost.get(host) ?? 0) >= HOST_TIMEOUTS_BEFORE_SHORT_TRY;
   let status: number | null = null;
   let headers: Headers | null = null;
   let text = '';
   let thrown: unknown;
-  const timeouts = [THRESHOLDS.FETCH_TIMEOUT, THRESHOLDS.SITEMAP_RETRY_TIMEOUT];
+  const [first, longer] = deps.timeoutsMs ?? [THRESHOLDS.FETCH_TIMEOUT, THRESHOLDS.SITEMAP_RETRY_TIMEOUT];
+  const timeouts = shortTry ? [first] : [first, longer];
   for (const [attempt, timeout] of timeouts.entries()) {
+    const next = attempt + 1 < timeouts.length ? ' — trying again' : '';
     try {
-      const response = await fetchWithRetryAfter(() => fetchPlain(url, timeout), {
+      const response = await fetchWithRetryAfter(() => fetchTimed(fetchPlain, url, timeout), {
         sleep: deps.sleep,
         onRetry: (n, waitMs) =>
           console.warn(`Sitemap ${url} returned HTTP 429 — retry ${n} in ${Math.round(waitMs / 1000)}s`),
       });
       status = response.status;
       headers = response.headers;
-      text = await readResponseTextCapped(response, THRESHOLDS.MAX_SITEMAP_FETCH);
+      text = response.text;
       thrown = undefined;
-      break;
+      const gatewayError = RETRYABLE_STATUSES.has(status) && !isBlockedResponse(status, headers, text);
+      if (!gatewayError) break;
+      console.warn(`Sitemap fetch ${url} got HTTP ${status}${next}`);
     } catch (error: unknown) {
       thrown = error;
       const what = isTimeoutError(error) ? `timed out after ${timeout / 1000}s` : `failed: ${(error as Error).message}`;
-      const next = attempt + 1 < timeouts.length ? ' — trying again' : '';
       console.warn(`Sitemap fetch ${url} ${what}${next}`);
     }
   }
@@ -128,7 +187,7 @@ export async function fetchSitemapText(url: string, deps: SitemapFetchDeps = {})
   }
   // Plain fetch blocked, unanswered or not a sitemap — a real browser can clear a JS
   // bot-protection challenge and reach the actual XML.
-  const viaBrowser = await fetchBrowser(url, THRESHOLDS.MAX_SITEMAP_FETCH).catch(() => null);
+  const viaBrowser = shortTry ? null : await fetchBrowser(url, THRESHOLDS.MAX_SITEMAP_FETCH).catch(() => null);
   if (viaBrowser && looksLikeSitemap(viaBrowser.text)) return viaBrowser;
   if (status === null && viaBrowser) {
     // The plain fetch never got an answer; judge by the browser's.
@@ -137,7 +196,9 @@ export async function fetchSitemapText(url: string, deps: SitemapFetchDeps = {})
     text = viaBrowser.text;
   }
   if (status === null) {
-    return { status, text, failure: { reason: isTimeoutError(thrown) ? 'timeout' : 'network' } };
+    const timedOut = isTimeoutError(thrown);
+    if (timedOut && budget) budget.timeoutsByHost.set(host, (budget.timeoutsByHost.get(host) ?? 0) + 1);
+    return { status, text, failure: { reason: timedOut ? 'timeout' : 'network' } };
   }
   // A challenge page in place of the XML is a refusal whatever its status.
   if (isBlockedResponse(status, headers, text) || isChallengeBody(text)) {
@@ -421,6 +482,17 @@ class SitemapParser {
 
     console.log('Analyzing sitemaps...');
     const originHost = hostOf(origin);
+    const now = deps.now ?? Date.now;
+    const budget: SitemapReadBudget = {
+      deadline: now() + THRESHOLDS.SITEMAP_READ_BUDGET_MS,
+      timeoutsByHost: new Map(),
+    };
+    // Past the time budget the remaining sitemaps are not fetched, only counted as not read.
+    const outOfTime = (url: string) => {
+      if (now() < budget.deadline) return false;
+      markUnread(url, { reason: 'time-budget' });
+      return true;
+    };
 
     for (const sitemapUrl of sitemapUrls) {
       try {
@@ -435,9 +507,10 @@ class SitemapParser {
           });
           continue;
         }
+        if (outOfTime(sitemapUrl)) continue;
         console.log(`Fetching sitemap: ${sitemapUrl}`);
 
-        const fetched = await fetchSitemapText(sitemapUrl, deps);
+        const fetched = await fetchSitemapText(sitemapUrl, deps, budget);
         const { status: sitemapStatus, text: sitemap } = fetched;
 
         // Not sitemap XML even after the retry and the browser fallback. A timeout, a network
@@ -523,9 +596,10 @@ class SitemapParser {
                 continue;
               }
 
+              if (outOfTime(sitemapPage)) continue;
               console.log(`  Fetching nested sitemap: ${sitemapPage}`);
 
-              const nestedFetch = await fetchSitemapText(sitemapPage, deps);
+              const nestedFetch = await fetchSitemapText(sitemapPage, deps, budget);
               const { status: nestedStatus, text: sitemapPageText } = nestedFetch;
 
               if (!looksLikeSitemap(sitemapPageText)) {

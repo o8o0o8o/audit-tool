@@ -36,8 +36,8 @@ void describe('fetchSitemapText', () => {
   void it('retries a timed-out fetch once with a longer timeout', async () => {
     const timeouts: number[] = [];
     const out = await fetchSitemapText('https://e.com/s.xml', {
-      fetchPlain: async (_url, timeout) => {
-        timeouts.push(timeout);
+      fetchPlain: async (_url, { timeoutMs }) => {
+        timeouts.push(timeoutMs);
         if (timeouts.length === 1) throw abortError();
         return new Response(URLSET, { status: 200 });
       },
@@ -48,6 +48,45 @@ void describe('fetchSitemapText', () => {
     assert.deepStrictEqual(timeouts, [THRESHOLDS.FETCH_TIMEOUT, THRESHOLDS.SITEMAP_RETRY_TIMEOUT]);
     assert.strictEqual(out.failure, undefined);
     assert.match(out.text, /<urlset/);
+  });
+
+  void it('retries a CDN gateway error (502/503/504) with the longer timeout', async () => {
+    const statuses: number[] = [];
+    const out = await fetchSitemapText('https://e.com/s.xml', {
+      fetchPlain: async () => {
+        const status = statuses.length === 0 ? 504 : 200;
+        statuses.push(status);
+        return new Response(status === 200 ? URLSET : 'Gateway Timeout', { status });
+      },
+      fetchBrowser: async () => {
+        throw new Error('browser must not be used');
+      },
+    });
+    assert.deepStrictEqual(statuses, [504, 200]);
+    assert.strictEqual(out.failure, undefined);
+  });
+
+  void it('times out a body that never finishes, not only the headers', async () => {
+    const stalled = (signal: AbortSignal) =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('<urlset>'));
+            signal.addEventListener('abort', () => controller.error(abortError()));
+          },
+        }),
+        { status: 200 },
+      );
+    const started = Date.now();
+    const out = await fetchSitemapText('https://e.com/s.xml', {
+      fetchPlain: async (_url, { signal }) => stalled(signal),
+      fetchBrowser: async () => {
+        throw new Error('no browser');
+      },
+      timeoutsMs: [20, 40],
+    });
+    assert.deepStrictEqual(out.failure, { reason: 'timeout' });
+    assert.ok(Date.now() - started < 2000);
   });
 
   void it('falls back to the browser after two timeouts', async () => {
@@ -125,6 +164,63 @@ void describe('SitemapParser.parseSitemaps with a sitemap that cannot be read', 
       !result.errors.some((e) => /post-sitemap|nested sitemap|processing sitemap/i.test(`${e.message} ${e.detail}`)),
       JSON.stringify(result.errors),
     );
+  });
+
+  void it('reports a nested 5xx as a finding and as unread', async () => {
+    const result = await SitemapParser.parseSitemaps('https://e.com', ['https://e.com/sitemap_index.xml'], {
+      fetchPlain: async (url) => {
+        if (url.endsWith('sitemap_index.xml')) return new Response(INDEX, { status: 200 });
+        if (url.endsWith('page-sitemap.xml')) return new Response(URLSET, { status: 200 });
+        return new Response('down', { status: 500 });
+      },
+      fetchBrowser: async () => ({ status: 500, text: 'down' }),
+    });
+    assert.deepStrictEqual(result.unread, [
+      { url: 'https://e.com/post-sitemap.xml', reason: 'server-error', status: 500 },
+    ]);
+    assert.ok(result.errors.some((e) => e.message === 'Failed to fetch nested sitemap'));
+  });
+
+  void it('after two timeouts on a host, its further sitemaps get one short try and no browser', async () => {
+    const many =
+      '<sitemapindex>' +
+      ['a', 'b', 'c', 'd'].map((n) => `<sitemap><loc>https://e.com/${n}.xml</loc></sitemap>`).join('') +
+      '</sitemapindex>';
+    const calls: string[] = [];
+    let browser = 0;
+    const result = await SitemapParser.parseSitemaps('https://e.com', ['https://e.com/index.xml'], {
+      fetchPlain: async (url) => {
+        if (url.endsWith('index.xml')) return new Response(many, { status: 200 });
+        calls.push(url);
+        throw abortError();
+      },
+      fetchBrowser: async () => {
+        browser++;
+        throw new Error('no browser');
+      },
+    });
+    assert.strictEqual(calls.filter((u) => u.endsWith('/a.xml')).length, 2);
+    assert.strictEqual(calls.filter((u) => u.endsWith('/c.xml')).length, 1);
+    assert.strictEqual(calls.filter((u) => u.endsWith('/d.xml')).length, 1);
+    assert.strictEqual(browser, 2);
+    assert.strictEqual(result.unread.length, 4);
+  });
+
+  void it('counts sitemaps not started within the time budget as not read', async () => {
+    let clock = 0;
+    const result = await SitemapParser.parseSitemaps('https://e.com', ['https://e.com/sitemap_index.xml'], {
+      now: () => clock,
+      fetchPlain: async (url) => {
+        if (url.endsWith('sitemap_index.xml')) return new Response(INDEX, { status: 200 });
+        clock += THRESHOLDS.SITEMAP_READ_BUDGET_MS; // the first child uses up the budget
+        return new Response(URLSET, { status: 200 });
+      },
+      fetchBrowser: async () => {
+        throw new Error('no browser');
+      },
+    });
+    assert.deepStrictEqual(result.unread, [{ url: 'https://e.com/post-sitemap.xml', reason: 'time-budget' }]);
+    assert.deepStrictEqual(Object.keys(result.urls), ['https://e.com/a']);
   });
 
   void it('still reports a nested sitemap that answers 404 as a finding, without marking the run incomplete', async () => {

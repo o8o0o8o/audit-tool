@@ -4,11 +4,12 @@
  */
 
 /**
- * Why a sitemap could not be read. `timeout`, `network`, `blocked` and `error` failed on our side
- * (a slow server, a refused request, an exception in the audit) and are never a finding against
- * the site; `server-error` (5xx) is also reported as a finding.
+ * Why a sitemap could not be read. `timeout`, `network`, `blocked`, `error` and `time-budget`
+ * failed on our side (a slow server, a refused request, an exception in the audit, the run's time
+ * for reading sitemaps ran out) and are never a finding against the site; `server-error` (5xx)
+ * is also reported as a finding.
  */
-export type SitemapReadFailureReason = 'timeout' | 'network' | 'blocked' | 'server-error' | 'error';
+export type SitemapReadFailureReason = 'timeout' | 'network' | 'blocked' | 'server-error' | 'error' | 'time-budget';
 
 export interface SitemapReadFailure {
   url: string;
@@ -48,6 +49,8 @@ function reasonLabel(failure: SitemapReadFailure): string {
       return `server error${failure.status ? ` (HTTP ${failure.status})` : ''}`;
     case 'error':
       return 'could not be processed';
+    case 'time-budget':
+      return 'not fetched: the time for reading sitemaps ran out';
   }
 }
 

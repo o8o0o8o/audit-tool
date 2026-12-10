@@ -367,14 +367,13 @@ function issueFactor(issue: EnrichedIssue, totalPages: number): number | null {
 }
 
 /**
- * Pages the SEO and Technical shares are taken over: every page the crawl
- * loaded, error responses (404, 500…) included, since findings about those
- * errors name them. A redirect source and a non-HTML file (image, PDF) are
- * records of a URL, not pages, so they are left out. At least 1.
+ * Pages the SEO and Technical shares are taken over: the pages that answered
+ * 200 (`loadedPageCount`), so error and blocked responses do not dilute a
+ * finding's share. A finding about error pages still counts; its share caps
+ * at 1. At least 1.
  */
 export function scoredPageCount(pages: Record<string, PageInfo> | undefined | null): number {
-  const real = Object.values(pages ?? {}).filter((p) => p && !p.redirectOnly && !p.nonHtml).length;
-  return Math.max(real, 1);
+  return Math.max(loadedPageCount(pages), 1);
 }
 
 /** One finding's place in the SEO or Technical formula. */

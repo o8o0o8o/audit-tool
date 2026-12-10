@@ -222,6 +222,19 @@ function sameResource(a: string, b: string): boolean | null {
  * it would report a page that does not exist. Unset in every other run.
  */
 /**
+ * A page that loaded is no longer a failed page: a URL that failed before a restart (its failure is
+ * in the restored checkpoint) and loads in the resumed run's main pass leaves `byError` and
+ * `totalWithError`, as one that loads on retry does. No-op for a URL with no failure recorded.
+ */
+export function clearFailureOnLoad(
+  results: CrawlResults,
+  url: string,
+  pageResult: { failed?: boolean } | undefined,
+): void {
+  if (!pageResult?.failed) reconcileRetrySuccess(results, url);
+}
+
+/**
  * The SIGINT listeners of running crawls (their graceful stop: finish the batch, save). The CLI's
  * own Ctrl+C handler (robots.ts) leaves the signal to them while one is registered.
  */
@@ -1138,6 +1151,7 @@ class CrawlerEngine {
               progress.success(url, duration);
               recordSuccess(this.#failureTracker, this.#backoffState);
             }
+            clearFailureOnLoad(results, url, pageResult);
 
             return { url, pageResult, duration };
           }),

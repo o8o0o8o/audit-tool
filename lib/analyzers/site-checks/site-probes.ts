@@ -387,7 +387,7 @@ export async function runSiteProbes(
     }).forEach((i) => saveError(i.message ?? '', i.detail ?? '', i.severity, i.kind, i.pages, i.pagesOverlap));
     const cdnStates = Object.values(pages)
       .map((p) => p.cdnCache)
-      .filter((s): s is 'hit' | 'miss' | 'none' => !!s);
+      .filter((s): s is 'hit' | 'miss' | 'cold' | 'none' => !!s);
     const cdnMissUrls = Object.entries(pages)
       .filter(([, p]) => p.cdnCache === 'miss')
       .map(([u]) => u);

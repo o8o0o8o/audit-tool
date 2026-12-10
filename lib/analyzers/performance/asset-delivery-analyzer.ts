@@ -156,7 +156,22 @@ export function assetDeliveryIssues(requests: Record<string, AssetRequestInfo>, 
   return issues;
 }
 
-export type CdnCacheState = 'hit' | 'miss' | 'none';
+/**
+ * `cold`: the CDN missed, but the page's Cache-Control lets it keep a copy (s-maxage, or public
+ * max-age > 0 without private / no-store), so the next visitor is served from cache. A crawl loads
+ * each page once, which on a quiet page is always the first, uncached request.
+ */
+export type CdnCacheState = 'hit' | 'miss' | 'cold' | 'none';
+
+/** True when Cache-Control lets a shared cache (a CDN) store the response. */
+export function allowsSharedCache(cacheControl: string | undefined): boolean {
+  const cc = (cacheControl ?? '').toLowerCase();
+  if (!cc || /\b(private|no-store)\b/.test(cc)) return false;
+  const sMaxAge = /\bs-maxage\s*=\s*"?(\d+)/.exec(cc);
+  if (sMaxAge) return Number(sMaxAge[1]) > 0;
+  const maxAge = /(?:^|[\s,])max-age\s*=\s*"?(\d+)/.exec(cc);
+  return /\bpublic\b/.test(cc) && !!maxAge && Number(maxAge[1]) > 0;
+}
 
 /** Pure: classify the HTML document's CDN cache status from its response headers. */
 export function classifyCdnCache(headers: Record<string, string> | undefined): CdnCacheState {
@@ -178,17 +193,22 @@ export function classifyCdnCache(headers: Record<string, string> | undefined): C
   if (!cdnPresent) return 'none';
   const text = states.join(' ');
   if (/\b(hit|stale|revalidated|updating)\b|fwd=(?:hit|stale)|;\s*hit\b/.test(text)) return 'hit';
-  if (/\b(miss|bypass|dynamic|expired|pass)\b|fwd=(?:uri-)?miss/.test(text)) return 'miss';
+  if (/\b(miss|bypass|dynamic|expired|pass)\b|fwd=(?:uri-)?miss/.test(text))
+    return allowsSharedCache(h('cache-control')) ? 'cold' : 'miss';
   // Netlify / Fastly without an explicit status: a positive Age means it came from cache.
   const age = Number(h('age'));
   if (Number.isFinite(age) && age > 0) return 'hit';
   return 'none'; // CDN seen but cache state unknown: don't guess
 }
 
-/** Pure site-level reducer over per-page classifications. */
-/** `missUrls`: the pages that were cache misses, named in the finding. */
+/**
+ * Pure site-level reducer over per-page classifications. No finding when any page came from the
+ * CDN cache or may be cached by it (`cold`): the CDN does cache HTML.
+ * `missUrls`: the pages that were cache misses, named in the finding.
+ */
 export function cdnHtmlCacheIssues(states: CdnCacheState[], missUrls: string[] = []): Issue[] {
   const cdnPages = states.filter((s) => s !== 'none');
+  if (cdnPages.some((s) => s === 'hit' || s === 'cold')) return [];
   const misses = cdnPages.filter((s) => s === 'miss').length;
   if (cdnPages.length < 5 || misses / cdnPages.length < 0.8) return [];
   return [

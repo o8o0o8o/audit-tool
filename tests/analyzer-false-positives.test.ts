@@ -11,9 +11,11 @@ import { AgenticBrowsingAnalyzer } from '../lib/analyzers/agentic/agentic-browsi
 import { runAgenticChecks } from '../lib/analyzers/agentic/agentic-checks';
 import { MediaSEOAnalyzer } from '../lib/analyzers/seo/media-seo-analyzer';
 import { parse } from 'node-html-parser';
+import { allowsSharedCache, cdnHtmlCacheIssues, classifyCdnCache } from '../lib/analyzers/performance/asset-delivery-analyzer';
+import { CachingAnalyzer } from '../lib/analyzers/performance/caching-analyzer';
 import { ThirdPartyAnalyzer } from '../lib/analyzers/performance/third-party-analyzer';
 import { EEATAnalyzer, mainContentText } from '../lib/analyzers/seo/eeat-analyzer';
-import type { ChromePage, Issue, PageInfo, ParsedPage } from '../lib/types';
+import type { ChromePage, Issue, NetworkRequest, PageInfo, ParsedPage } from '../lib/types';
 
 const tagPage = (o: { ga4?: string[]; gtm?: string[]; hits?: string[] }): PageInfo =>
   ({
@@ -241,5 +243,38 @@ void describe('Render-blocking third-party scripts', () => {
       r.thirdPartyData.blockingScripts.map((b: { host: string }) => b.host),
       ['blocking.vendor.test'],
     );
+  });
+});
+
+void describe('CDN does not cache HTML pages', () => {
+  void it('a miss on a page the CDN may cache is a cold cache, not a CDN that never caches', () => {
+    assert.strictEqual(
+      classifyCdnCache({ 'cf-cache-status': 'MISS', 'cache-control': 'public, max-age=0, s-maxage=600' }),
+      'cold',
+    );
+    assert.strictEqual(classifyCdnCache({ 'x-cache': 'Miss from cloudfront', 'cache-control': 'public, max-age=300' }), 'cold');
+    assert.strictEqual(classifyCdnCache({ 'cf-cache-status': 'MISS', 'cache-control': 'private, max-age=300' }), 'miss');
+    assert.strictEqual(classifyCdnCache({ 'cf-cache-status': 'DYNAMIC', 'cache-control': 'max-age=300' }), 'miss');
+    assert.strictEqual(allowsSharedCache('public, s-maxage=0'), false);
+    assert.strictEqual(allowsSharedCache('no-store, s-maxage=60'), false);
+  });
+
+  void it('no finding when any page was a hit or may be cached', () => {
+    assert.strictEqual(cdnHtmlCacheIssues(['miss', 'miss', 'miss', 'miss', 'miss', 'miss', 'miss', 'miss', 'miss', 'hit']).length, 0);
+    assert.strictEqual(cdnHtmlCacheIssues(['miss', 'miss', 'miss', 'miss', 'miss', 'cold']).length, 0);
+    assert.strictEqual(cdnHtmlCacheIssues(['miss', 'miss', 'miss', 'miss', 'miss']).length, 1);
+  });
+
+  void it('names the CDN from the site responses, not from a vendor script', async () => {
+    const page = { evaluate: async () => false } as unknown as ChromePage;
+    const r = await CachingAnalyzer.analyzeCaching(
+      page,
+      {
+        'https://ex.com/': { headers: { 'cf-ray': '8abc-AMS', 'cache-control': 'max-age=0' } },
+        'https://cdn.vendor.test/widget.js': { headers: { 'x-amz-cf-id': 'abc', via: '1.1 x.cloudfront.net' } },
+      } as unknown as Record<string, NetworkRequest>,
+      'https://ex.com/',
+    );
+    assert.strictEqual(r.cdnProvider, 'Cloudflare');
   });
 });

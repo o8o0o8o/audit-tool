@@ -115,11 +115,6 @@ export function compareRunSettings(
   return { status: differences.length > 0 ? 'different' : 'same', differences };
 }
 
-/** True unless both snapshots recorded settings and they differ. */
-export function settingsComparable(a: object | null | undefined, b: object | null | undefined): boolean {
-  return compareRunSettings(a, b).status !== 'different';
-}
-
 export function differentSettingsNote(differences: string[]): string {
   return `Different settings (${differences.join(', ')}): these two audits did not run the same checks on the same pages, so no changes between them are shown.`;
 }

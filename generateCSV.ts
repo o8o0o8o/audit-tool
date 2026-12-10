@@ -31,9 +31,6 @@ interface AuditJsonData {
   isMultiLang?: boolean;
 }
 
-/** One CSV cell (formula guard, quoting): the shared rule of every export, see `lib/utils/csv.ts`. */
-const escapeCSV = csvCell;
-
 function generatePagesCSV(jsonData: AuditJsonData) {
   const pages = jsonData.pageData?.pages ?? {};
   const rows = [
@@ -153,7 +150,7 @@ function generatePagesCSV(jsonData: AuditJsonData) {
         data.eeat?.score ?? '',
         data.eeat?.hasAuthor ? 'Yes' : 'No',
         data.eeat?.hasCitations ? 'Yes' : 'No',
-      ].map((v) => escapeCSV(v as string | number | boolean | null | undefined)),
+      ].map((v) => csvCell(v as string | number | boolean | null | undefined)),
     );
   });
 
@@ -167,7 +164,7 @@ function generateIssuesCSV(jsonData: AuditJsonData) {
   Object.entries(details).forEach(([issue, _data]) => {
     const data = _data as AnalysisDetail;
     const examples = (data.examples || []).slice(0, 5).map(csvText).join('; ');
-    rows.push([issue, data.severity || '', data.count ?? data.examples?.length ?? 0, examples].map(escapeCSV));
+    rows.push([issue, data.severity || '', data.count ?? data.examples?.length ?? 0, examples].map(csvCell));
   });
 
   return rows.map((row) => row.join(',')).join('\n');
@@ -213,7 +210,7 @@ function generatePerformanceCSV(jsonData: AuditJsonData) {
           data.redirectCount ?? 0,
           (data.vitals?.lcpAnalysis as Record<string, unknown> | undefined)?.bottleneck ?? '',
           (data.vitals?.lcpAnalysis as Record<string, unknown> | undefined)?.recommendation ?? '',
-        ].map((v) => escapeCSV(v as string | number | boolean | null | undefined)),
+        ].map((v) => csvCell(v as string | number | boolean | null | undefined)),
       );
     }
   });
@@ -237,7 +234,7 @@ function generateQuickWinsCSV(jsonData: AuditJsonData) {
         win.affectedPages || 0,
         win.fix ?? '',
         examples,
-      ].map(escapeCSV),
+      ].map(csvCell),
     );
   });
 
@@ -273,7 +270,7 @@ function generateSummaryCSV(jsonData: AuditJsonData) {
     rows.push(['Technical Score', summary.categoryScores.technical || 0]);
   }
 
-  return rows.map((row) => row.map(escapeCSV).join(',')).join('\n');
+  return rows.map((row) => row.map(csvCell).join(',')).join('\n');
 }
 
 function generateAllCSVs(jsonFile: string, domainName: string) {
@@ -308,7 +305,7 @@ function generateAllCSVs(jsonFile: string, domainName: string) {
   console.log(`   You can now open these files in Excel, Google Sheets, or any CSV tool.\n`);
 }
 
-export { generateAllCSVs, generatePagesCSV, generateIssuesCSV, generateSummaryCSV, escapeCSV };
+export { generateAllCSVs, generatePagesCSV, generateIssuesCSV, generateSummaryCSV };
 // CLI entry point
 if (require.main === module) {
   const args = process.argv.slice(2);

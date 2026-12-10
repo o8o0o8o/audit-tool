@@ -43,8 +43,14 @@ const CALL_TIMEOUT_MS = 60_000;
 const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
 /** One file sent to storage (or to the app's upload route). */
 const UPLOAD_TIMEOUT_MS = 10 * 60_000;
+/** App answers that mean "try again later", tried again like a 5xx. */
+const RETRIED_4XX = new Set([408, 429]);
 /** Statuses that end an attempt. */
 const FINAL_STATUSES = new Set(['built', 'succeeded', 'failed', 'cancelled', 'done']);
+
+/** The request was cut off by its time limit (or aborted) after it was sent. */
+const isTimeout = (err: unknown): boolean =>
+  err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
 
 interface RequestTarget {
   url: string;
@@ -67,8 +73,9 @@ export class AppClient {
    * `timeoutMs` (reading the body included). `target` may be a function, asked again on every try
    * (a storage address valid for one upload). A network error, a timeout, a body cut off or a 5xx
    * is tried again after a growing wait. From the app, a 409 is `StaleAttempt` and another 4xx ends
-   * the tries (the error carries `status`); with `onConflictAfterRetry`, a 409 that answers a try
-   * after a failed one means the failed one went through, and gives its result instead. From
+   * the tries (the error carries `status`), except 408 and 429, tried again; with
+   * `onConflictAfterRetry`, a 409 after a try cut off by its time limit means that try went through,
+   * and gives its result instead. From
    * storage (`storage: true`) every failed answer is tried again.
    */
   private async request<T>(
@@ -79,6 +86,7 @@ export class AppClient {
     opts: { onConflictAfterRetry?: () => T } = {},
   ): Promise<T> {
     let lastErr: unknown;
+    let mayHaveCommitted = false;
     for (let i = 0; i < TRIES; i++) {
       try {
         const { url, init, storage } = typeof target === 'function' ? await target() : target;
@@ -86,16 +94,19 @@ export class AppClient {
         if (!res.ok) {
           const text = (await res.text()).slice(0, 300);
           if (res.status === 409 && !storage) {
-            if (i > 0 && opts.onConflictAfterRetry) return opts.onConflictAfterRetry();
+            if (mayHaveCommitted && opts.onConflictAfterRetry) return opts.onConflictAfterRetry();
             throw new StaleAttempt(text);
           }
           const err = Object.assign(new Error(`${label} → ${res.status} ${text}`), { status: res.status });
-          if (res.status < 500 && !storage) throw Object.assign(err, { fatal: true });
+          if (res.status < 500 && !storage && !RETRIED_4XX.has(res.status)) throw Object.assign(err, { fatal: true });
           throw err;
         }
         return await read(res);
       } catch (err) {
         if (err instanceof StaleAttempt || (err as { fatal?: boolean }).fatal) throw err;
+        // A try cut off by its time limit was sent and may have been carried out; a network error
+        // (no connection) or a 5xx answer was not.
+        if (isTimeout(err)) mayHaveCommitted = true;
         lastErr = err;
         if (i < TRIES - 1) await new Promise((r) => setTimeout(r, (this.opts.retryDelayMs ?? 1000) * 2 ** i));
       }
@@ -165,7 +176,7 @@ export class AppClient {
     artifacts?: ArtifactRecord[];
   }) =>
     this.call<{ status: string }>('POST', '/api/worker/status', s, this.session, {
-      // A final status is the attempt's last word: a 409 after a try that failed on the way back
+      // A final status is the attempt's last word: a 409 after a try cut off by its time limit
       // means that try was recorded and ended the attempt.
       onConflictAfterRetry: FINAL_STATUSES.has(s.status) ? () => ({ status: s.status }) : undefined,
     });

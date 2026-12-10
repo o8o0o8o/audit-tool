@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createTestDb, eq, SKIP_DB, type TestDb } from './db-harness';
 import { SECRET } from './helpers';
-import { auditAttempts, audits, jobs, prospects, webhookDeliveries } from '../../web/db/schema';
+import { artifacts, auditAttempts, audits, jobs, prospects, webhookDeliveries } from '../../web/db/schema';
 import { cancelAudit, startAudit } from '../../web/lib/core/audits';
 import { CoreError } from '../../web/lib/core/errors';
 import { JOB_LIMITS, reapJobs, registerJob } from '../../web/lib/core/jobs';
@@ -286,3 +286,31 @@ void test('a URL masked in a restored checkpoint is recognised, and only on a re
   assert.equal(isMaskedUrl('https://example.com/p?page=2', MASK_MARK), false);
   assert.equal(isMaskedUrl(masked, undefined), false);
 });
+
+void test(
+  'the same final status sent twice at once records the artifacts once; the second is stale',
+  { skip: SKIP_DB },
+  async () => {
+    const id = await audit('running');
+    await t.db.insert(auditAttempts).values({ auditId: id, attempt: 1, status: 'running', dispatchNonce: 'n' });
+    const report = {
+      status: 'built',
+      artifacts: [1, 2, 3].map((n) => ({
+        kind: 'report_html',
+        key: `audits/${id}/1/report-${n}.html`,
+        bytes: n,
+        sha256: 'a'.repeat(64),
+      })),
+    };
+    const results = await Promise.allSettled([
+      reportStatus(t.db, { auditId: id, attempt: 1 }, report),
+      reportStatus(t.db, { auditId: id, attempt: 1 }, report),
+    ]);
+    assert.deepEqual(results.map((r) => r.status).sort(), ['fulfilled', 'rejected']);
+    const rejected = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+    assert.ok(code('stale_attempt')(rejected.reason));
+    const rows = await t.db.select().from(artifacts).where(eq(artifacts.auditId, id));
+    assert.equal(rows.length, 3, 'one row per artifact, not two');
+    assert.equal(await statusOf(id), 'built');
+  },
+);

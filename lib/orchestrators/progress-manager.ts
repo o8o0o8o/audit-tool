@@ -87,10 +87,10 @@ interface MetadataData {
 export const CRAWL_ANALYSIS_FILE = 'analysis-crawl.json.gz';
 
 /**
- * The links found and not loaded yet, and the page each was found on: `{ urls, foundOn }`. Kept in
- * its own file (named in the manifest as `files.linkFrontier`), not in the manifest, which is
- * rewritten at every save and copied into the platform's run data; it can hold tens of thousands
- * of URLs. A resumed run seeds its discovery pass with it.
+ * The links found, and the page each was found on: `{ urls, foundOn }`. Kept in its own file
+ * (named in the manifest as `files.linkFrontier`), not in the manifest, which is rewritten at every
+ * save and copied into the platform's run data; it can hold tens of thousands of URLs. A resumed
+ * run seeds its discovery pass with those its manifest does not list as loaded.
  */
 export const LINK_FRONTIER_FILE = 'link-frontier.json.gz';
 
@@ -99,10 +99,15 @@ export interface LinkFrontierData {
   foundOn: Record<string, string>;
 }
 
-/** What a checkpoint keeps of the link frontier; undefined when the run keeps none (lead, single page). */
+/**
+ * What a checkpoint keeps of the link frontier: every link found (loaded or not), with the page it
+ * was found on; undefined when the run keeps none (lead, single page). The file is written before
+ * the manifest, so it may be newer than the manifest a crash leaves behind: what is still to load is
+ * decided when it is read, against that manifest's loaded pages (`restoredLinkFrontier`).
+ */
 export function linkFrontierFile(pageData: ProgressResults['pageData']): LinkFrontierData | undefined {
-  const urls = unloadedLinkFrontier(pageData.linkFrontier, pageData.processedPages);
-  if (!urls) return undefined;
+  if (!pageData.linkFrontier) return undefined;
+  const urls = [...pageData.linkFrontier].filter((url): url is string => typeof url === 'string');
   const foundOn: Record<string, string> = {};
   const sources = pageData.linkSources;
   if (sources) {
@@ -114,7 +119,10 @@ export function linkFrontierFile(pageData: ProgressResults['pageData']): LinkFro
   return { urls, foundOn };
 }
 
-/** The frontier of a checkpoint: its own file, or the manifest's `progress.linkFrontier` (older runs). */
+/**
+ * The links of a checkpoint not loaded yet, by its manifest's `processedPages`: from its own file,
+ * or the manifest's `progress.linkFrontier` (older runs, already the unloaded ones).
+ */
 export function restoredLinkFrontier(
   runDir: string,
   manifest: ManifestData,
@@ -124,10 +132,12 @@ export function restoredLinkFrontier(
     try {
       const data = FileManager.readJsonFile(path.join(runDir, name)) as Partial<LinkFrontierData>;
       if (Array.isArray(data?.urls)) {
+        const urls = unloadedLinkFrontier(data.urls, manifest.progress?.processedPages ?? []) ?? [];
+        const left = new Set(urls);
         const foundOn = Object.entries(data.foundOn ?? {}).filter(
-          (e): e is [string, string] => typeof e[1] === 'string',
+          (e): e is [string, string] => typeof e[1] === 'string' && left.has(e[0]),
         );
-        return { linkFrontier: data.urls, ...(foundOn.length ? { linkSources: new Map(foundOn) } : {}) };
+        return { linkFrontier: urls, ...(foundOn.length ? { linkSources: new Map(foundOn) } : {}) };
       }
     } catch (error: unknown) {
       console.warn(`    ⚠️  Could not read ${name}: ${(error as Error).message}`);

@@ -11,7 +11,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isPartialCrawl, seedLinkFrontier, stopAtPageBudget, unloadedLinkFrontier } from '../lib/crawler/page-cap';
 import { AuditOrchestrator } from '../lib/orchestrators/audit-orchestrator';
-import { LINK_FRONTIER_FILE, ProgressManager, type ProgressResults } from '../lib/orchestrators/progress-manager';
+import {
+  LINK_FRONTIER_FILE,
+  ProgressManager,
+  linkFrontierFile,
+  type ProgressResults,
+} from '../lib/orchestrators/progress-manager';
 import { FileManager } from '../lib/storage/file-manager';
 import type { PageInfo } from '../lib/types';
 import { normalizeUrlForComparison } from '../lib/utils';
@@ -200,5 +205,38 @@ void describe('continued crawl: link frontier', () => {
     writeFileSync(file, gzipSync(JSON.stringify(manifest)));
     const { results: restored } = await new ProgressManager(fm).loadProgress('x.com', fm.runDir);
     assert.deepEqual(restored.pageData.linkFrontier, [`${o}/old`]);
+  });
+
+  void it('a frontier file newer than the manifest (crash between them) still loads the links that manifest has not', async () => {
+    const fm = new FileManager('x.com', mkdtempSync(join(tmpdir(), 'link-frontier-')), 'run');
+    const first = {
+      robots: {},
+      sitemaps: { urls: { [`${o}/`]: { loc: `${o}/` } }, total: 1 },
+      timing: {},
+      pageData: {
+        pages: {} as Record<string, PageInfo>,
+        processedPages: new Set<string>(),
+        totalWithoutError: 0,
+        totalWithError: 0,
+        byError: {},
+        attempts: {},
+      },
+      analysis: { overall: [], details: {}, bySeverity: {}, summary: {} },
+    } as unknown as Results;
+    await crawl(fm, first, 1); // manifest: / loaded; b and c found
+    // The next save gets as far as the frontier file (b now loaded, d found on it), then the process dies.
+    (first.pageData.processedPages as Set<string>).add(`${o}/b`);
+    (first.pageData.linkFrontier as Set<string>).add(`${o}/d`);
+    fm.writeJsonFile(
+      join(fm.runDir, LINK_FRONTIER_FILE),
+      linkFrontierFile(first.pageData as ProgressResults['pageData']),
+    );
+
+    const { results: restored } = await new ProgressManager(fm).loadProgress('x.com', fm.runDir);
+    assert.deepEqual(
+      restored.pageData.linkFrontier,
+      [`${o}/b`, `${o}/c`, `${o}/d`],
+      'b is not loaded by that manifest',
+    );
   });
 });

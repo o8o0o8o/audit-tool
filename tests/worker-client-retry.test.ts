@@ -73,18 +73,40 @@ void describe('worker restore downloads', () => {
 });
 
 void describe('worker final status and uploads', () => {
-  void it('a 409 after a failed try of a final status means the first try went through', async (t) => {
-    const calls = fakeFetch(t, [netError, new Response('over', { status: 409 })]);
+  void it('a 409 after a final-status try that timed out means that try went through', async (t) => {
+    const timedOut = () => {
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    };
+    const calls = fakeFetch(t, [timedOut, new Response('over', { status: 409 })]);
     assert.deepEqual(await client().status({ status: 'built' }), { status: 'built' });
     assert.equal(calls.length, 2);
   });
 
-  void it('a 409 on the first try, or for a status that is not final, is a stale attempt', async (t) => {
+  void it('a 409 after a try that never reached the app, on the first try, or for a status that is not final, is stale', async (t) => {
+    fakeFetch(t, [netError, new Response('over', { status: 409 })]);
+    await assert.rejects(client().status({ status: 'built' }), StaleAttempt);
+    t.mock.restoreAll();
     fakeFetch(t, [new Response('over', { status: 409 })]);
     await assert.rejects(client().status({ status: 'failed' }), StaleAttempt);
     t.mock.restoreAll();
-    fakeFetch(t, [netError, new Response('over', { status: 409 })]);
+    fakeFetch(t, [
+      () => {
+        throw new DOMException('timeout', 'TimeoutError');
+      },
+      new Response('over', { status: 409 }),
+    ]);
     await assert.rejects(client().status({ status: 'running' }), StaleAttempt);
+  });
+
+  void it('408 and 429 from the app are tried again', async (t) => {
+    const calls = fakeFetch(t, [
+      new Response('slow down', { status: 429 }),
+      new Response('timeout', { status: 408 }),
+      new Response('ok'),
+    ]);
+    const grant = { current: { prefix: 'p/', url: `${APP}/api/worker/upload`, headers: {} }, area: 'audit' as const };
+    await client().upload(grant, 'p/file', new Uint8Array([1]));
+    assert.equal(calls.length, 3);
   });
 
   void it('a presigned upload asks for a new address on every try and retries a storage failure', async (t) => {

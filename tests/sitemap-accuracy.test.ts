@@ -1,12 +1,17 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { parse } from 'node-html-parser';
+import { readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { gunzipSync, gzipSync } from 'node:zlib';
+import { buildAuditModel, buildRowParts } from '../lib/model/build/build-audit-model';
+import { writeFixtureRun } from './platform/helpers';
 
 import { THRESHOLDS } from '../lib/constants';
 import { fetchSitemapText, SitemapParser } from '../lib/parsers/sitemap-parser';
 import { IndexabilityValidator } from '../lib/analyzers/site-wide/indexability-validator';
 import { bucketSitemapStatuses, pagesMissingFromSitemap } from '../lib/orchestrators/audit-orchestrator';
-import { buildReportMarkdown, buildSitemapUnreadBanner } from '../lib/phase2/phase2-runner';
+import { buildReportMarkdown, buildSitemapUnreadBanner, loadSiteFacts } from '../lib/phase2/phase2-runner';
 import { getConfigInfo } from '../lib/reports/sections';
 import { getExecutiveSummary } from '../lib/reports/sections/executive-summary';
 import { isPartialCrawl } from '../lib/crawler/page-cap';
@@ -540,5 +545,79 @@ void describe('sitemap trailing-slash inconsistency', () => {
       [],
     );
     assert.deepStrictEqual(run(['https://e.com', 'https://e.com/about/', 'https://e.com/guide.pdf']), []);
+  });
+});
+
+void describe('other readers of sitemap membership and size', () => {
+  const origin = 'https://fixture.example';
+  const rewrite = (runDir: string, file: string, change: (v: Record<string, unknown>) => void) => {
+    const p = path.join(runDir, file);
+    const v = JSON.parse(gunzipSync(readFileSync(p)).toString()) as Record<string, unknown>;
+    change(v);
+    writeFileSync(p, gzipSync(JSON.stringify(v)));
+  };
+  const fixture = (sitemaps: Record<string, unknown>, extra: Record<string, unknown> = {}) => {
+    const run = writeFixtureRun();
+    rewrite(run.runDir, 'metadata.json.gz', (m) => Object.assign(m, { sitemaps }, extra));
+    rewrite(run.runDir, 'pages/batch_0001.json.gz', (b) => {
+      const pages = b.pages as Record<string, Record<string, unknown>>;
+      for (const [url, page] of Object.entries(pages))
+        page.foundIn = url === `${origin}/blog` ? 'discovered' : 'sitemap';
+    });
+    return run;
+  };
+  const urls = ['/', '/about', '/pricing', '/contact'].map((p) => `${origin}${p}`);
+
+  void it('platform model: inSitemap is unknown for a discovered page while a sitemap is unread, and unread is carried', () => {
+    const run = fixture({
+      urls: Object.fromEntries(urls.map((u) => [u, {}])),
+      total: 4,
+      unread: [{ url: `${origin}/post-sitemap.xml`, reason: 'timeout' }],
+    });
+    try {
+      const { pages } = buildRowParts(run.runDir);
+      assert.strictEqual(pages.find((p) => p.url === `${origin}/blog`)?.inSitemap, null);
+      assert.strictEqual(pages.find((p) => p.url === `${origin}/about`)?.inSitemap, true);
+      const doc = buildAuditModel({ runDir: run.runDir, auditId: '00000000-0000-4000-8000-000000000002' });
+      assert.deepStrictEqual(doc.sitemaps.unread, [{ url: `${origin}/post-sitemap.xml`, reason: 'timeout' }]);
+    } finally {
+      run.cleanup();
+    }
+  });
+
+  void it('platform model and scan quality give the whole sitemap size, not the URLs a page cap took', () => {
+    const run = fixture(
+      { urls: Object.fromEntries(urls.map((u) => [u, {}])), total: 4 },
+      { pageCap: { cap: 5, pagesLoaded: 5, sitemapUrls: 900, sitemapHeld: 896 } },
+    );
+    try {
+      const doc = buildAuditModel({ runDir: run.runDir, auditId: '00000000-0000-4000-8000-000000000003' });
+      assert.strictEqual(doc.sitemaps.total, 900);
+      assert.strictEqual(doc.scanQuality.sitemapTotal, 900);
+      const { pages } = buildRowParts(run.runDir);
+      assert.strictEqual(pages.find((p) => p.url === `${origin}/blog`)?.inSitemap, false);
+    } finally {
+      run.cleanup();
+    }
+  });
+
+  void it('Phase 2 evidence panel: membership from allUrls, and unknown while a sitemap is unread', () => {
+    const run = fixture({ urls: { [urls[0]]: {} }, total: 1, allUrls: urls });
+    try {
+      const facts = loadSiteFacts(run.runDir, urls);
+      assert.ok(facts?.sitemap?.size === 4, 'held URLs count as in the sitemap');
+    } finally {
+      run.cleanup();
+    }
+    const unread = fixture({
+      urls: { [urls[0]]: {} },
+      total: 1,
+      unread: [{ url: `${origin}/s.xml`, reason: 'blocked' }],
+    });
+    try {
+      assert.strictEqual(loadSiteFacts(unread.runDir, urls)?.sitemap, null);
+    } finally {
+      unread.cleanup();
+    }
   });
 });

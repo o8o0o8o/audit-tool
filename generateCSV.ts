@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { ReportDataProcessor } from './lib/reports/data-processor';
 import { getLetterGrade } from './lib/utils';
+import { sitemapSize } from './lib/utils/sitemap-facts';
 import type {
   PageInfo,
   AnalysisDetail,
@@ -267,7 +268,7 @@ function generateSummaryCSV(jsonData: AuditJsonData) {
     ['Medium Issues', summary.mediumCount ?? 0],
     ['Low Issues', summary.lowCount ?? 0],
     ['Pass Rate (%)', summary.passRate ?? 0],
-    ['Total URLs in Sitemap', jsonData.sitemaps?.total ?? 0],
+    ['Total URLs in Sitemap', sitemapSize(jsonData as Parameters<typeof sitemapSize>[0]).listed],
     ['Pages Crawled', jsonData.pageData?.totalWithoutError ?? 0],
     ['Pages with Errors', jsonData.pageData?.totalWithError ?? 0],
     ['Multilanguage', jsonData.isMultiLang ? 'Yes' : 'No'],

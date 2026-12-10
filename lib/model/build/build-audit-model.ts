@@ -22,6 +22,7 @@ import { SiteDocument, type Finding } from '../site';
 import { MODEL_VERSION } from '../version';
 import { PAGE_CHUNK_SIZE, PageRecord, type RunData } from '../page';
 import { factDependsOn, vendorKind } from '../vendor-kinds';
+import { isSitemapIncomplete, sitemapSize, unreadSitemaps } from '../../utils/sitemap-facts';
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -182,10 +183,7 @@ export function readRun(runDir: string, modeHint?: 'full' | 'quick' | 'page'): R
       redirectOnly: p.redirectOnly,
     })),
     byError: manifest.progress?.byError ?? {},
-    sitemapTotal:
-      typeof metadata.sitemaps?.total === 'number' && metadata.sitemaps.total > 0
-        ? metadata.sitemaps.total
-        : (metadata.leadScan?.sitemapTotal ?? null),
+    sitemapTotal: sitemapSize(metadata).listed || null,
     sitemapCrawled: pages.filter((p) => p.foundIn === 'sitemap').length || null,
     probesBlocked,
     botProtection: homePage?.caching?.cdnProvider ?? null,
@@ -560,7 +558,10 @@ export function buildAuditModel(input: BuildInput, source?: RunSource): SiteDocu
     },
     fieldMetrics,
     robots: { sitemaps: (metadata.robots?.sitemaps ?? []) as string[], userAgents: Object.keys(ua) },
-    sitemaps: { total: typeof metadata.sitemaps?.total === 'number' ? metadata.sitemaps.total : null },
+    sitemaps: {
+      total: sitemapSize(metadata).listed || null,
+      unread: unreadSitemaps(metadata.sitemaps).map((f) => ({ url: f.url, reason: f.reason })),
+    },
     // Pages crawled as every report counts them: loaded pages, error responses included; redirect
     // sources and non-HTML files are records of a URL, not pages. The platform's progress count
     // (processed + skipped) is URLs processed, a different number.
@@ -599,6 +600,7 @@ const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : nul
 export function buildRowParts(runDir: string, source?: RunSource): { runData: RunData; pages: PageRecord[] } {
   const { manifest, metadata, analysis, pages: runPages, quality } = source ?? readRun(runDir);
   const incoming = pgSafe(readGz(path.join(runDir, 'incoming-links.json.gz')) ?? {});
+  const sitemapIncomplete = isSitemapIncomplete(metadata.sitemaps);
   const reasons = new Map<string, string>(
     ((metadata.leadScan?.selected ?? []) as Json[]).map((s) => [String(s.url), String(s.reason ?? '')]),
   );
@@ -626,7 +628,8 @@ export function buildRowParts(runDir: string, source?: RunSource): { runData: Ru
       h1: Array.isArray(p.headings?.h1) ? p.headings.h1.map(String) : [],
       lang: str(p.languageDetection?.htmlLang ?? p.internationalSEO?.langAttribute),
       indexable: typeof p.indexability?.isIndexable === 'boolean' ? p.indexability.isIndexable : null,
-      inSitemap: p.foundIn ? p.foundIn === 'sitemap' : null,
+      // A page found through links may be in a sitemap the scan could not read: unknown.
+      inSitemap: p.foundIn ? (p.foundIn === 'sitemap' ? true : sitemapIncomplete ? null : false) : null,
       depth: intOrNull(p.urlAnalysis?.depth),
       template: templateKey(String(p.url)),
       wordCount: intOrNull(p.contentQuality?.wordCount),

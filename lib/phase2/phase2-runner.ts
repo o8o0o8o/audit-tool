@@ -382,6 +382,12 @@ function moderateSeverities(
   const out: Record<string, IssueDetail> = {};
   for (const [message, detail] of Object.entries(details)) {
     const { category } = classifyIssue(message, detail.severity, detail.kind);
+    // Agentic and visual findings keep the severity their own rules set: they are not part of the
+    // SEO or Technical score, and the Agentic score measures the same checks the finding reports.
+    if (category === 'agentic' || category === 'ux') {
+      out[message] = detail;
+      continue;
+    }
     const score = categoryScores[category];
     let sev = detail.severity;
     if (typeof score === 'number' && !isCataloguedErrorTier(message)) {

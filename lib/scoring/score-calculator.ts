@@ -20,6 +20,7 @@ import { stripIssueSeverity, compareExamplesWorstFirst, blendOverallScore } from
 import { EXTENDED_FIX_RECOMMENDATIONS } from './fix-recommendations-extended';
 import { logNormalScore, urlPassScore, mean } from './methodologies';
 import { classifyIssue, type IssueTier, type IssueCategory } from './seo-catalog';
+import { wasRead } from '../model/scan-quality';
 import type {
   PerformanceSource,
   PageInfo,
@@ -284,14 +285,13 @@ function roundScore(value: number): number {
 }
 
 /**
- * Pages that loaded: an HTML page answered 200 (a page without a recorded status counts, as in
- * older runs). Redirect stubs, non-HTML files and error responses (403, 404, 500, a bot challenge)
- * are not: the page analyzers never ran on them.
+ * Pages that loaded: HTML pages that were read (`wasRead`, the platform's scan-quality rule: a 2xx
+ * status, `status` or a salvage record's `statusCode`). Redirect stubs, non-HTML files, error
+ * responses (403, 404, 500, a bot challenge) and pages without a status are not: the page analyzers
+ * never ran on them.
  */
 export function loadedPageCount(pages: Record<string, PageInfo> | undefined | null): number {
-  return Object.values(pages ?? {}).filter(
-    (p) => p && !p.redirectOnly && !p.nonHtml && (p.status === undefined || p.status === 200),
-  ).length;
+  return Object.values(pages ?? {}).filter((p) => p && !p.nonHtml && wasRead(p)).length;
 }
 
 function enrichIssues(analysisData: {

@@ -4,6 +4,7 @@
  * blocked or challenged. partial: 10–50 % blocked, or site probes refused.
  */
 import type { ScanQuality } from './site';
+import { pageStatus } from '../utils/page-status';
 
 export const BLOCKED_SHARE = 0.5;
 export const PARTIAL_SHARE = 0.1;
@@ -24,9 +25,15 @@ export const isBlockedErrorKey = (key: string): boolean => BLOCKED_ERROR_KEYS.ha
 /** A page answered with a status that means the site refused us. */
 export const isBlockedStatus = (status: unknown): boolean =>
   typeof status === 'number' && BLOCKED_ERROR_KEYS.has(String(status));
-/** A page was read when it answered 2xx; a page without a status was not read. */
-export const wasRead = (p: { status?: number | null; redirectOnly?: boolean }): boolean =>
-  !p.redirectOnly && typeof p.status === 'number' && p.status >= 200 && p.status < 300;
+/**
+ * A page was read when it answered 2xx; a page without a status was not read. The status is the
+ * crawler's `status`, or `statusCode` on older salvage records (`pageStatus`). The scores use the
+ * same rule: a run where no page was read has no score.
+ */
+export const wasRead = (p: { status?: number | null; statusCode?: number | null; redirectOnly?: boolean }): boolean => {
+  const status = pageStatus(p);
+  return !p.redirectOnly && typeof status === 'number' && status >= 200 && status < 300;
+};
 
 export interface ScanQualityInput {
   /** The URL that must be readable: the homepage, or the page of a single-page audit. */

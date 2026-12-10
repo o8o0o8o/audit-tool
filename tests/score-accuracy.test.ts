@@ -23,9 +23,9 @@ import { generateBadgeSVG } from '../lib/utils/badge-generator';
 import { getExecutiveSummary } from '../lib/reports/sections/executive-summary';
 import { FILTERED_HISTORY_NOTE } from '../lib/reports/sections/historical-progress';
 import { ReportDataProcessor } from '../lib/reports/data-processor';
-import { reportScoring } from '../lib/phase2/phase2-runner';
+import { preparedDetails, reportScoring } from '../lib/phase2/phase2-runner';
 import type { AnalysisDetail, AuditSnapshot, PageData, PageInfo, ReportSectionData } from '../lib/types';
-import type { AuditArtifacts } from '../lib/phase2/types';
+import type { AuditArtifacts, IssueDetail } from '../lib/phase2/types';
 
 const NO_SEVERITY = { critical: [], high: [], medium: [], low: [] };
 
@@ -71,6 +71,18 @@ void describe('a category with nothing measured has no score', () => {
     assert.equal(scores.technical, 100);
     assert.equal(scores.accessibility, undefined, 'was 100 with no sample');
     assert.equal(scores.security, undefined, 'was 100 with no sample');
+  });
+
+  void it('a page without a status, or a salvage record that answered 403, was not read: no score', () => {
+    const scoreOf = (page: Partial<PageInfo>) =>
+      ScoreCalculator.calculateCategoryScores(
+        { bySeverity: NO_SEVERITY, details: {} },
+        { 'https://example.com/': { url: 'https://example.com/', ...page } as PageInfo },
+      );
+    assert.deepEqual(scoreOf({}), {}, 'no status: not read (the scan-quality rule), was 100/100/100');
+    assert.deepEqual(scoreOf({ statusCode: 403 }), {}, 'a salvage record carries statusCode');
+    assert.equal(scoreOf({ statusCode: 200 }).seo, 100, 'statusCode 200 is read');
+    assert.deepEqual(scoreOf({ status: 200, redirectOnly: true }), {}, 'a redirect stub is not a page');
   });
 
   void it('measured accessibility and security still score', () => {
@@ -132,6 +144,20 @@ void describe('a category with nothing measured has no score', () => {
     assert.match(html, /not measured/);
     assert.doesNotMatch(html, /score-number [a-z]+">0</);
     assert.doesNotMatch(html, /Category health/);
+  });
+
+  void it('a two-site summary with one side unscored says so, with no delta', () => {
+    const summary = (overallScore?: number) => ({
+      analysis: { summary: { totalIssues: 1, overallScore, categoryScores: {} } },
+    });
+    const html = getExecutiveSummary({
+      jsonData: summary(70),
+      pages: [],
+      pageData: {} as ReportSectionData['pageData'],
+      comparison: { compareJsonData: summary(undefined), originDomainName: 'a.com', compareDomainName: 'b.com' },
+    } as unknown as ReportSectionData);
+    assert.match(html, /Not measured on one site/);
+    assert.doesNotMatch(html, /Origin is better|Compare is better/);
   });
 
   void it('the badge reads n/a', () => {
@@ -199,6 +225,35 @@ void describe('agentic and visual findings never score SEO or Technical', () => 
   void it('other findings still score as before', () => {
     assert.deepEqual(classifyIssue('Missing canonical URL', 'high').category, 'seo');
   });
+
+  void it('severity moderation leaves agentic and visual findings at their own severity', () => {
+    const { message, severity, kind } = AGENTIC_FINDING_MESSAGES.interactiveNames;
+    const details: Record<string, IssueDetail> = {
+      [message]: { severity, kind, count: 3, examples: [] } as unknown as IssueDetail,
+      'Text overlaps other text': {
+        severity: 'high',
+        kind: 'visual:text-overlap',
+        count: 2,
+        examples: [],
+      } as unknown as IssueDetail,
+      'Uncatalogued heading finding': { severity: 'high', count: 2, examples: [] } as unknown as IssueDetail,
+    };
+    const artifacts = {
+      runDir: '/nonexistent/score-accuracy',
+      analysis: {
+        details,
+        bySeverity: {},
+        summary: { categoryScores: { seo: 95, technical: 95, agentic: 95 } },
+      },
+      manifest: { progress: { pages: {} }, files: { pageBatches: [] }, evidence: null },
+      metadata: {},
+      repoAnalysis: null,
+    } as unknown as AuditArtifacts;
+    const prepared = preparedDetails(artifacts, new Set());
+    assert.equal(prepared[message]?.severity, 'high', 'not capped by the Agentic score');
+    assert.equal(prepared['Text overlaps other text']?.severity, 'high', 'not capped by any score');
+    assert.equal(prepared['Uncatalogued heading finding']?.severity, 'medium', 'SEO findings still are');
+  });
 });
 
 // ─── Full report rendering with history on disk ─────────────────────────────
@@ -209,7 +264,12 @@ const fixtureAudit = JSON.parse(
 
 const RUNS = ['2026-12-01_10-00-00', '2026-12-02_10-00-00', '2026-12-03_10-00-00'] as const;
 
-function snapshot(runTimestamp: string | null, overallScore: number, scoringVersion = SCORING_VERSION): AuditSnapshot {
+function snapshot(
+  runTimestamp: string | null,
+  overallScore: number,
+  scoringVersion = SCORING_VERSION,
+  issues: AuditSnapshot['issues'] = {},
+): AuditSnapshot {
   return {
     timestamp: '2026-12-01T10:00:00.000Z',
     date: runTimestamp ?? 'legacy',
@@ -228,7 +288,7 @@ function snapshot(runTimestamp: string | null, overallScore: number, scoringVers
       pagesWithErrors: 0,
       sitemapUrls: 5,
     },
-    issues: {},
+    issues,
     performance: null,
     technologies: [],
     insights: null,
@@ -319,6 +379,37 @@ void describe('History in the full report', () => {
     assert.doesNotMatch(html, /Issues Change/);
     assert.doesNotMatch(html, /Category Changes vs Previous Audit/);
     assert.ok(html.includes(FILTERED_HISTORY_NOTE));
+  });
+
+  void it('with a findings filter, the per-issue trends are hidden too', () => {
+    const file = writeRun(RUNS[1], 50);
+    const issues = { 'Trend marker issue': { severity: 'high', count: 3 } } as unknown as AuditSnapshot['issues'];
+    writeHistory([snapshot(RUNS[0], 90, SCORING_VERSION, issues), snapshot(RUNS[1], 50, SCORING_VERSION, issues)]);
+    assert.match(render(file), /Issue Changes Between Audits/, 'shown without a filter');
+    assert.doesNotMatch(render(file, { checks: ['seo'] }), /Issue Changes Between Audits/);
+  });
+
+  void it('a platform History entry the platform could not re-score is not compared', () => {
+    const file = writeRun(RUNS[1], 50);
+    writeHistory([]);
+    const html = render(file, {
+      rescore: true,
+      history: [
+        {
+          date: '2026-12-01T10:00:00.000Z',
+          overallScore: 90,
+          categoryScores: { seo: 90 },
+          totalIssues: 3,
+          critical: 0,
+          high: 1,
+          scoredWithCurrentRules: false,
+        },
+      ],
+    });
+    assert.doesNotMatch(html, /Score Change/);
+    assert.ok(
+      html.includes(SCORES_NOT_COMPARABLE_NOTE.replace(/'/g, '&#039;')) || html.includes(SCORES_NOT_COMPARABLE_NOTE),
+    );
   });
 
   void it('platform history (rescored with the current rules) stays comparable', () => {

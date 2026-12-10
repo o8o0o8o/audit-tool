@@ -93,7 +93,7 @@ function getHistoricalProgress(data: ReportSectionData) {
       </div>`
       }
 
-      ${getIssueTrendsSection(trendData)}
+      ${filtered ? '' : getIssueTrendsSection(trendData)}
 
       ${getInsightTrends(trendData)}
     </div>

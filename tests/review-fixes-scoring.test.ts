@@ -18,7 +18,7 @@ const pagesOf = (n: number): Record<string, PageInfo> =>
   Object.fromEntries(
     Array.from({ length: n }, (_, i) => [
       `https://example.com/p${i}`,
-      { url: `https://example.com/p${i}` } as PageInfo,
+      { url: `https://example.com/p${i}`, status: 200 } as PageInfo,
     ]),
   );
 

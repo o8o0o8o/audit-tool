@@ -1826,7 +1826,7 @@ ${noScore ? '' : `        'Security Score': {
           lines.push('Generated: ' + new Date().toLocaleString());
           lines.push('');
           ${noScore ? '' : "lines.push('## Score: ' + (typeof summary.overallScore === 'number' ? summary.overallScore + '/100' : 'not measured'));\n          lines.push('');"}
-          if (summary.categoryScores) {
+          if (summary.categoryScores && Object.keys(summary.categoryScores).length > 0) {
               lines.push('### Category Scores');
               lines.push('| Category | Score |');
               lines.push('|----------|-------|');

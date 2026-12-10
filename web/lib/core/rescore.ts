@@ -18,13 +18,15 @@ import type { FileStore } from '../platform/types';
 import { repoRootFrom } from '../platform/local/dispatcher';
 import { materialize } from './render-report';
 
-// classifyIssue (lib/scoring) reads the agentic and visual finding matchers, so they are scoring code too.
+// lib/scoring reads the agentic and visual finding matchers and the "page was read" rule, so they are scoring code too.
 const SCORING_SOURCES = [
   'lib/scoring',
   'lib/constants.ts',
   'lib/utils.ts',
   'lib/phase2/categorize.ts',
   'lib/analyzers/agentic/agentic-checks.ts',
+  'lib/model/scan-quality.ts',
+  'lib/utils/page-status.ts',
   'scripts/score-run.ts',
 ];
 let cache: { at: number; root: string; value: string } | null = null;

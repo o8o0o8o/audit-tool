@@ -724,9 +724,8 @@ async function audit() {
 
     // Extract summary once to avoid repeated deep property access
     const summary = seo.data.analysis?.summary ?? ({} as Record<string, unknown>);
-    // No page loaded: no score. Reported as "not measured", never 0 (a CI check still fails on it).
+    // No page loaded: no score. Reported as "not measured", never 0 (a CI check fails on it).
     const measuredScore = typeof summary.overallScore === 'number' ? summary.overallScore : null;
-    const score = measuredScore ?? 0;
     const totalIssues = (summary.totalIssues as number) ?? 0;
     const totalPages = Object.keys(seo.data.pageData?.pages ?? {}).length;
 
@@ -750,17 +749,18 @@ async function audit() {
       printAuditSummary(seo.data as AuditResultsExtended, seo.domainName!, clickableReportPath);
     }
 
-    // CI mode: exit with code 1 if score is below threshold
+    // CI mode: exit with code 1 if score is below threshold; a run with no score (no page loaded)
+    // always fails, whatever the threshold.
     if (args.ci !== null && args.ci !== undefined) {
-      if (score < args.ci) {
-        console.error(
-          measuredScore === null
-            ? `\nCI check failed: no score (no page loaded), threshold ${args.ci}`
-            : `\nCI check failed: score ${score} is below threshold ${args.ci}`,
-        );
+      if (measuredScore === null) {
+        console.error(`\nCI check failed: no score (no page loaded), threshold ${args.ci}`);
         process.exit(1);
       }
-      console.log(`\nCI check passed: score ${score} >= threshold ${args.ci}`);
+      if (measuredScore < args.ci) {
+        console.error(`\nCI check failed: score ${measuredScore} is below threshold ${args.ci}`);
+        process.exit(1);
+      }
+      console.log(`\nCI check passed: score ${measuredScore} >= threshold ${args.ci}`);
     }
 
     // Helper: POST JSON to a URL (used for Slack + webhooks)
@@ -783,7 +783,8 @@ async function audit() {
 
     // Send Slack notification if configured
     if (args.slack) {
-      const emoji = score >= 80 ? ':white_check_mark:' : score >= 60 ? ':warning:' : ':x:';
+      const emoji =
+        (measuredScore ?? 0) >= 80 ? ':white_check_mark:' : (measuredScore ?? 0) >= 60 ? ':warning:' : ':x:';
       postJson(
         args.slack,
         JSON.stringify({

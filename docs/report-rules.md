@@ -75,6 +75,9 @@ against the measured `categoryScores`:
 
 Findings the catalog vets as error-tier (`isCataloguedErrorTier`: mixed content,
 noindex-in-sitemap, …) are exempt — known-serious regardless of the average.
+Agentic browsing and visual (UI) findings are exempt too: their severity is set
+by their own rules (the agentic check table, the visual analyzers), and they
+count in neither the SEO nor the Technical score.
 
 ## 4. Categorization
 
@@ -138,7 +141,7 @@ is ranked, categorized or de-duplicated.
 - With a findings filter (`--checks`, or a role preset that sets one), this
   report's scores and issue counts come from part of the findings while earlier
   audits counted all of them. History then shows no Score Change, Issues Change,
-  category deltas or score/issue trend charts, and says why.
+  category deltas, score/issue trend charts or per-issue trends, and says why.
 - The HTML issues table (main and comparison) shows the first 10 issues after
   the severity/impact sort; the rest are hidden behind a "Show all (N)" toggle.
   A severity filter shows every issue of that severity; print shows all rows.

@@ -75,6 +75,8 @@ export interface ReportHistoryEntry {
   totalIssues: number;
   critical: number;
   high: number;
+  /** False when the stored scores are not from the current scoring rules (never compared). Absent: current. */
+  scoredWithCurrentRules?: boolean;
 }
 
 /** History from the platform's audits: the trend series and the audit before this one. */
@@ -106,10 +108,11 @@ function historyFromEntries(entries: ReportHistoryEntry[], current: Record<strin
       performance: { ttfb: all.map(() => null), lcp: all.map(() => null), cls: all.map(() => null) },
       issueTrends: null,
     },
-    // The platform scores every audit of a History with the current scoring code before rendering.
+    // The platform re-scores a History with the current scoring code before rendering; an audit it
+    // could not re-score keeps older rules (no version recorded, so it is never compared).
     previousAudit: {
       date: prev.date,
-      scoringVersion: SCORING_VERSION,
+      ...(prev.scoredWithCurrentRules === false ? {} : { scoringVersion: SCORING_VERSION }),
       summary: { overallScore: prev.overallScore ?? null, totalIssues: prev.totalIssues, categoryScores: prev.categoryScores },
     },
   };

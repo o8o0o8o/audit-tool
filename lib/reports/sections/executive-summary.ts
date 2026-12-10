@@ -219,7 +219,7 @@ function getComparisonExecutiveSummary(
           ${
             scoreDelta === null
               ? `<div class="font-bold" style="font-size: var(--font-size-3xl); font-weight: var(--font-weight-extrabold); color: rgba(255,255,255,0.5);">n/a</div>
-          <div class="text-xs" style="color: rgba(255,255,255,0.6);">Not measured on both sites</div>`
+          <div class="text-xs" style="color: rgba(255,255,255,0.6);">${originScore === null && compareScore === null ? 'Not measured on either site' : 'Not measured on one site'}</div>`
               : `<div class="font-bold" style="font-size: var(--font-size-3xl); font-weight: var(--font-weight-extrabold); color: ${scoreDelta > 0 ? 'var(--color-success)' : scoreDelta < 0 ? 'var(--color-error)' : 'rgba(255,255,255,0.5)'};">
             ${scoreDelta > 0 ? '+' : ''}${scoreDelta}
           </div>

@@ -5,7 +5,6 @@
 
 import { isConfidentLanguageMismatch } from '../utils/language-confidence';
 import * as fs from 'fs';
-import { scoresComparable } from '../scoring/scoring-version';
 import * as path from 'path';
 import { FileManager } from '../storage/file-manager';
 import { HistoryManager } from '../../historyManager';
@@ -281,9 +280,8 @@ class ReportDataProcessor {
       const currentSnapshot = audits[audits.length - 1] ?? null;
       const previousAudit = audits.length >= 2 ? audits[audits.length - 2] : null;
 
-      const comparable = scoresComparable(currentSnapshot, previousAudit);
-
-      return { trendData, previousAudit, currentSnapshot, audits, scoresComparable: comparable };
+      // Whether the two can be compared is decided by generateHTML, which knows if the scores were recalculated.
+      return { trendData, previousAudit, currentSnapshot, audits };
     } catch (e: unknown) {
       console.log('Could not load history data:', (e as Error).message);
       return null;
@@ -452,7 +450,6 @@ class ReportDataProcessor {
       trendData: historyData?.trendData ?? null,
       previousAudit: historyData?.previousAudit ?? null,
       currentSnapshot: historyData?.currentSnapshot ?? null,
-      scoresComparable: historyData?.scoresComparable ?? true,
       sitemaps: jsonData.sitemaps ?? {},
       robots: jsonData.robots ?? {},
       isMultiLang: jsonData.isMultiLang ?? false,

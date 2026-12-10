@@ -11,6 +11,7 @@ import { AgenticBrowsingAnalyzer } from '../lib/analyzers/agentic/agentic-browsi
 import { runAgenticChecks } from '../lib/analyzers/agentic/agentic-checks';
 import { MediaSEOAnalyzer } from '../lib/analyzers/seo/media-seo-analyzer';
 import { parse } from 'node-html-parser';
+import { JavaScriptRenderingAnalyzer } from '../lib/analyzers/seo/javascript-rendering-analyzer';
 import { allowsSharedCache, cdnHtmlCacheIssues, classifyCdnCache } from '../lib/analyzers/performance/asset-delivery-analyzer';
 import { CachingAnalyzer } from '../lib/analyzers/performance/caching-analyzer';
 import { ThirdPartyAnalyzer } from '../lib/analyzers/performance/third-party-analyzer';
@@ -276,5 +277,25 @@ void describe('CDN does not cache HTML pages', () => {
       'https://ex.com/',
     );
     assert.strictEqual(r.cdnProvider, 'Cloudflare');
+  });
+});
+
+void describe('Single Page Application without SSR', () => {
+  const words = (n: number) => Array.from({ length: n }, (_, i) => `word${i}`).join(' ');
+  const spa = (pageData: Partial<PageInfo>) =>
+    JavaScriptRenderingAnalyzer.analyze(pageData as PageInfo, 'https://ex.com/').warnings.some(
+      (w) => w.message === 'Single Page Application without SSR detected',
+    );
+
+  void it('is not reported for a server-rendered page with an empty widget mount point', () => {
+    const served = `<html><head><title>Plugins</title></head><body><h1>SEO plugin</h1><p>${words(400)}</p><div id="root"></div></body></html>`;
+    const rendered = served.replace('<div id="root"></div>', '<div id="root"><button>Chat</button></div>');
+    assert.strictEqual(spa({ rawHtml: served, renderedHtml: rendered }), false);
+  });
+
+  void it('is reported when the main content is missing from the served HTML', () => {
+    const served = '<html><head><title>App</title></head><body><div id="root"></div></body></html>';
+    const rendered = `<html><head><title>App</title></head><body><div id="root"><h1>Dashboard</h1><p>${words(400)}</p></div></body></html>`;
+    assert.strictEqual(spa({ rawHtml: served, renderedHtml: rendered }), true);
   });
 });

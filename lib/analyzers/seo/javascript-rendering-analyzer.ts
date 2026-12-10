@@ -167,8 +167,11 @@ class JavaScriptRenderingAnalyzer {
     if (this.hasSpaPatterns(rawHtml)) {
       info.jsFramework ??= 'SPA (unknown)';
 
-      // Check for SSR/hydration markers
-      if (!this.hasSSRMarkers(rawHtml)) {
+      // Check for SSR/hydration markers. An empty mount point (`<div id="root">` for a widget) on a
+      // server-rendered page is not an SPA without SSR: the page's main content (title, H1, body
+      // text) must be missing from the served HTML.
+      const mainContentMissing = info.missingInRaw.title || info.missingInRaw.h1 || info.missingInRaw.mainContent;
+      if (!this.hasSSRMarkers(rawHtml) && mainContentMissing) {
         warnings.push({
           message: 'Single Page Application without SSR detected',
           detail: `${info.jsFramework || 'SPA'} detected but no server-side rendering markers found. Consider implementing SSR for better SEO.`,

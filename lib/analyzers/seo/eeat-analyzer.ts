@@ -17,7 +17,8 @@ const PAGE_CHROME =
  * "lawsuit" in the terms) says nothing about what the page is.
  */
 export function mainContentText(parsedPage: ParsedPage): string {
-  const main = parsedPage.querySelector('main, [role="main"], article') ?? parsedPage.querySelector('body') ?? parsedPage;
+  const main =
+    parsedPage.querySelector('main, [role="main"], article') ?? parsedPage.querySelector('body') ?? parsedPage;
   const copy = parse(main.toString());
   for (const el of copy.querySelectorAll(PAGE_CHROME)) el.remove();
   return copy.text.replace(/\s+/g, ' ').trim();

@@ -6534,7 +6534,10 @@ void describe('live-verifier: robotsCssJsBlockedVerdict', () => {
   });
 
   void it('refutes when no rule blocks the cited files (ordinary disallows are fine)', () => {
-    assert.strictEqual(robotsCssJsBlockedVerdict('User-agent: *\nDisallow: /admin\nDisallow: /cart.js', js).status, 'refuted');
+    assert.strictEqual(
+      robotsCssJsBlockedVerdict('User-agent: *\nDisallow: /admin\nDisallow: /cart.js', js).status,
+      'refuted',
+    );
   });
 
   void it('a block scoped to a bot other than Googlebot does not confirm', () => {

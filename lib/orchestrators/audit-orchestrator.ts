@@ -1042,7 +1042,9 @@ class AuditOrchestrator {
       {
         name: 'robots.txt Blocks Scripts or Styles',
         run: () => {
-          const issue = options.robotsUserAgents ? cssJsBlockedIssue(options.robotsUserAgents, origin, contentPages) : null;
+          const issue = options.robotsUserAgents
+            ? cssJsBlockedIssue(options.robotsUserAgents, origin, contentPages)
+            : null;
           return { issues: issue ? [issue] : [] };
         },
       },

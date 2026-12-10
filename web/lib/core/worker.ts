@@ -201,7 +201,7 @@ export async function reportStatus(
   // request was still running sends the same report twice; the second waits for the first, then
   // finds the attempt ended and rolls back, so the artifacts are replaced once, never doubled.
   await db.transaction(async (tx) => {
-    const [audit] = await tx.select().from(audits).where(eq(audits.id, s.auditId)).for('update');
+    const [audit] = await tx.select().from(audits).where(eq(audits.id, s.auditId)).for('no key update');
     if (!audit) throw new CoreError('not_found');
     const prefix = `audits/${s.auditId}/${s.attempt}/`;
     if (input.artifacts?.length) {

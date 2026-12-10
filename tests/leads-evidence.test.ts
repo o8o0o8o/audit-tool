@@ -21,6 +21,7 @@ import {
   traceIo,
   type GateBrowser,
   type GateIo,
+  type GateResult,
   type Highlight,
   type Observation,
 } from '../lib/leads/truth-gate';
@@ -288,5 +289,62 @@ void describe('gate runs are kept', () => {
     assert.deepEqual(changed, [
       { rootCause: 'noindex', type: 'noindex', change: 'changed', before: '2 pages', after: '3 pages' },
     ]);
+  });
+});
+
+void describe('lead file dates and scan evidence', () => {
+  const gateWithShot = (checkedAt: string): GateResult => ({
+    checkedAt,
+    control: { homepage: 200, randomMissing: 404, blocked: false, statusUnreliable: false, note: null },
+    highlights: [
+      {
+        type: 'broken-image',
+        rootCause: 'broken-images',
+        angle: 'x',
+        fact: 'An image does not load',
+        url: u('/'),
+        evidence: {
+          methods: ['http-get'],
+          control: { homepage: 200, randomMissing: 404 },
+          checkedAt,
+          screenshot: 'evidence/home/screenshot.mobile.png',
+        },
+        gate: 'pass',
+      },
+    ],
+    causes: ['broken-images'],
+    teaserReady: false,
+    candidatesDropped: [],
+    disclosure: [],
+    requestsSent: 0,
+  });
+
+  void it('scannedAt is when the scan ran (run metadata), not a date of the prospect row', () => {
+    const dir = tmp();
+    const data = run(dir, [home()]);
+    data.metadata.timing = { startTime: '2026-11-19T09:00:00.000Z' };
+    const input = { domain: 'example.com', company: 'Example', run: data, stack: null, fitScore: null };
+    const lead = buildLeadFile({ ...input, gate: gateWithShot('2026-11-20T10:00:00.000Z'), runStamp: 'a' });
+    assert.equal(lead.scannedAt, '2026-11-19T09:00:00.000Z');
+    data.metadata.timing = null;
+    assert.equal(buildLeadFile({ ...input, gate: gateWithShot('2026-11-20T10:00:00.000Z') }).scannedAt, null);
+  });
+
+  void it("copies a scan screenshot into the gate run's own folder, so a later run never replaces it", () => {
+    const dir = tmp();
+    fs.mkdirSync(path.join(dir, 'evidence', 'home'), { recursive: true });
+    const shot = path.join(dir, 'evidence', 'home', 'screenshot.mobile.png');
+    fs.writeFileSync(shot, 'first');
+    const input = { domain: 'example.com', company: 'Example', run: run(dir, [home()]), stack: null, fitScore: null };
+    const first = buildLeadFile({ ...input, gate: gateWithShot('2026-11-20T10:00:00.000Z'), runStamp: 'run-1' });
+    assert.equal(first.highlights[0]!.evidence.screenshot, path.join('evidence', 'run-1', 'broken-image-1.png'));
+    fs.writeFileSync(shot, 'second');
+    const second = buildLeadFile({ ...input, gate: gateWithShot('2026-11-21T10:00:00.000Z'), runStamp: 'run-2' });
+    assert.equal(second.highlights[0]!.evidence.screenshot, path.join('evidence', 'run-2', 'broken-image-1.png'));
+    assert.equal(fs.readFileSync(path.join(leadDir(dir), first.highlights[0]!.evidence.screenshot!), 'utf8'), 'first');
+    assert.equal(
+      fs.readFileSync(path.join(leadDir(dir), second.highlights[0]!.evidence.screenshot!), 'utf8'),
+      'second',
+    );
   });
 });

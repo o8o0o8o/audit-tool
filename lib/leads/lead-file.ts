@@ -7,7 +7,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { writeFileAtomic } from './csv-store';
-import { okPages, type RunData } from './run-data';
+import { okPages, runScanTime, type RunData } from './run-data';
 import type { DroppedCandidate, GateResult, Highlight, Observation } from './truth-gate';
 import type { StackProfile } from './types';
 import { TECH_TO_PRODUCT } from './versions';
@@ -183,16 +183,20 @@ function saveObservations(runDir: string, stamp: string, folder: string, observa
 export const leadDir = (runDir: string) => path.join(runDir, 'lead');
 export const leadJsonPath = (runDir: string) => path.join(leadDir(runDir), 'lead.json');
 
-/** Copies evidence the scan captured into the lead folder, so that folder is complete on its own. */
-function localiseEvidence(runDir: string, highlights: Highlight[]): Highlight[] {
+/**
+ * Copies evidence the scan captured into the lead folder, so that folder is complete on its own.
+ * Each gate run gets its own copy under `evidence/<run stamp>/`: a later run never replaces the
+ * screenshot an earlier run (and its kept `gate-runs/` file) points at.
+ */
+function localiseEvidence(runDir: string, runStamp: string, highlights: Highlight[]): Highlight[] {
   const dir = leadDir(runDir);
   return highlights.map((h, i) => {
     const shot = h.evidence.screenshot;
     if (!shot || (shot.startsWith('evidence/') && fs.existsSync(path.join(dir, shot)))) return h;
     const source = path.join(runDir, shot);
     if (!fs.existsSync(source)) return { ...h, evidence: { ...h.evidence, screenshot: null } };
-    const target = path.join('evidence', `${h.type}-${i + 1}${path.extname(shot) || '.jpg'}`);
-    fs.mkdirSync(path.join(dir, 'evidence'), { recursive: true });
+    const target = path.join('evidence', runStamp, `${h.type}-${i + 1}${path.extname(shot) || '.jpg'}`);
+    fs.mkdirSync(path.join(dir, path.dirname(target)), { recursive: true });
     fs.copyFileSync(source, path.join(dir, target));
     return { ...h, evidence: { ...h.evidence, screenshot: target } };
   });
@@ -211,7 +215,8 @@ export interface LeadFileInput {
   stack: StackProfile | null;
   gate: GateResult;
   fitScore: number | null;
-  scannedAt: string | null;
+  /** When the scan ran; defaults to the run's own start time (never a stage date of the prospect row). */
+  scannedAt?: string | null;
   /** Evidence folder of this gate run; defaults to the gate's own time. */
   runStamp?: string;
 }
@@ -219,7 +224,7 @@ export interface LeadFileInput {
 export function buildLeadFile(input: LeadFileInput): LeadFile {
   const { run, stack, gate } = input;
   const runStamp = input.runStamp ?? gateRunStamp(gate.checkedAt);
-  const highlights = localiseEvidence(run.runDir, gate.highlights).map((h, i) =>
+  const highlights = localiseEvidence(run.runDir, runStamp, gate.highlights).map((h, i) =>
     h.evidence.observations
       ? {
           ...h,
@@ -235,7 +240,7 @@ export function buildLeadFile(input: LeadFileInput): LeadFile {
     company: input.company,
     runDir: run.runDir,
     runKind: run.kind,
-    scannedAt: input.scannedAt,
+    scannedAt: input.scannedAt ?? runScanTime(run),
     checkedAt: gate.checkedAt,
     pagesScanned: okPages(run).length,
     requestsSent: { scan: run.metadata.leadScan?.requests?.total ?? null, gate: gate.requestsSent },

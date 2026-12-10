@@ -660,7 +660,6 @@ async function gateOne(record: CompanyRecord, runDir: string, useBrowser: boolea
       stack,
       gate,
       fitScore: record.fit_score ? Number(record.fit_score) : null,
-      scannedAt: record.stage_at ?? null,
       runStamp,
     });
   } finally {

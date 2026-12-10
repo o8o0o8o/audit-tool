@@ -25,6 +25,7 @@ import {
   classifyCdnCache,
   DUPLICATE_LIBRARY_MESSAGE,
   type AssetRequestInfo,
+  type CdnCacheState,
 } from '../lib/analyzers/performance/asset-delivery-analyzer';
 import { CachingAnalyzer } from '../lib/analyzers/performance/caching-analyzer';
 import { ThirdPartyAnalyzer } from '../lib/analyzers/performance/third-party-analyzer';
@@ -353,12 +354,23 @@ void describe('CDN does not cache HTML pages', () => {
     assert.strictEqual(allowsSharedCache('no-store, s-maxage=60'), false);
   });
 
-  void it('no finding when any page was a hit or may be cached', () => {
-    assert.strictEqual(
-      cdnHtmlCacheIssues(['miss', 'miss', 'miss', 'miss', 'miss', 'miss', 'miss', 'miss', 'miss', 'hit']).length,
-      0,
-    );
-    assert.strictEqual(cdnHtmlCacheIssues(['miss', 'miss', 'miss', 'miss', 'miss', 'cold']).length, 0);
+  void it('BYPASS / DYNAMIC / PASS are misses whatever Cache-Control says', () => {
+    for (const status of ['BYPASS', 'DYNAMIC']) {
+      assert.strictEqual(
+        classifyCdnCache({ 'cf-cache-status': status, 'cache-control': 'public, s-maxage=600' }),
+        'miss',
+      );
+    }
+    assert.strictEqual(classifyCdnCache({ 'cache-status': 'Fastly; pass', 'cache-control': 's-maxage=60' }), 'miss');
+    assert.strictEqual(classifyCdnCache({ 'cf-cache-status': 'EXPIRED', 'cache-control': 's-maxage=60' }), 'cold');
+  });
+
+  void it('decides by the share of real misses: a few hits or cold pages do not hide the finding', () => {
+    // yoast: 2 hits of 39 CDN pages.
+    const mostlyMisses: CdnCacheState[] = [...Array<CdnCacheState>(37).fill('miss'), 'hit', 'hit'];
+    assert.strictEqual(cdnHtmlCacheIssues(mostlyMisses).length, 1);
+    const coldSite: CdnCacheState[] = [...Array<CdnCacheState>(8).fill('cold'), 'miss', 'miss'];
+    assert.strictEqual(cdnHtmlCacheIssues(coldSite).length, 0);
     assert.strictEqual(cdnHtmlCacheIssues(['miss', 'miss', 'miss', 'miss', 'miss']).length, 1);
   });
 

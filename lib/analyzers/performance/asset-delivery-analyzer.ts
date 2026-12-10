@@ -196,8 +196,10 @@ export function classifyCdnCache(headers: Record<string, string> | undefined): C
   if (!cdnPresent) return 'none';
   const text = states.join(' ');
   if (/\b(hit|stale|revalidated|updating)\b|fwd=(?:hit|stale)|;\s*hit\b/.test(text)) return 'hit';
-  if (/\b(miss|bypass|dynamic|expired|pass)\b|fwd=(?:uri-)?miss/.test(text))
-    return allowsSharedCache(h('cache-control')) ? 'cold' : 'miss';
+  // BYPASS / DYNAMIC / PASS: the CDN does not consider the page cacheable at all, whatever
+  // Cache-Control says. Only a plain MISS / EXPIRED on a page it may store is a cold cache.
+  if (/\b(bypass|dynamic|pass)\b/.test(text)) return 'miss';
+  if (/\b(miss|expired)\b|fwd=(?:uri-)?miss/.test(text)) return allowsSharedCache(h('cache-control')) ? 'cold' : 'miss';
   // Netlify / Fastly without an explicit status: a positive Age means it came from cache.
   const age = Number(h('age'));
   if (Number.isFinite(age) && age > 0) return 'hit';
@@ -205,13 +207,13 @@ export function classifyCdnCache(headers: Record<string, string> | undefined): C
 }
 
 /**
- * Pure site-level reducer over per-page classifications. No finding when any page came from the
- * CDN cache or may be cached by it (`cold`): the CDN does cache HTML.
+ * Pure site-level reducer over per-page classifications: a finding when at least 80% of the pages
+ * served through a CDN were real misses. Hits and cold misses (`cold`: the CDN may store the page)
+ * count against that share; a few of them do not hide a CDN that misses on most pages.
  * `missUrls`: the pages that were cache misses, named in the finding.
  */
 export function cdnHtmlCacheIssues(states: CdnCacheState[], missUrls: string[] = []): Issue[] {
   const cdnPages = states.filter((s) => s !== 'none');
-  if (cdnPages.some((s) => s === 'hit' || s === 'cold')) return [];
   const misses = cdnPages.filter((s) => s === 'miss').length;
   if (cdnPages.length < 5 || misses / cdnPages.length < 0.8) return [];
   return [

@@ -194,16 +194,14 @@ export interface TagPageInput {
 
 export interface DataLayerFacts {
   consentDefaultIndex: number;
-  firstTagIndex: number;
   hasViewItem: boolean;
 }
 
-/** Runs in the browser: positions of consent default vs first config / gtm.js event, and ecommerce events. */
+/** Runs in the browser: position of the consent default command, and ecommerce events. */
 export function readDataLayerFacts(): DataLayerFacts {
   const w = window as unknown as { dataLayer?: unknown[] };
   const dl = Array.isArray(w.dataLayer) ? w.dataLayer : [];
   let consentDefaultIndex = -1;
-  let firstTagIndex = -1;
   let hasViewItem = false;
   dl.forEach((entry, i) => {
     if (!entry || typeof entry !== 'object') return;
@@ -214,12 +212,10 @@ export function readDataLayerFacts(): DataLayerFacts {
         : null;
     if (args) {
       if (args[0] === 'consent' && args[1] === 'default' && consentDefaultIndex < 0) consentDefaultIndex = i;
-      if ((args[0] === 'config' || args[0] === 'event') && firstTagIndex < 0) firstTagIndex = i;
       if (args[0] === 'event' && args[1] === 'view_item') hasViewItem = true;
       return;
     }
     const ev = (entry as { event?: unknown }).event;
-    if (ev === 'gtm.js' && firstTagIndex < 0) firstTagIndex = i;
     if (
       ev === 'view_item' ||
       ev === 'productDetail' ||
@@ -227,7 +223,7 @@ export function readDataLayerFacts(): DataLayerFacts {
     )
       hasViewItem = true;
   });
-  return { consentDefaultIndex, firstTagIndex, hasViewItem };
+  return { consentDefaultIndex, hasViewItem };
 }
 
 const link = (u: string) => `<a href="${escapeHtml(u)}">${escapeHtml(u)}</a>`;

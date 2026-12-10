@@ -764,8 +764,8 @@ async function captureOne(
 
       // Render-blocking head scripts (src, no async/defer) + classify third-party.
       // Scripts added by other scripts are async by default and nomodule scripts never run
-      // in this browser, so neither blocks; the total prefers Chromium's own
-      // `renderBlockingStatus` (the analyzer's source) when the browser reports it.
+      // in this browser, so neither blocks; both counts prefer Chromium's own
+      // `renderBlockingStatus` (the analyzers' source) when the browser reports it.
       let renderBlockingTotal = 0;
       let renderBlockingThirdParty = 0;
       const head = document.head;
@@ -788,7 +788,17 @@ async function captureOne(
           renderBlockingStatus?: string;
         })[];
         if (timings.some((e) => typeof e.renderBlockingStatus === 'string')) {
-          renderBlockingTotal = timings.filter((e) => e.renderBlockingStatus === 'blocking').length;
+          const blocking = timings.filter((e) => e.renderBlockingStatus === 'blocking');
+          renderBlockingTotal = blocking.length;
+          // Same source as the third-party analyzer: a script a loader injects never blocks.
+          renderBlockingThirdParty = blocking.filter((e) => {
+            if ((e as PerformanceEntry & { initiatorType?: string }).initiatorType !== 'script') return false;
+            try {
+              return new URL(e.name).origin !== origin;
+            } catch {
+              return false;
+            }
+          }).length;
         }
       }
 

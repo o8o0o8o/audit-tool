@@ -40,12 +40,14 @@ void describe('phase2 AI review — what a false-positive call may drop', () => 
       ['Title too long', detail('medium')],
       ['No CAA record', detail('low')],
       ['Pages missing a title tag', detail('high')],
+      ['Title longer than 60 characters', detail('low')],
     ];
     const drops: VerifyDrop[] = [
       { index: 0, kind: 'false-positive', reason: 'looks fine' },
       { index: 1, kind: 'false-positive', reason: 'titles are within limits' },
       { index: 2, kind: 'false-positive', reason: 'CAA is optional' },
       { index: 3, kind: 'duplicate', duplicateOf: 0, reason: 'same as Missing title' },
+      { index: 4, kind: 'duplicate', duplicateOf: 1, reason: 'same as Title too long' },
       { index: 9, kind: 'duplicate', duplicateOf: 0, reason: 'out of range' },
     ];
     const { applied, refused } = selectLlmDrops(drops, entries);
@@ -53,12 +55,11 @@ void describe('phase2 AI review — what a false-positive call may drop', () => 
       applied.map((a) => [a.message, a.keptMessage]),
       [
         ['Title too long', undefined],
-        ['Pages missing a title tag', 'Missing title'],
       ],
     );
     assert.deepStrictEqual(
       refused.map((r) => r.message),
-      ['Missing title', 'No CAA record'],
+      ['Missing title', 'No CAA record', 'Pages missing a title tag', 'Title longer than 60 characters'],
     );
   });
 });
@@ -115,20 +116,18 @@ void describe('phase2 AI review — replies that must not remove a finding', () 
     );
   });
 
-  void it('keeps a HIGH / CRITICAL pair naming each other (the kept one must be at least as severe)', () => {
-    const { applied, refused } = select(
+  void it('never drops a HIGH / CRITICAL finding as a duplicate, even of one that stays', () => {
+    let r = select(
       '{"drop":[{"index":1,"kind":"duplicate","duplicateOf":2},{"index":2,"kind":"duplicate","duplicateOf":1}]}',
     );
-    // The CRITICAL one is not dropped as a repeat of a HIGH one; the HIGH one
-    // repeats a CRITICAL finding of the same family that stays, so it goes.
-    assert.deepStrictEqual(
-      applied.map((a) => a.message),
-      ['Pages without title'],
-    );
-    assert.deepStrictEqual(
-      refused.map((r) => r.message),
-      ['Missing title'],
-    );
+    assert.deepStrictEqual(r.applied, []);
+    assert.ok(r.refused.every((x) => /never removed as a duplicate/.test(x.why)));
+    // The second review's cases: a distinct HIGH or CRITICAL finding of a coarse
+    // shared family is not proof of a repeat.
+    r = select('{"drop":[{"index":2,"kind":"duplicate","duplicateOf":1}]}');
+    assert.deepStrictEqual(r.applied, []);
+    r = select('{"drop":[{"index":0,"kind":"duplicate","duplicateOf":1}]}');
+    assert.deepStrictEqual(r.applied, []);
   });
 
   void it('never drops a duplicate whose kept finding is removed, or a probe finding for another family', () => {
@@ -140,7 +139,7 @@ void describe('phase2 AI review — replies that must not remove a finding', () 
     assert.match(r.refused[0]?.why ?? '', /removed too/);
     r = select('{"drop":[{"index":4,"kind":"duplicate","duplicateOf":3}]}');
     assert.deepStrictEqual(r.applied, []);
-    assert.match(r.refused[0]?.why ?? '', /different check family/);
+    assert.match(r.refused[0]?.why ?? '', /never removed as a duplicate/);
     r = select('{"drop":[{"index":0,"kind":"duplicate","duplicateOf":1}]}');
     assert.deepStrictEqual(r.applied, [], 'an exposed .git is not a duplicate of an SEO finding');
   });

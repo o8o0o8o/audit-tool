@@ -104,7 +104,7 @@ export function writeRefutedReport(
 }
 
 /** Phase 3 outputs of an earlier run; stale once Phase 2 writes the report again. */
-const VERIFICATION_OUTPUTS = ['audit-report.verified.md', 'audit-report.verified.pdf'];
+const VERIFICATION_OUTPUTS = ['audit-report.verified.md', 'audit-report.verified.pdf', 'audit-report.verified.html'];
 
 /**
  * Phase 2's part of `audit-report.refuted.md`. A verified report and its refutes

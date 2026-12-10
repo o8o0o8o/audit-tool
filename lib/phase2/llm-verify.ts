@@ -27,8 +27,8 @@
  *     drop only a MEDIUM or LOW finding outside the probe-based families
  *     (Domain & Exposure, Analytics & Tags, visual, agentic) that Phase 3 never
  *     refutes either ({@link mayDropAsFalsePositive}). A duplicate goes only
- *     when the finding it repeats stays and, for a CRITICAL / HIGH or probe-based
- *     one, is of the same family and at least the same severity ({@link selectLlmDrops}).
+ *     under the same rule, and only when the finding it repeats stays
+ *     ({@link selectLlmDrops}).
  *
  * Cost: one call per audit over ≤80 findings → ~$0.01–$0.03 at Sonnet pricing.
  */
@@ -214,11 +214,12 @@ export interface LlmDropSelection {
  * Map each drop back to its finding (`entries[drop.index]`) and keep only the
  * allowed ones. Pure.
  *   • false positive: only when {@link mayDropAsFalsePositive};
- *   • duplicate: only with a `duplicateOf` naming another finding that stays —
- *     not itself dropped — and, when the dropped one is CRITICAL / HIGH or from a
- *     probe-based family, a kept finding of the same family and at least the same
- *     severity. A finding kept for one duplicate is never dropped later, so of a
- *     pair naming each other only the first drop is applied.
+ *   • duplicate: only a MEDIUM / LOW finding outside the probe-based families
+ *     (check families are too coarse to prove two CRITICAL / HIGH findings are
+ *     one problem, and keeping a repeat costs little), and only with a
+ *     `duplicateOf` naming another finding that stays — not itself dropped. A
+ *     finding kept for one duplicate is never dropped later, so of a pair naming
+ *     each other only the first drop is applied.
  */
 export function selectLlmDrops(drops: VerifyDrop[], entries: ReadonlyArray<[string, IssueDetail]>): LlmDropSelection {
   const out: LlmDropSelection = { applied: [], refused: [] };
@@ -243,14 +244,10 @@ export function selectLlmDrops(drops: VerifyDrop[], entries: ReadonlyArray<[stri
       continue;
     }
     let why: string | null = null;
-    if (dropped.has(duplicateOf)) why = 'the finding it repeats is removed too';
+    if (isProtectedFinding(row.message, row.detail))
+      why = 'a CRITICAL / HIGH or probe-based finding is never removed as a duplicate';
+    else if (dropped.has(duplicateOf)) why = 'the finding it repeats is removed too';
     else if (keepers.has(index)) why = 'another removed duplicate repeats this finding';
-    else if (
-      isProtectedFinding(row.message, row.detail) &&
-      (findingFamily(kept[0], kept[1]) !== findingFamily(row.message, row.detail) ||
-        severityRank(kept[1].severity) < severityRank(row.detail.severity))
-    )
-      why = 'the finding it repeats is a different check family or lower severity';
     if (why) {
       out.refused.push({ ...row, why });
       continue;

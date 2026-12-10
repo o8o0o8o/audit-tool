@@ -5,6 +5,7 @@ import { categorize } from '../lib/phase2/categorize';
 import { scoredCategoryOf } from '../lib/phase2/score-impact';
 import { EXTENDED_FIX_RECOMMENDATIONS } from '../lib/scoring/fix-recommendations-extended';
 import { nextjsOverrideFor } from '../lib/scoring/nextjs-recommendations';
+import { buildSiteHints, renderBlockingUrls } from '../lib/analyzers/site-checks/crawl-hints';
 import { RobotsParser, blockingRule, cssJsBlockedIssue, robotsBlockedAssets } from '../lib/parsers/robots-parser';
 import { SEVERITY } from '../lib/constants';
 import { AgenticBrowsingAnalyzer } from '../lib/analyzers/agentic/agentic-browsing-analyzer';
@@ -115,6 +116,56 @@ void describe('CSS/JS files may be blocked', () => {
     assert.deepStrictEqual(robotsBlockedAssets(star, 'https://ex.com', ['https://ex.com/app.js']), [
       { url: 'https://ex.com/app.js', rule: '/*.js$' },
     ]);
+  });
+
+  void it('allbirds (stored run): loaded but non-blocking files under a Disallow give no finding', () => {
+    // Rules and request URLs from audit-results/allbirds.com/2026-12-09_22-04-39 (metadata robots,
+    // evidence/*/requests.json). /cdn/wpm/…js and /checkouts/internal/preloads.js are loaded async.
+    const robots = {
+      '*': {
+        allow: ['/', '/account/login'],
+        disallow: ['/admin', '/cart/', '/checkouts/', '/*/checkouts/', '/cdn/wpm/*.js', '/cart.js', '/services'],
+      },
+    };
+    const page = 'https://www.allbirds.com/';
+    const requests = {
+      [page]: { resourceType: 'document' },
+      'https://www.allbirds.com/cdn/shop/t/4159/assets/theme.css': { resourceType: 'stylesheet' },
+      'https://www.allbirds.com/cdn/shop/t/4159/assets/theme2.js': { resourceType: 'script' },
+      'https://www.allbirds.com/checkouts/internal/preloads.js?locale=en-US&default_configuration_id=2737373264': {
+        resourceType: 'script',
+      },
+      'https://www.allbirds.com/cdn/wpm/b517eed15w99d63b05pbbd1414fm5ce255ddm.js': { resourceType: 'script' },
+    };
+    const renderBlocking = new Set([
+      'https://www.allbirds.com/cdn/shop/t/4159/assets/theme.css',
+      'https://www.allbirds.com/cdn/shop/t/4159/assets/theme2.js',
+    ]);
+    const hints = buildSiteHints(page, requests, [], { renderBlocking });
+    assert.deepStrictEqual(hints.renderAssets, [...renderBlocking]);
+    assert.strictEqual(cssJsBlockedIssue(robots, 'https://www.allbirds.com', { [page]: { siteHints: hints } }), null);
+    // Were the wpm file render-blocking, it would be reported.
+    const blockingWpm = buildSiteHints(page, requests, [], {
+      renderBlocking: new Set(['https://www.allbirds.com/cdn/wpm/b517eed15w99d63b05pbbd1414fm5ce255ddm.js']),
+    });
+    assert.ok(cssJsBlockedIssue(robots, 'https://www.allbirds.com', { [page]: { siteHints: blockingWpm } }));
+  });
+
+  void it('leaves out iframe-only requests, treats www. and the apex as one host, and needs recorded data', () => {
+    const page = 'https://www.ex.com/';
+    const css = 'https://ex.com/assets/site.css';
+    const frameJs = 'https://www.ex.com/assets/embed.js';
+    const hints = buildSiteHints(
+      page,
+      { [css]: { resourceType: 'stylesheet' }, [frameJs]: { resourceType: 'script', subframeOnly: true } },
+      [],
+      { renderBlocking: new Set([css, frameJs]) },
+    );
+    assert.deepStrictEqual(hints.renderAssets, [css]);
+    const robots = rules('User-agent: *\nDisallow: /assets/');
+    assert.strictEqual(cssJsBlockedIssue(robots, 'https://www.ex.com', { [page]: { siteHints: hints } })?.pages, 1);
+    // A page crawled before render-blocking files were recorded is not judged.
+    assert.strictEqual(buildSiteHints(page, { [css]: { resourceType: 'stylesheet' } }, []).renderAssets, undefined);
   });
 
   void it('a $ rule anchors the end of the path', () => {
@@ -266,6 +317,11 @@ void describe('Render-blocking third-party scripts', () => {
       </script>
       <script async src="https://async.vendor.test/a.js"></script>
     </head><body><p>Hi</p></body></html>`;
+
+  void it('renderBlockingUrls lists only the files that held up the first render', async () => {
+    const urls = await withRoutedPage('https://site.test/', html, (page) => page.evaluate(renderBlockingUrls));
+    assert.deepStrictEqual(urls, ['https://blocking.vendor.test/app.js']);
+  });
 
   void it('counts only scripts that held up the first render, not injected ones', async () => {
     const r = await withRoutedPage('https://site.test/', html, (page) =>

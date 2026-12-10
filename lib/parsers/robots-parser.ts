@@ -766,9 +766,9 @@ export function googlebotRules(userAgents: Record<string, RobotsRules> | undefin
 }
 
 /**
- * Scripts and stylesheets the crawled pages loaded from the site's own host that robots.txt stops
- * Googlebot from fetching, with the rule that blocks each. robots.txt only governs its own host,
- * so files on other hosts (a CDN, a vendor) are not judged here.
+ * Scripts and stylesheets on the site's own host (`www.` and the apex count as one) that robots.txt
+ * stops Googlebot from fetching, with the rule that blocks each. robots.txt only governs its own
+ * host, so files on other hosts (a CDN, a vendor) are not judged here.
  */
 export function robotsBlockedAssets(
   userAgents: Record<string, RobotsRules> | undefined,
@@ -777,9 +777,10 @@ export function robotsBlockedAssets(
 ): Array<{ url: string; rule: string }> {
   const rules = googlebotRules(userAgents);
   if (!rules?.disallow.length) return [];
+  const bare = (h: string) => h.toLowerCase().replace(/^www\./, '');
   let host: string;
   try {
-    host = new URL(origin).host.toLowerCase();
+    host = bare(new URL(origin).host);
   } catch {
     return [];
   }
@@ -791,7 +792,7 @@ export function robotsBlockedAssets(
     } catch {
       continue;
     }
-    if (u.host.toLowerCase() !== host) continue;
+    if (bare(u.host) !== host) continue;
     const rule = blockingRule(u.pathname + u.search, rules);
     if (rule) out.push({ url, rule });
   }
@@ -799,9 +800,11 @@ export function robotsBlockedAssets(
 }
 
 /**
- * "CSS/JS files may be blocked" (HIGH), decided from the files the crawled pages actually loaded:
- * a Disallow rule that matches no loaded script or stylesheet (`/cart.js`, an endpoint the page
- * never requests) blocks nothing that renders.
+ * "CSS/JS files may be blocked" (HIGH), decided from the render-blocking scripts and stylesheets the
+ * crawled pages loaded (`siteHints.renderAssets`): Google needs those to render the page. A blocked
+ * script that does not hold up the first render (an async tracker, `/cdn/wpm/*.js`, a checkout
+ * preload) is not reported, nor a Disallow rule on a URL no page loads (`/cart.js`). Pages crawled
+ * before render-blocking files were recorded carry no `renderAssets` and give no finding.
  */
 export function cssJsBlockedIssue(
   userAgents: Record<string, RobotsRules> | undefined,
@@ -825,7 +828,7 @@ export function cssJsBlockedIssue(
   const more = blocked.length > MAX_LISTED ? `<li>and ${blocked.length - MAX_LISTED} more</li>` : '';
   return {
     message: 'CSS/JS files may be blocked',
-    detail: `robots.txt stops Googlebot from fetching ${blocked.length} script or stylesheet file(s) that ${affected} crawled page(s) load (${listFirst(rules.map((r) => `"Disallow: ${escapeHtml(r)}"`), ', ')}). Google needs these files to render the page as visitors see it:<ul>${list}${more}</ul>`,
+    detail: `robots.txt stops Googlebot from fetching ${blocked.length} render-blocking script or stylesheet file(s) that ${affected} crawled page(s) load (${listFirst(rules.map((r) => `"Disallow: ${escapeHtml(r)}"`), ', ')}). Google needs these files to render the page as visitors see it:<ul>${list}${more}</ul>`,
     severity: SEVERITY.HIGH,
     pages: affected,
   };

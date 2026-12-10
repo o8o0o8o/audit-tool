@@ -457,6 +457,10 @@ audit-results/
 - Links without text
 - Images without alt text
 
+### robots.txt: blocked CSS/JS
+
+- "CSS/JS files may be blocked" (HIGH) is decided after the crawl from the render-blocking scripts and stylesheets the pages themselves (not iframes) loaded from the site's host (`www.` and the apex count as one), matched against Googlebot's rules. A blocked file that does not hold up the first render (an async tracker, a checkout preload) and a Disallow on a URL no page loads are not reported. Pages crawled before these files were recorded (older checkpoints) are not judged
+
 ### Sitemap Issues
 
 - Duplicate URLs

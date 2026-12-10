@@ -2446,7 +2446,7 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
   'CSS/JS files may be blocked': {
     effort: '15 minutes',
     fix: 'robots.txt disallows CSS/JS resources, so Googlebot cannot fully render the page and may misjudge layout, mobile-friendliness, and content. Remove the Disallow rules that block .css/.js (and other render-critical assets) so crawlers can fetch them.',
-    example: 'User-agent: *\nAllow: /*.css$\nAllow: /*.js$',
+    example: 'User-agent: *\nAllow: /*.css\nAllow: /*.js',
     resources: [
       { text: 'Blocked resources', url: 'https://developers.google.com/search/docs/crawling-indexing/robots/intro' },
     ],

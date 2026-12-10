@@ -908,6 +908,8 @@ class CrawlerEngine {
     // can re-fetch under the same conditions (TTFB/CLS/TBT need parity). Store
     // the SINGLE selected conditions actually applied per page (slow4g/normal —
     // see #basicTest call site), NOT the full condition maps.
+    // A lead scan's page loads are saved with the checkpoint, so a restart continues the count.
+    if (this.#navigations.cap !== null) this.#navigations.track(results.pageData);
     results.crawlProfile = {
       perf: !!this.#options.perf,
       network: this.#options.networkConditions?.slow4g ?? null,
@@ -1128,6 +1130,10 @@ class CrawlerEngine {
             });
             const duration = Date.now() - startTime;
 
+            if (pageResult?.leftUnloaded) {
+              progress.skip(url);
+              return { url, skipped: true };
+            }
             if (pageResult) {
               if (pageResult.isMultiLang) {
                 isMultiLang = true;
@@ -1274,6 +1280,10 @@ class CrawlerEngine {
             });
             const duration = Date.now() - startTime;
 
+            if (pageResult?.leftUnloaded) {
+              console.log('   Page budget reached; no further retries.');
+              break;
+            }
             if (pageResult?.failed) {
               console.log(`   ✗ Retry failed: ${url}`);
               // failedPages already tracked by #crawlSinglePage
@@ -1448,12 +1458,17 @@ class CrawlerEngine {
     const chromePage = await context.newPage();
     let isMultiLang = false;
     let failed: boolean;
+    let budgetRefused = false;
 
     try {
       const page = await withTimeout<BasicTestResult | null>(
         this.#basicTest(chromePage, this.#options.networkConditions.slow4g, this.#options.cpuConditions.normal, url)
           .then(async (data): Promise<BasicTestResult> => ({ ...data, url }))
           .catch((error: Error): null => {
+            if (error.message === NAVIGATION_BUDGET_REACHED) {
+              budgetRefused = true; // not a crash: the page is left unloaded
+              return null;
+            }
             handlePageError(
               error,
               url,
@@ -1471,6 +1486,10 @@ class CrawlerEngine {
 
       if (!page) {
         await chromePage.close();
+        if (budgetRefused) {
+          results.pageData.urlsLeftUnloaded = (results.pageData.urlsLeftUnloaded ?? 0) + 1;
+          return { failed: false, leftUnloaded: true };
+        }
         return { failed: true, errorType: 'page_load_failed' };
       }
 

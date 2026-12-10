@@ -210,7 +210,17 @@ export const NAVIGATION_BUDGET_REACHED = 'Lead scan page budget reached: no furt
 export class NavigationBudget {
   #used = 0;
   #extra = 0;
+  #state: { pageLoadsStarted?: number } | null = null;
   constructor(readonly cap: number | null) {}
+  /**
+   * Keeps the count in `state.pageLoadsStarted` (saved with the checkpoint), continuing from what a
+   * run before a restart saved there, so `--proceed` does not start with a fresh budget.
+   */
+  track(state: { pageLoadsStarted?: number }): void {
+    this.#used = Math.max(this.#used, state.pageLoadsStarted ?? 0);
+    state.pageLoadsStarted = this.#used;
+    this.#state = state;
+  }
   /** Page loads started by the crawl, within the cap. */
   get used(): number {
     return this.#used;
@@ -226,6 +236,7 @@ export class NavigationBudget {
   take(): boolean {
     if (this.remaining <= 0) return false;
     this.#used++;
+    if (this.#state) this.#state.pageLoadsStarted = this.#used;
     return true;
   }
   record(n = 1): void {

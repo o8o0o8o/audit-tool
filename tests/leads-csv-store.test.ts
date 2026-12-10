@@ -18,7 +18,7 @@ import {
   updateCompanies,
   withFileLock,
 } from '../lib/leads/csv-store';
-import { ApiProspectStore, CsvProspectStore } from '../lib/leads/prospect-store';
+import { ApiProspectStore, CsvProspectStore, mayContact } from '../lib/leads/prospect-store';
 
 const SAMPLE = [
   'company,website,source,cms,languages,traffic,open_jobs,has_audit',
@@ -247,9 +247,67 @@ void describe('leads csv store', () => {
     ]);
     await api.flush();
     assert.deepEqual(patched, ['p3']);
+
+    // Updates saved by an earlier run are replayed with the same rule: the sibling row is not sent.
+    patched.length = 0;
+    fs.writeFileSync(
+      path.join(dir, 'p.json'),
+      JSON.stringify([
+        { website: 'www.x.example', values: { stage: 'scanned' } },
+        { website: 'y.example', values: { stage: 'scanned' } },
+      ]),
+    );
+    const replay = new ApiProspectStore('http://platform.test', 'k', fake, { pendingFile: path.join(dir, 'p.json') });
+    await replay.load();
+    assert.deepEqual(patched, ['p3']);
     assert.deepEqual(
       actionable(api.records()).map((r) => r.website),
       ['y.example'],
+    );
+  });
+
+  void it('mayContact reads the row again before each site contact: a mark made during a batch stops the next contact', async () => {
+    const file = tempCsv(
+      ['company,website,stage', 'A,a.example,scanned', 'B,b.example,scanned', 'B2,www.b.example,selected', ''].join(
+        '\n',
+      ),
+    );
+    const store = new CsvProspectStore(file, {});
+    assert.deepEqual(await mayContact(store, 'a.example'), { allowed: true });
+    // Marked by hand while the gate batch runs.
+    updateCompanies(file, [{ website: 'a.example', values: { stage: 'do_not_contact' } }]);
+    assert.deepEqual(await mayContact(store, 'a.example'), { allowed: false, reason: 'do_not_contact' });
+    // Another row of the same domain marked: this one is refused too.
+    updateCompanies(file, [{ website: 'www.b.example', values: { stage: 'do_not_contact' } }]);
+    assert.equal((await mayContact(store, 'b.example')).allowed, false);
+    assert.deepEqual(await mayContact(store, 'gone.example'), {
+      allowed: false,
+      reason: 'no longer in the prospect list',
+    });
+  });
+
+  void it('mayContact also asks the platform guard, and a suppression there refuses the contact', async () => {
+    const file = tempCsv(['company,website,stage', 'A,a.example,scanned', ''].join('\n'));
+    const asked: string[] = [];
+    const fake = (async (url: string) => {
+      asked.push(String(url));
+      return new Response(JSON.stringify({ allowed: false, reason: 'suppressed' }));
+    }) as typeof fetch;
+    const store = new CsvProspectStore(file, { AUDIT_API_URL: 'http://platform.test', AUDIT_API_KEY: 'k' }, fake);
+    assert.deepEqual(await mayContact(store, 'a.example'), { allowed: false, reason: 'suppressed' });
+    assert.equal(asked.length, 1);
+  });
+
+  void it('the CSV store reports the websites whose rows refused a write', () => {
+    const file = tempCsv(['company,website,stage', 'A,a.example,do_not_contact', 'B,b.example,sent', ''].join('\n'));
+    const store = new CsvProspectStore(file, {});
+    assert.deepEqual(
+      store.update([
+        { website: 'a.example', values: { disclosed: '2026-12-10' } },
+        { website: 'b.example', values: { stage: 'replied' } },
+        { website: 'c.example', values: { stage: 'replied' } },
+      ]),
+      { missing: ['c.example'], refused: ['a.example'] },
     );
   });
 

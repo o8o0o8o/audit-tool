@@ -18,14 +18,16 @@ import { LEAD_RESULTS_DIR } from './paths';
 import {
   DO_NOT_CONTACT,
   KEY_COLUMN,
+  actionable,
   domainOf,
   doNotContactDomains,
   isDoNotContact,
   readCompanies,
   rowsOfDomain,
-  updateCompanies,
+  writeCompanies,
   type CompanyRecord,
   type RowUpdate,
+  type UpdateResult,
 } from './csv-store';
 
 export interface GuardAnswer {
@@ -38,16 +40,30 @@ export interface ProspectStore {
   load(): Promise<void>;
   records(): CompanyRecord[];
   /**
-   * Sets columns on rows by website; returns the websites not found. Never writes to a do_not_contact
-   * row or to another row of its domain, except to mark that row do_not_contact too.
+   * Sets columns on rows by website; returns the websites not found and those refused. Never writes
+   * to a do_not_contact row or to another row of its domain, except to mark that row do_not_contact too.
    */
-  update(updates: RowUpdate[]): string[];
+  update(updates: RowUpdate[]): UpdateResult;
   flush(): Promise<void>;
   /** May this domain be scanned (the platform's scan guard; the CSV store checks do_not_contact rows)? */
   guard(domain: string): Promise<GuardAnswer>;
 }
 
 const GUARD_TIMEOUT_MS = 15_000;
+
+/**
+ * Asked right before any request to a prospect's site (fingerprint, scan, gate, re-check): the row is
+ * read again (a long batch may have started before someone marked it), it must still be actionable
+ * (no row of its domain do_not_contact), and the store's scan guard must allow the domain.
+ */
+export async function mayContact(store: ProspectStore, website: string): Promise<GuardAnswer> {
+  const row = actionable(store.records()).find((r) => r[KEY_COLUMN] === website);
+  if (!row) {
+    const listed = store.records().some((r) => r[KEY_COLUMN] === website);
+    return { allowed: false, reason: listed ? 'do_not_contact' : 'no longer in the prospect list' };
+  }
+  return store.guard(domainOf(website));
+}
 
 /**
  * Asks the platform's scan guard (`GET /api/v1/guard?domain=`). Fails closed: when the platform does
@@ -89,7 +105,7 @@ export class CsvProspectStore implements ProspectStore {
     return readCompanies(this.csvPath);
   }
   update(updates: RowUpdate[]) {
-    return updateCompanies(this.csvPath, updates);
+    return writeCompanies(this.csvPath, updates);
   }
   async flush() {}
   /**
@@ -139,6 +155,15 @@ export interface ApiStoreOptions {
 
 /** Next to the lead results, never under `audit-results/`. */
 export const DEFAULT_PENDING_FILE = path.join(LEAD_RESULTS_DIR, 'pending-prospect-updates.json');
+
+/**
+ * May an update reach this row? Not when the row is do_not_contact, nor when another row of its
+ * domain is, unless the update itself marks it do_not_contact.
+ */
+function writable(record: CompanyRecord, marks: boolean, blocked: ReadonlySet<string>): boolean {
+  if (isDoNotContact(record)) return false;
+  return marks || !blocked.has(domainOf(record[KEY_COLUMN] ?? ''));
+}
 
 export class ApiProspectStore implements ProspectStore {
   readonly kind = 'api' as const;
@@ -191,10 +216,13 @@ export class ApiProspectStore implements ProspectStore {
   private async replayPending(): Promise<void> {
     const pending = this.readPending();
     if (!pending.length) return;
+    const blocked = doNotContactDomains(this.rows.map((r) => r.record));
     for (let i = 0; i < pending.length; i++) {
       const u = pending[i]!;
+      const marks = u.values.stage?.trim() === DO_NOT_CONTACT;
       for (const t of this.rows.filter((r) => r.record[KEY_COLUMN] === u.website)) {
-        if (t.record.stage?.trim() === DO_NOT_CONTACT) continue;
+        // Marked since the update was saved, or another row of its domain was: dropped, not sent.
+        if (!writable(t.record, marks, blocked)) continue;
         try {
           await this.call('PATCH', `/api/v1/prospects/${t.id}`, { values: u.values });
           Object.assign(t.record, u.values);
@@ -248,8 +276,9 @@ export class ApiProspectStore implements ProspectStore {
     }
   }
 
-  update(updates: RowUpdate[]) {
+  update(updates: RowUpdate[]): UpdateResult {
     const missing: string[] = [];
+    const refused: string[] = [];
     const blocked = doNotContactDomains(this.rows.map((r) => r.record));
     for (const u of updates) {
       const targets = this.rows.filter((r) => r.record[KEY_COLUMN] === u.website);
@@ -258,10 +287,11 @@ export class ApiProspectStore implements ProspectStore {
         continue;
       }
       const marks = u.values.stage?.trim() === DO_NOT_CONTACT;
+      let written = 0;
       for (const t of targets) {
         // Never changed, like the CSV store: neither the marked row nor another row of its domain.
-        if (isDoNotContact(t.record)) continue;
-        if (!marks && blocked.has(domainOf(t.record[KEY_COLUMN] ?? ''))) continue;
+        if (!writable(t.record, marks, blocked)) continue;
+        written++;
         if (marks) blocked.add(domainOf(t.record[KEY_COLUMN] ?? ''));
         Object.assign(t.record, u.values);
         const pending: PendingUpdate = { website: u.website, values: { ...u.values } };
@@ -270,8 +300,9 @@ export class ApiProspectStore implements ProspectStore {
           if (this.unsent.length || (await this.send(t.id, pending)) === 'unsent') this.unsent.push(pending);
         });
       }
+      if (!written) refused.push(u.website);
     }
-    return missing;
+    return { missing, refused };
   }
 
   /**

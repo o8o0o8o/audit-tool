@@ -9,28 +9,39 @@ import { patchProspect } from '../web/lib/core/prospects';
 
 type Row = typeof prospects.$inferSelect;
 
-const prospect = (over: Partial<Row> = {}): Row => ({
-  id: randomUUID(),
-  company: 'Acme',
-  website: 'https://acme.example',
-  registrableDomains: ['acme.example'],
-  fitScore: 5,
-  stage: 'new',
-  stageAt: new Date('2026-01-01T00:00:00Z'),
-  doNotContact: false,
-  hasAudit: null,
-  owner: null,
-  notes: null,
-  extra: {},
-  ...over,
-} as Row);
+const prospect = (over: Partial<Row> = {}): Row =>
+  ({
+    id: randomUUID(),
+    company: 'Acme',
+    website: 'https://acme.example',
+    registrableDomains: ['acme.example'],
+    fitScore: 5,
+    stage: 'new',
+    stageAt: new Date('2026-01-01T00:00:00Z'),
+    doNotContact: false,
+    hasAudit: null,
+    owner: null,
+    notes: null,
+    extra: {},
+    ...over,
+  }) as Row;
 
-/** A Db stand-in: selects and the update return queued results; inserts are recorded. */
-function fakeDb(selects: Row[][], updated: Row[]) {
+/**
+ * A Db stand-in: selects of whole rows and the update return queued results; inserts are recorded.
+ * The do_not_contact sibling lookup (a select of `{ id }`) answers `markedSibling`.
+ */
+function fakeDb(selects: Row[][], updated: Row[], markedSibling = false) {
   const inserts: unknown[] = [];
   const wheres: unknown[] = [];
   const db = {
-    select: () => ({ from: () => ({ where: async () => selects.shift() ?? [] }) }),
+    select: (fields?: unknown) => ({
+      from: () => ({
+        where: (): unknown =>
+          fields
+            ? { limit: async () => (markedSibling ? [{ id: randomUUID() }] : []) }
+            : Promise.resolve(selects.shift() ?? []),
+      }),
+    }),
     update: () => ({
       set: () => ({
         where: (cond: unknown) => {
@@ -93,4 +104,17 @@ void test('ordinary: a patch setting do_not_contact logs prospect_do_not_contact
     inserts.map((v) => (v as { action: string }).action),
     ['prospect_do_not_contact'],
   );
+});
+
+void test('another prospect of the same domain is do_not_contact: refused unless the write marks this one too', async () => {
+  const row = prospect();
+  const refused = fakeDb([[row]], [{ ...row, notes: 'hi' }], true);
+  await assert.rejects(
+    patchProspect(refused.db, internalPrincipal(), row.id, { notes: 'hi' }),
+    (e: unknown) => e instanceof CoreError && e.code === 'do_not_contact',
+  );
+  assert.equal(refused.wheres.length, 0, 'no update was attempted');
+  const marking = fakeDb([[row]], [{ ...row, stage: 'do_not_contact', doNotContact: true }], true);
+  const view = await patchProspect(marking.db, internalPrincipal(), row.id, { stage: 'do_not_contact' });
+  assert.equal(view.do_not_contact, true);
 });

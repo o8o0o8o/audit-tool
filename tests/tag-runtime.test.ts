@@ -14,6 +14,7 @@ import {
   linkerVerdict,
   spaVerdict,
   TagBehaviorProbe,
+  tagProbePageLoads,
   type ProbeBrowser,
   type ProbePage,
 } from '../lib/analyzers/site-checks/tag-behavior-probe';
@@ -187,6 +188,30 @@ void test('TagBehaviorProbe skips both checks when the homepage sends no GA4 hit
     res.checks.map((c) => c.status),
     ['skipped', 'skipped'],
   );
+});
+
+void test('TagBehaviorProbe writes its rows when the homepage fails to load, so the load is counted', async () => {
+  const page = {
+    goto: async () => {
+      throw new Error('net::ERR_CONNECTION_RESET');
+    },
+    waitForTimeout: async () => undefined,
+    evaluate: async () => [],
+    url: () => 'https://example.com/',
+    on: () => undefined,
+  } as unknown as ProbePage;
+  const browser: ProbeBrowser = {
+    newContext: async () => ({ newPage: async () => page, close: async () => undefined }),
+  };
+  const res = await TagBehaviorProbe.probe(browser, 'https://example.com/');
+  assert.deepEqual(
+    res.checks.map((c) => [c.id, c.status, c.note]),
+    [
+      ['ga4-linker', 'skipped', 'the homepage did not load'],
+      ['spa-pageview', 'skipped', 'the homepage did not load'],
+    ],
+  );
+  assert.equal(tagProbePageLoads(res.checks), 1);
 });
 
 void test('tagSummary unions IDs and counts tagged pages with hits', () => {

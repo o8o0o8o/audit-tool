@@ -346,10 +346,21 @@ export function writeTableAtomic(csvPath: string, table: CompaniesTable): void {
  * moment of the write. Returns the websites that were not found.
  */
 export function updateCompanies(csvPath: string, updates: RowUpdate[]): string[] {
-  if (!updates.length) return [];
+  return writeCompanies(csvPath, updates).missing;
+}
+
+/** Websites an update did not reach: not in the list, or refused (a do_not_contact row or domain). */
+export interface UpdateResult {
+  missing: string[];
+  refused: string[];
+}
+
+/** `updateCompanies`, also returning the websites whose rows refused the write. */
+export function writeCompanies(csvPath: string, updates: RowUpdate[]): UpdateResult {
+  if (!updates.length) return { missing: [], refused: [] };
   return withFileLock(csvPath, () => {
-    const { table, missing } = applyUpdates(readTable(csvPath), updates);
+    const { table, missing, refused } = applyUpdates(readTable(csvPath), updates);
     writeTableAtomic(csvPath, table);
-    return missing;
+    return { missing, refused };
   });
 }

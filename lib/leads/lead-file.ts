@@ -109,16 +109,20 @@ export function compareGateRuns(
 }
 
 /**
- * The same fact in a later gate run: the same root cause with the same wording (what
- * `compareGateRuns` calls `confirmed`), or the same type about the same target (the same dead
- * link, image or script, where only a count in the wording moved). A fact without a target must
- * read the same.
+ * The same fact in a later gate run: the same type, worded the same (apart from the random address
+ * a control asks for). The teaser sends the approved wording, so a fact whose wording moved (a page
+ * count, a value) is not the approved fact any more, even about the same link: it goes back to review.
  */
 export function sameFact(before: Highlight, after: Highlight): boolean {
-  if (before.rootCause === after.rootCause && comparable(before.fact) === comparable(after.fact)) return true;
-  const target = before.evidence.target?.trim();
-  return !!target && before.type === after.type && before.url === after.url && target === after.evidence.target?.trim();
+  return before.type === after.type && comparable(before.fact) === comparable(after.fact);
 }
+
+/**
+ * Fact types the gate reads from data the scan or the fingerprint stored (real-user figures,
+ * software versions). Read again from the same data they always hold, so a re-check confirms them
+ * only when it fetched that data anew.
+ */
+export const STORED_DATA_TYPES: ReadonlySet<string> = new Set(['poor-vitals', 'end-of-life']);
 
 export interface RecheckVerdict {
   /** Every fact the approved teaser shows holds again, and the new run could carry a teaser on its own. */
@@ -131,17 +135,27 @@ export interface RecheckVerdict {
 
 /**
  * The same-day re-check before sending. The teaser the reviewer approved is what gets sent, so it is
- * the approved run's shown facts that must hold: each one confirmed by the new run (`sameFact`),
- * the new run teaser-ready, and no security exposure to disclose. A generic root-cause name alone
- * (`dead-navigation-links`) proves nothing about the link the teaser names.
+ * the approved run's shown facts that must hold: each one confirmed word for word by the new run
+ * (`sameFact`), from fresh data (`refreshed` names the stored-data types fetched again), the new
+ * run teaser-ready, and no security exposure to disclose.
  */
 export function recheckVerdict(
   shown: Highlight[],
   after: Pick<LeadFile, 'highlights' | 'teaserReady' | 'disclosure'> | null,
+  refreshed: ReadonlySet<string> = new Set(),
 ): RecheckVerdict {
   if (!after) return { pass: false, unconfirmed: shown, reasons: ['the gate could not run'] };
-  const unconfirmed = shown.filter((h) => !after.highlights.some((a) => sameFact(h, a)));
-  const reasons = unconfirmed.map((h) => `not confirmed: ${h.fact}`);
+  const reasons: string[] = [];
+  const unconfirmed = shown.filter((h) => {
+    if (STORED_DATA_TYPES.has(h.type) && !refreshed.has(h.type)) {
+      reasons.push(`not confirmed (its data could not be fetched again): ${h.fact}`);
+      return true;
+    }
+    if (after.highlights.some((a) => sameFact(h, a))) return false;
+    const reworded = after.highlights.find((a) => a.type === h.type && a.url === h.url);
+    reasons.push(reworded ? `changed: ${h.fact} → ${reworded.fact}` : `not confirmed: ${h.fact}`);
+    return true;
+  });
   if (!after.teaserReady) reasons.push('the new run is not teaser-ready');
   if (after.disclosure.length) reasons.push('a security exposure must be disclosed first');
   return { pass: reasons.length === 0, unconfirmed, reasons };

@@ -92,7 +92,7 @@ const FULL_PAGE_LOAD_NOTE = 'link caused a full page load';
 
 /**
  * Page loads the probe made, read from its check rows: the homepage once when it ran (its rows are
- * there), and the link's page when the click was a full load. A lead scan adds them to its total.
+ * there, also when that load failed), and the link's page when the click was a full load. A lead scan adds them to its total.
  */
 export function tagProbePageLoads(checks: Array<{ id: string; note?: string | null }>): number {
   const spa = checks.find((c) => c.id === 'spa-pageview');
@@ -116,7 +116,17 @@ export class TagBehaviorProbe {
         if (/\/g\/collect\b/.test(r.url()))
           hits[`${r.url()}#${Object.keys(hits).length}`] = { postData: r.postData() ?? undefined };
       });
-      await page.goto(homeUrl, { waitUntil: 'load', timeout: 30000 });
+      const loaded = await page.goto(homeUrl, { waitUntil: 'load', timeout: 30000 }).then(
+        () => true,
+        () => false,
+      );
+      if (!loaded) {
+        // Both rows are written all the same: the load was made, and a lead scan counts it.
+        const note = 'the homepage did not load';
+        checks.push({ id: 'ga4-linker', label: 'Cross-domain linker', status: 'skipped', note });
+        checks.push({ id: 'spa-pageview', label: 'SPA page views', status: 'skipped', note });
+        return { issues, checks };
+      }
       // gtag batches repeat hits to the same property for ~5 s, so a duplicate
       // page_view from a second config call only shows up this late.
       await page.waitForTimeout(6000);

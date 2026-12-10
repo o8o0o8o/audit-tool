@@ -29,6 +29,13 @@ void describe('choosing a link to click on a prospect site', () => {
       link(0, 'https://example.com/items/4/delete', 'Item'),
       link(0, 'https://example.com/book-a-demo', 'Get started'),
       link(0, 'https://example.com/checkout', 'Continue'),
+      link(0, 'https://example.com/signout', 'Account'),
+      link(0, 'https://example.com/newsletter/unsubscribe?u=1', 'Newsletter'),
+      link(0, 'https://example.com/x', 'Logoff'),
+      link(0, 'https://example.com/de/konto', 'Abmelden'),
+      link(0, 'https://example.com/nl/uitloggen', 'Account'),
+      link(0, 'https://example.com/fr/compte', 'Déconnexion'),
+      link(0, 'https://example.com/fr/deconnexion', 'Compte'),
     ]) {
       assert.equal(unsafeLink(l), true, `${l.text} ${l.href}`);
     }

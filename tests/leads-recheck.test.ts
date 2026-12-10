@@ -60,20 +60,46 @@ const after = (highlights: Highlight[], extra: Partial<LeadFile> = {}) => ({
 });
 
 void describe('same-day re-check of an approved teaser', () => {
+  const FRESH = new Set(['end-of-life', 'poor-vitals']);
+
   void it('passes only when every shown fact is confirmed again and the new run is teaser-ready', () => {
     const shown = [NAV, IMG, EOL];
-    assert.equal(recheckVerdict(shown, after([EOL, NAV, IMG])).pass, true);
+    assert.equal(recheckVerdict(shown, after([EOL, NAV, IMG]), FRESH).pass, true);
 
-    // A count in the wording moved, but it is the same link: still the fact the teaser shows.
-    const fewerPages = { ...NAV, fact: NAV.fact.replace('all 23 pages', '20 of 23 pages') };
-    assert.equal(recheckVerdict(shown, after([fewerPages, IMG, EOL])).pass, true);
-
-    assert.equal(recheckVerdict(shown, after([NAV, IMG, EOL], { teaserReady: false })).pass, false);
+    assert.equal(recheckVerdict(shown, after([NAV, IMG, EOL], { teaserReady: false }), FRESH).pass, false);
     assert.equal(
-      recheckVerdict(shown, after([NAV, IMG, EOL], { disclosure: [{ check: 'js-secrets', note: 'x' }] })).pass,
+      recheckVerdict(shown, after([NAV, IMG, EOL], { disclosure: [{ check: 'js-secrets', note: 'x' }] }), FRESH).pass,
       false,
     );
-    assert.equal(recheckVerdict(shown, null).pass, false);
+    assert.equal(recheckVerdict(shown, null, FRESH).pass, false);
+  });
+
+  void it('the same link with other wording is not the approved fact: the teaser would send stale words', () => {
+    const shown = [NAV, IMG, EOL];
+    const fewerPages = { ...NAV, fact: NAV.fact.replace('all 23 pages', '20 of 23 pages') };
+    const v = recheckVerdict(shown, after([fewerPages, IMG, EOL]), FRESH);
+    assert.equal(v.pass, false);
+    assert.match(v.reasons[0], /^changed: .*all 23 pages.* → .*20 of 23 pages/);
+  });
+
+  void it('facts read from stored data pass only when that data was fetched again', () => {
+    const vitals = h(
+      'poor-vitals',
+      'real-user-performance',
+      'For real visitors on phones the main content takes 5.2 s to appear at the 75th percentile (Google rates anything above 4.0 s as poor)',
+      'https://pagespeed.web.dev/analysis?url=https%3A%2F%2Fexample.com&form_factor=mobile',
+    );
+    const shown = [NAV, vitals, EOL];
+    const same = after([NAV, vitals, EOL]);
+    const stale = recheckVerdict(shown, same);
+    assert.equal(stale.pass, false);
+    assert.deepEqual(
+      stale.unconfirmed.map((x) => x.type),
+      ['poor-vitals', 'end-of-life'],
+    );
+    assert.match(stale.reasons[0], /could not be fetched again/);
+    assert.equal(recheckVerdict(shown, same, new Set(['poor-vitals'])).pass, false);
+    assert.equal(recheckVerdict(shown, same, FRESH).pass, true);
   });
 
   void it('a generic root cause with another link, image or version is not a confirmation', () => {
@@ -85,18 +111,17 @@ void describe('same-day re-check of an approved teaser', () => {
       'https://example.com/',
       'https://example.com/blog',
     );
-    const v = recheckVerdict(shown, after([otherLink, IMG, EOL]));
+    const v = recheckVerdict(shown, after([otherLink, IMG, EOL]), FRESH);
     assert.equal(v.pass, false);
     assert.deepEqual(
       v.unconfirmed.map((x) => x.fact),
       [NAV.fact],
     );
-    assert.match(v.reasons[0], /not confirmed: The "Pricing" link/);
+    assert.match(v.reasons[0], /The "Pricing" link/);
 
-    // No target: the wording must match, so another end-of-life version is not the approved fact.
     const otherVersion = { ...EOL, fact: 'The site runs on Drupal 8, which stopped receiving fixes on 2021-11-02' };
     assert.equal(sameFact(EOL, otherVersion), false);
-    assert.equal(recheckVerdict(shown, after([NAV, IMG, otherVersion])).pass, false);
+    assert.equal(recheckVerdict(shown, after([NAV, IMG, otherVersion]), FRESH).pass, false);
   });
 
   void it('the random address a control asks for does not make a fact differ', () => {

@@ -48,23 +48,21 @@ const code = (c: string) => (e: unknown) => e instanceof CoreError && e.code ===
 async function finishedAudit(clientId: string | null, status = 'succeeded') {
   const site = await findOrCreateSite(t.db, `w${randomUUID().slice(0, 8)}.example`);
   const id = randomUUID();
-  await t.db
-    .insert(audits)
-    .values({
-      id,
-      siteId: site.id,
-      mode: 'quick',
-      targetUrl: `https://${site.host}`,
-      profile: 'standard',
-      profileHash: id,
-      comparableKey: 'k',
-      status,
-      source: 'api',
-      createdByClientId: clientId,
-      externalRef: 'crm:1',
-      currentAttempt: 1,
-      finishedAt: new Date(),
-    });
+  await t.db.insert(audits).values({
+    id,
+    siteId: site.id,
+    mode: 'quick',
+    targetUrl: `https://${site.host}`,
+    profile: 'standard',
+    profileHash: id,
+    comparableKey: 'k',
+    status,
+    source: 'api',
+    createdByClientId: clientId,
+    externalRef: 'crm:1',
+    currentAttempt: 1,
+    finishedAt: new Date(),
+  });
   return id;
 }
 
@@ -122,15 +120,13 @@ void test(
     assert.equal(reportTokenAudit(tok, 'another-secret-another-secret-123', now), null);
     assert.match(REPORT_HEADERS['Content-Security-Policy'], /^sandbox/);
     assert.equal(REPORT_HEADERS['Referrer-Policy'], 'no-referrer');
-    await t.db
-      .insert(artifacts)
-      .values({
-        auditId: id,
-        kind: 'screenshot',
-        blobKey: `audits/${id}/1/evidence/x/screenshot.png`,
-        bytes: 1,
-        sha256: 'a'.repeat(64),
-      });
+    await t.db.insert(artifacts).values({
+      auditId: id,
+      kind: 'screenshot',
+      blobKey: `audits/${id}/1/evidence/x/screenshot.png`,
+      bytes: 1,
+      sha256: 'a'.repeat(64),
+    });
     assert.ok(await findArtifactByPath(t.db, id, ['evidence', 'x', 'screenshot.png']));
     assert.equal(await findArtifactByPath(t.db, id, ['..', 'other', 'x.png']), null);
     const other = await finishedAudit(null);
@@ -177,6 +173,15 @@ void test('prospects: rows keep CSV columns; do_not_contact flagged and never ch
   assert.equal(moved.record.scan_note, 'hi');
   const dnc = await upsertProspect(t.db, p, { company: 'Nope', website: 'nope.example', stage: 'do_not_contact' });
   await assert.rejects(patchProspect(t.db, p, dnc.id, { stage: 'selected' }), code('do_not_contact'));
+  // Another row of the same registrable domain: refused, except a write that marks it too.
+  const sibling = await upsertProspect(t.db, p, { company: 'Nope shop', website: 'shop.nope-sib.example' });
+  await upsertProspect(t.db, p, { company: 'Nope main', website: 'www.nope-sib.example', stage: 'do_not_contact' });
+  await assert.rejects(patchProspect(t.db, p, sibling.id, { stage: 'selected' }), code('do_not_contact'));
+  await assert.rejects(
+    upsertProspect(t.db, p, { company: 'Nope again', website: 'nope-sib.example', stage: 'selected' }),
+    code('do_not_contact'),
+  );
+  assert.equal((await patchProspect(t.db, p, sibling.id, { stage: 'do_not_contact' })).do_not_contact, true);
   assert.equal((await getProspect(t.db, p, 'www.acme-p.example'))?.company, 'Acme');
   assert.equal((await listProspects(t.db, p, { do_not_contact: true })).length >= 1, true);
   const readOnly = await createApiKey(t.db, { name: 'ro', scopes: ['audits:read'] });
@@ -197,29 +202,25 @@ void test(
     const p2 = await authenticateApiKey(t.db, `Bearer ${k2.key}`);
     const id = await finishedAudit(k1.id);
     await assert.rejects(requestPdf(t.db, p1, { audit_id: id, kind: 'pdf' }), code('not_generated'));
-    await t.db
-      .insert(artifacts)
-      .values({
-        auditId: id,
-        kind: 'report_md',
-        blobKey: `audits/${id}/1/audit-report.md`,
-        bytes: 1,
-        sha256: 'a'.repeat(64),
-      });
+    await t.db.insert(artifacts).values({
+      auditId: id,
+      kind: 'report_md',
+      blobKey: `audits/${id}/1/audit-report.md`,
+      bytes: 1,
+      sha256: 'a'.repeat(64),
+    });
     const a = await requestPdf(t.db, p1, { audit_id: id, kind: 'pdf' });
     const b = await requestPdf(t.db, p2, { audit_id: id, kind: 'pdf' });
     assert.equal(a.job_id, b.job_id);
     const [job] = await t.db.select().from(jobs).where(eq(jobs.id, a.job_id!));
     assert.equal(job!.requestedBy.length, 2);
-    await t.db
-      .insert(artifacts)
-      .values({
-        auditId: id,
-        kind: 'report_pdf',
-        blobKey: `audits/${id}/1/audit-report.pdf`,
-        bytes: 1,
-        sha256: 'a'.repeat(64),
-      });
+    await t.db.insert(artifacts).values({
+      auditId: id,
+      kind: 'report_pdf',
+      blobKey: `audits/${id}/1/audit-report.pdf`,
+      bytes: 1,
+      sha256: 'a'.repeat(64),
+    });
     assert.equal((await requestPdf(t.db, p1, { audit_id: id, kind: 'pdf' })).status, 'ready');
   },
 );

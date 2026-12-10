@@ -44,6 +44,21 @@ void describe('lead scan page budget', () => {
     assert.equal(pageData.urlsLeftUnloaded, 2);
   });
 
+  void it('the count is kept in the checkpoint state and continues after a restart', () => {
+    const state: { pageLoadsStarted?: number } = {};
+    const first = new NavigationBudget(3);
+    first.track(state);
+    first.take();
+    first.take();
+    assert.equal(state.pageLoadsStarted, 2);
+    const resumed = new NavigationBudget(3);
+    resumed.track(state);
+    assert.equal(resumed.remaining, 1);
+    assert.equal(resumed.take(), true);
+    assert.equal(resumed.take(), false);
+    assert.equal(state.pageLoadsStarted, 3);
+  });
+
   void it("counts the tag-behaviour probe's homepage load, and the link's page when the click was a full load", () => {
     assert.equal(tagProbePageLoads([]), 0);
     assert.equal(tagProbePageLoads([{ id: 'spa-pageview', note: 'no GA4 hits on the homepage' }]), 1);
@@ -138,5 +153,73 @@ void describe('lead scan page budget', () => {
       files.some((f) => f.endsWith('screenshot.nojs.png')),
       false,
     );
+  });
+
+  void it('a wait-and-retry after HTTP 429 past the budget leaves the page unloaded, not failed', async (t) => {
+    t.mock.method(globalThis, 'fetch', () => Promise.reject(new Error('no network in this test')));
+    const documents: string[] = [];
+    const launch = chromium.launch.bind(chromium);
+    t.mock.method(chromium, 'launch', async (options?: LaunchOptions) => {
+      const browser = await launch(options);
+      const newContext = browser.newContext.bind(browser);
+      browser.newContext = async (contextOptions?: BrowserContextOptions) => {
+        const context = await newContext(contextOptions);
+        await context.route('**/*', (route) => {
+          if (route.request().resourceType() !== 'document') return route.fulfill({ status: 404, body: '' });
+          documents.push(route.request().url());
+          return route.fulfill({ status: 429, headers: { 'retry-after': '0.01' }, body: 'slow down' });
+        });
+        return context;
+      };
+      return browser;
+    });
+    const engine = new CrawlerEngine(
+      {
+        concurrency: 1,
+        saveHtml: false,
+        screenshots: false,
+        perf: false,
+        origin: ORIGIN,
+        networkConditions: NETWORK_CONDITIONS,
+        cpuConditions: CPU_CONDITIONS,
+        verbose: false,
+        cruxApiKey: null,
+        lead: true,
+        maxPages: 1,
+        config: {},
+      },
+      {
+        saveError: () => undefined,
+        saveData: () => undefined,
+        checkAttempts: () => undefined,
+        saveAttempt: () => undefined,
+      },
+    );
+    const results = {
+      pageData: {
+        pages: {},
+        processedPages: new Set<string>(),
+        totalWithoutError: 0,
+        totalWithError: 0,
+        byError: {},
+        attempts: {},
+      },
+    } as CrawlResults;
+    await engine.crawlPages({
+      pagesToCrawl: [`${ORIGIN}/`],
+      collectedURLs: new Set(),
+      uniquePages: new Set([`${ORIGIN}/`]),
+      crawlFrontierKeys: new Set(),
+      addMissing: false,
+      results,
+      incomingLinksTracking: new Map(),
+      sitemapUrls: {},
+    });
+    assert.deepEqual(documents, [`${ORIGIN}/`], 'the retry was not made');
+    assert.equal(results.pageData.totalWithError, 0);
+    assert.deepEqual(results.pageData.byError, {});
+    assert.deepEqual(results.pageData.attempts, {});
+    assert.equal(results.pageData.urlsLeftUnloaded, 1);
+    assert.equal(results.pageData.pageLoadsStarted, 1);
   });
 });

@@ -86,7 +86,7 @@ import {
   type CompanyRecord,
   type RowUpdate,
 } from '../lib/leads/csv-store';
-import { openProspectStore, type ApiProspectStore } from '../lib/leads/prospect-store';
+import { mayContact, openProspectStore, type ApiProspectStore } from '../lib/leads/prospect-store';
 import { publishGateRun, publishRun } from '../lib/leads/publish';
 import {
   BrowserSession,
@@ -126,7 +126,10 @@ import { chooseScanOrigin } from '../lib/leads/scan-origin';
 import { loadRun } from '../lib/leads/run-data';
 import { GATE_DEFAULTS, rankHighlights, runGate } from '../lib/leads/truth-gate';
 import { isTeaserReady } from '../lib/leads/fact-weight';
-import type { FingerprintResult } from '../lib/leads/types';
+import type { FingerprintResult, StackProfile } from '../lib/leads/types';
+import type { RunMetadata } from '../lib/leads/run-data';
+import type { Highlight } from '../lib/leads/truth-gate';
+import { CrUXAPI } from '../lib/crawler/crux-api';
 import { readLatestRun, runAuditProcess } from '../lib/leads/run-audit';
 import { DEFAULT_WEIGHTS_PATH, formatReasons, loadWeights, rank, type Ranked } from '../lib/leads/score';
 import {
@@ -157,12 +160,30 @@ const outDir = option('out') ?? LEAD_RESULTS_DIR;
 const store = openProspectStore({ csvPath, store: option('store') ?? (option('csv') ? 'csv' : null) });
 const readCompanies = (_path: string) => store.records();
 const updateCompanies = (_path: string, updates: RowUpdate[]) => store.update(updates);
+
+/**
+ * A write the command depends on (approve, reject, recheck, mark, disclosed): when a row refused it
+ * (do_not_contact, or marked since it was read) or is gone, say so and exit non-zero instead of
+ * reporting success.
+ */
+function mustUpdate(updates: RowUpdate[]): boolean {
+  const { missing, refused } = updateCompanies(csvPath, updates);
+  if (!missing.length && !refused.length) return true;
+  if (refused.length) console.error(`Not written (do_not_contact): ${refused.map(domainOf).join(', ')}`);
+  if (missing.length) console.error(`Not written (no such row any more): ${missing.join(', ')}`);
+  process.exitCode = 1;
+  return false;
+}
 const api = () => (store.kind === 'api' ? (store as ApiProspectStore) : null);
 
-/** The platform's scan guard (or the CSV's do_not_contact rows), asked before fingerprint and scan. */
-async function guarded(domain: string): Promise<boolean> {
-  const g = await store.guard(domain);
-  if (!g.allowed) console.log(`  ✗ ${domain}: refused by the scan guard (${g.reason ?? 'blocked'}); skipped`);
+/**
+ * Asked right before any request to a site (fingerprint, scan, gate, re-check): the row read again
+ * and still actionable, and the platform's scan guard (or the CSV's do_not_contact rows).
+ */
+async function guarded(website: string): Promise<boolean> {
+  const g = await mayContact(store, website);
+  if (!g.allowed)
+    console.log(`  ✗ ${domainOf(website)}: refused by the scan guard (${g.reason ?? 'blocked'}); skipped`);
   return !g.allowed;
 }
 
@@ -272,8 +293,9 @@ async function fingerprint() {
   const kinds: string[] = [];
   const flush = () => {
     if (!pending.length) return;
-    const missing = updateCompanies(csvPath, pending);
+    const { missing, refused } = updateCompanies(csvPath, pending);
     if (missing.length) console.warn(`  ⚠️  Not found in the CSV any more: ${missing.join(', ')}`);
+    if (refused.length) console.warn(`  ⚠️  Marked do_not_contact meanwhile, not written: ${refused.join(', ')}`);
     pending = [];
   };
   const onSigint = () => {
@@ -285,7 +307,7 @@ async function fingerprint() {
   try {
     await runPool(todo, concurrency, async (record: CompanyRecord) => {
       const website = record[KEY_COLUMN];
-      if (await guarded(domainOf(website))) return;
+      if (await guarded(website)) return;
       const result = await fingerprintSite(website, { readInBrowser });
       const file = stackJsonPath(result.domain, outDir);
       fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -507,6 +529,15 @@ async function scan() {
     const stage = stageOf(r);
     return stage === 'selected' || (retryFailed && stage === 'failed' && attemptsOf(r) <= MAX_SCAN_RETRIES);
   });
+  // A new scan would move an approved (or already emailed) company back to `scanned` and rebuild its teaser.
+  const locked = todo.filter((r) => teaserLocked(stageOf(r)));
+  for (const r of locked) {
+    console.error(
+      `${domainOf(r[KEY_COLUMN])} is ${stageOf(r)}: its teaser was approved, so it is not scanned again. Use \`recheck\` before sending.`,
+    );
+    process.exitCode = 1;
+  }
+  todo = todo.filter((r) => !locked.includes(r));
   todo = todo.slice(0, numberOption('limit', todo.length));
   if (!todo.length) {
     console.log('Nothing to scan. Run `select --top=<n>` first, or use --only=<domain>.');
@@ -539,7 +570,7 @@ async function scan() {
 
     const website = record[KEY_COLUMN];
     const domain = domainOf(website);
-    if (await guarded(domain)) continue;
+    if (await guarded(website)) continue;
     const { origin, note: originNote } = await scanOrigin(record);
     const startedAt = new Date();
     const logFile = path.join(outDir, domain, 'scan.log');
@@ -628,10 +659,25 @@ function readStack(domain: string): FingerprintResult | null {
   }
 }
 
+/** Data a re-check fetched again, used in place of what the scan and the fingerprint stored. */
+interface GateRefresh {
+  cruxData?: RunMetadata['cruxData'];
+  stack?: StackProfile | null;
+}
+
 /** Runs the gate for one row on one run folder, writes lead.json and moves the row's stage. */
-async function gateOne(record: CompanyRecord, runDir: string, useBrowser: boolean): Promise<LeadFile | null> {
-  const website = record[KEY_COLUMN];
+async function gateOne(
+  given: CompanyRecord,
+  runDir: string,
+  useBrowser: boolean,
+  refresh: GateRefresh = {},
+): Promise<LeadFile | null> {
+  const website = given[KEY_COLUMN];
   const domain = domainOf(website);
+  // The gate sends requests to the site: the row is read again and the guard asked first, every time
+  // (a long batch reads the list once; a mark or a suppression may have come since).
+  if (await guarded(website)) return null;
+  const record = actionable(readCompanies(csvPath)).find((r) => r[KEY_COLUMN] === website) ?? given;
   let run;
   try {
     run = loadRun(runDir);
@@ -639,7 +685,8 @@ async function gateOne(record: CompanyRecord, runDir: string, useBrowser: boolea
     console.log(`    ✗ gate: ${(error as Error).message}`);
     return null;
   }
-  const stack = readStack(domain)?.profile ?? null;
+  if (refresh.cruxData !== undefined) run.metadata.cruxData = refresh.cruxData;
+  const stack = refresh.stack !== undefined ? refresh.stack : (readStack(domain)?.profile ?? null);
   // Each gate run keeps its evidence in its own folder, so a later run never overwrites it.
   const runStamp = gateRunStamp(new Date().toISOString());
   const browser = useBrowser
@@ -769,13 +816,20 @@ function findRowWithSiblings(domain: string | undefined): { record: CompanyRecor
   return found;
 }
 
+/** The columns that name an approved gate run: its stamp and its run folder. */
+function approvedRunValues(lead: LeadFile): Record<string, string> {
+  return { approved_run: keepGateRun(lead), approved_run_dir: lead.runDir };
+}
+
 /**
  * The lead whose teaser the reviewer approved: the gate run recorded at approval (`approved_run`),
+ * in the folder recorded with it (`approved_run_dir`),
  * kept under lead/gate-runs/. Rows approved before that column existed fall back to lead.json.
  */
 function approvedLeadOf(record: CompanyRecord): LeadFile {
   const stamp = record.approved_run?.trim();
-  const runDir = record.run_dir?.trim();
+  // The folder is stored with the stamp: a later gate --run or scan may point run_dir elsewhere.
+  const runDir = record.approved_run_dir?.trim() || record.run_dir?.trim();
   if (stamp && runDir) {
     const kept = readGateRun(runDir, stamp);
     if (kept) return kept;
@@ -856,6 +910,13 @@ function approve() {
   }
   const lead = leadOf(record);
   const now = new Date();
+  // The approved run is kept by its stamp and folder: a re-check compares against it, and its teaser is the one sent.
+  if (
+    !mustUpdate([
+      { website: record[KEY_COLUMN], values: { ...stageValues('approved', now), ...approvedRunValues(lead) } },
+    ])
+  )
+    return;
   appendReviewRows(
     teaserHighlights(lead).map((h, i) => ({
       reviewedAt: now.toISOString(),
@@ -869,11 +930,6 @@ function approve() {
       fact: h.fact,
     })),
   );
-  // The approved run is kept by its stamp: a re-check compares against it, and its teaser is the one sent.
-  const approvedRun = keepGateRun(lead);
-  updateCompanies(csvPath, [
-    { website: record[KEY_COLUMN], values: { ...stageValues('approved', now), approved_run: approvedRun } },
-  ]);
   console.log(
     `${domain}: approved. On the day of sending run \`recheck ${domain}\`, then send email.md with teaser.pdf (\`teaser --only=${domain} --pdf\` prints it).`,
   );
@@ -896,6 +952,7 @@ function reject() {
   }
   const factual = flag('factual');
   const now = new Date();
+  if (!mustUpdate([{ website: record[KEY_COLUMN], values: stageValues('rejected', now) }])) return;
   appendReviewRows([
     {
       reviewedAt: now.toISOString(),
@@ -909,7 +966,6 @@ function reject() {
       fact: highlight.fact,
     },
   ]);
-  updateCompanies(csvPath, [{ website: record[KEY_COLUMN], values: stageValues('rejected', now) }]);
   console.log(`${domain}: highlight ${n} rejected (${reason}).`);
   if (factual) {
     suspendType(highlight.type, domain, reason);
@@ -920,21 +976,32 @@ function reject() {
 }
 
 async function recheck() {
-  const record = findRow(positional(1));
-  const domain = domainOf(record[KEY_COLUMN]);
+  let record = findRow(positional(1));
+  const website = record[KEY_COLUMN];
+  const domain = domainOf(website);
   if (stageOf(record) !== 'approved') {
     console.error(`${domain} is ${stageOf(record)}; only an approved teaser is rechecked.`);
     process.exit(1);
   }
+  if (await guarded(website)) {
+    process.exitCode = 1;
+    return;
+  }
+  if (!record.approved_run?.trim()) {
+    // Approved before the approved run was recorded: record it now, before a new gate run replaces lead.json.
+    if (!mustUpdate([{ website, values: approvedRunValues(leadOf(record)) }])) return;
+    record = findRow(domain);
+  }
   const approved = approvedLeadOf(record);
   const shown = teaserHighlights(approved);
   console.log(`${domain}: checking the ${shown.length} approved point(s) again…`);
-  const after = await gateOne(record, approved.runDir, gateBrowserEnabled());
-  const verdict = recheckVerdict(shown, after);
+  const { refresh, refreshed } = await refreshStoredFacts(website, shown);
+  const after = await gateOne(record, approved.runDir, gateBrowserEnabled(), refresh);
+  const verdict = recheckVerdict(shown, after, refreshed);
   const now = new Date();
-  // The approved wording, dated with today's check: every fact it shows was confirmed again.
+  // The approved wording, dated with today's check: every fact it shows was confirmed again, word for word.
   if (after && verdict.pass && (await writeTeaser({ ...approved, checkedAt: after.checkedAt }))) {
-    updateCompanies(csvPath, [{ website: record[KEY_COLUMN], values: { rechecked_at: now.toISOString() } }]);
+    if (!mustUpdate([{ website, values: { rechecked_at: now.toISOString() } }])) return;
     console.log(
       `\n${domain}: all ${shown.length} point(s) still hold. The teaser carries today's date; send it today, then run \`mark ${domain} sent\`.`,
     );
@@ -943,11 +1010,12 @@ async function recheck() {
   // The fresh gate result decides where the row goes next, and its teaser (if any) goes to review.
   updateCompanies(csvPath, [
     {
-      website: record[KEY_COLUMN],
+      website,
       values: {
         ...stageValues(after ? (after.teaserReady ? 'teaser_ready' : 'no_teaser') : 'scanned', now),
         rechecked_at: '',
         approved_run: '',
+        approved_run_dir: '',
       },
     },
   ]);
@@ -955,6 +1023,37 @@ async function recheck() {
   console.log(
     `\n${domain}: ${verdict.reasons.join('; ') || 'the teaser could not be rebuilt'}. Do not send. The row needs a new review.`,
   );
+  process.exitCode = 1;
+}
+
+/**
+ * Facts the gate reads from stored data (real-user figures from the scan, versions from the
+ * fingerprint) prove nothing when the same data is read again: a re-check fetches them anew.
+ * CrUX goes to Google; the fingerprint is the homepage and robots.txt, like stage 1.
+ */
+async function refreshStoredFacts(
+  website: string,
+  shown: Highlight[],
+): Promise<{ refresh: GateRefresh; refreshed: Set<string> }> {
+  const refresh: GateRefresh = {};
+  const refreshed = new Set<string>();
+  const vitals = shown.find((h) => h.type === 'poor-vitals');
+  if (vitals) {
+    const origin = new URL(vitals.url).searchParams.get('url') ?? originOf(website);
+    const crux = await CrUXAPI.fetchOriginCrUX(origin, null, 'PHONE').catch(() => null);
+    if (crux) {
+      refresh.cruxData = crux as RunMetadata['cruxData'];
+      refreshed.add('poor-vitals');
+    } else console.log('    real-user data could not be fetched again (no CRUX_API_KEY, or no answer)');
+  }
+  if (shown.some((h) => h.type === 'end-of-life')) {
+    const fp = await fingerprintSite(website).catch(() => null);
+    if (fp && !fp.unreadableReason) {
+      refresh.stack = fp.profile;
+      refreshed.add('end-of-life');
+    } else console.log('    the homepage could not be read again for the software versions');
+  }
+  return { refresh, refreshed };
 }
 
 function mark() {
@@ -983,10 +1082,7 @@ function mark() {
   // do_not_contact is about the company: every row of the domain gets it, whatever its spelling.
   const targets = to === 'do_not_contact' ? rows : [record];
   const now = new Date();
-  updateCompanies(
-    csvPath,
-    targets.map((r) => ({ website: r[KEY_COLUMN], values: stageValues(to, now) })),
-  );
+  if (!mustUpdate(targets.map((r) => ({ website: r[KEY_COLUMN], values: stageValues(to, now) })))) return;
   console.log(`${domain}: ${from} → ${to}${to === 'do_not_contact' ? ' (permanent)' : ''}`);
 }
 
@@ -1029,6 +1125,13 @@ async function gate() {
   for (const [i, record] of todo.entries()) {
     const runDir = explicitRun ?? record.run_dir?.trim();
     console.log(`\n[${i + 1}/${todo.length}] ${domainOf(record[KEY_COLUMN])}`);
+    if (explicitRun && teaserLocked(stageOf(record))) {
+      console.error(
+        `    ✗ the row is ${stageOf(record)}: its approved teaser belongs to its own run. Use \`recheck\` (approved) or leave it; --run is refused.`,
+      );
+      process.exitCode = 1;
+      continue;
+    }
     if (!runDir) {
       console.log('    ✗ no run folder on the row; scan it first or pass --run=<dir>');
       continue;
@@ -1123,9 +1226,8 @@ function disclosed() {
     process.exit(1);
   }
   const record = findRow(positional(1));
-  updateCompanies(csvPath, [
-    { website: record[KEY_COLUMN], values: { disclosed: new Date().toISOString().slice(0, 10) } },
-  ]);
+  if (!mustUpdate([{ website: record[KEY_COLUMN], values: { disclosed: new Date().toISOString().slice(0, 10) } }]))
+    return;
   console.log(`${domainOf(record[KEY_COLUMN])}: disclosure recorded as sent today. Outreach is no longer blocked.`);
 }
 

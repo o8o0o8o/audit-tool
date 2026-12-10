@@ -21,6 +21,7 @@ import { JavaScriptRenderingAnalyzer } from '../lib/analyzers/seo/javascript-ren
 import {
   allowsSharedCache,
   assetDeliveryIssues,
+  classicScriptSrcs,
   cdnHtmlCacheIssues,
   classifyCdnCache,
   DUPLICATE_LIBRARY_MESSAGE,
@@ -425,6 +426,23 @@ void describe('Same JavaScript library loaded more than once', () => {
       'https://embed.vendor.test/jquery-1.12.4.min.js': { resourceType: 'script', subframeOnly: true },
     };
     assert.strictEqual(dupes(r).length, 0);
+  });
+
+  void it('the same classic script included by two <script> elements in the page runs twice', () => {
+    const page = parse(`<html><head>
+      <script src="/js/jquery.min.js"></script><script src="https://ex.com/js/jquery.min.js"></script>
+      <script type="module" src="/js/app.js"></script><script type="module" src="/js/app.js"></script>
+      <script type="text/template" src="/t.html"></script><script type="text/template" src="/t.html"></script>
+    </head></html>`) as unknown as ParsedPage;
+    const srcs = classicScriptSrcs(page, 'https://ex.com/');
+    const found = assetDeliveryIssues(
+      { 'https://ex.com/js/jquery.min.js': { resourceType: 'script', count: 1 } },
+      'https://ex.com/',
+      srcs,
+    ).filter((i) => i.message === DUPLICATE_LIBRARY_MESSAGE);
+    assert.strictEqual(found.length, 1);
+    assert.match(found[0].detail ?? '', /jquery\.min\.js included by 2/);
+    assert.doesNotMatch(found[0].detail ?? '', /app\.js|t\.html/);
   });
 
   void it('two files of one library in the page itself are reported', () => {

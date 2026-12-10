@@ -9,7 +9,7 @@
  */
 
 import { SEVERITY } from '../../constants';
-import type { Issue } from '../../types';
+import type { Issue, ParsedPage } from '../../types';
 import { escapeHtml } from '../../reports/html-utils';
 import { libraryFromUrl } from '../security/js-library-analyzer';
 import { withPages } from '../../utils/page-links';
@@ -88,7 +88,31 @@ function maxAge(cacheControl: string | undefined): number | null {
 }
 
 /** Pure per-page checks (a)-(c). `pageUrl` is excluded from asset checks. */
-export function assetDeliveryIssues(requests: Record<string, AssetRequestInfo>, pageUrl?: string): Issue[] {
+/**
+ * The `src` of every classic `<script>` element in the page's own document (not a module, not a
+ * data block), resolved against the page URL. A module runs once however often it is listed; a
+ * classic script runs once per element.
+ */
+export function classicScriptSrcs(parsedPage: ParsedPage, pageUrl: string): string[] {
+  const out: string[] = [];
+  for (const el of parsedPage.querySelectorAll('script[src]')) {
+    const type = (el.getAttribute('type') ?? '').trim().toLowerCase();
+    if (type && type !== 'text/javascript' && type !== 'application/javascript') continue;
+    try {
+      out.push(new URL(el.getAttribute('src') ?? '', pageUrl).href);
+    } catch {
+      /* skip */
+    }
+  }
+  return out;
+}
+
+/** `scriptSrcs`: {@link classicScriptSrcs} of the page, for the same file included twice. */
+export function assetDeliveryIssues(
+  requests: Record<string, AssetRequestInfo>,
+  pageUrl?: string,
+  scriptSrcs: string[] = [],
+): Issue[] {
   const issues: Issue[] = [];
   const entries = Object.entries(requests).filter(([u]) => u !== pageUrl && /^https?:/i.test(u));
 
@@ -127,10 +151,16 @@ export function assetDeliveryIssues(requests: Record<string, AssetRequestInfo>, 
     });
   }
 
-  // (c) duplicate libraries: one library from two or more different files in the page itself. The
-  // same URL requested again (by an iframe, or a second <script> served from cache) is one copy, and
-  // an iframe's scripts run in their own window, so they are left out.
+  // (c) duplicate libraries, in the page itself: one classic script file included by two or more
+  // <script> elements (it runs once per element), or one library from two or more different files.
+  // Requests from iframes run in their own window and are left out; the request count is not used,
+  // since an iframe asking for the same file again is not a second copy in the page.
   const dupes: string[] = [];
+  const perSrc = new Map<string, number>();
+  for (const src of scriptSrcs) perSrc.set(src, (perSrc.get(src) ?? 0) + 1);
+  for (const [src, n] of perSrc) {
+    if (n > 1) dupes.push(`${escapeHtml(src)} included by ${n} &lt;script&gt; elements`);
+  }
   const byLib = new Map<string, Set<string>>();
   for (const [u, r] of entries) {
     if (r.resourceType !== 'script' || r.subframeOnly) continue;
@@ -230,10 +260,11 @@ export class AssetDeliveryAnalyzer {
     requests: Record<string, AssetRequestInfo>,
     pageUrl: string,
     documentHeaders?: Record<string, string>,
+    parsedPage?: ParsedPage,
   ) {
     let issues: Issue[];
     try {
-      issues = assetDeliveryIssues(requests, pageUrl);
+      issues = assetDeliveryIssues(requests, pageUrl, parsedPage ? classicScriptSrcs(parsedPage, pageUrl) : []);
     } catch {
       issues = [];
     }

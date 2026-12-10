@@ -795,6 +795,8 @@ class PaginationAnalyzer {
     nextProbe: PaginationProbeResult | null;
     issues: Issue[];
     warnings: Issue[];
+    /** The page's HTTP status, when it was not probed because it answered an error. */
+    status?: number;
     /** Set when the page answered with a refusal or a bot challenge: nothing was probed. */
     blocked?: string;
   }> {
@@ -808,11 +810,13 @@ class PaginationAnalyzer {
       const context = chromePage.context();
       probePage = await context.newPage();
       const response = await probePage.goto(url, { waitUntil: 'domcontentloaded', timeout: 5000 });
-      // A refusal or bot challenge is not the page: probing it would read "no next control".
-      const blocked = response
-        ? blockedResponseReason(response.status(), response.headers(), await response.text().catch(() => ''))
-        : null;
-      if (blocked) return { nextProbe: null, issues, warnings, blocked };
+      // A refusal, bot challenge or error page is not the page: probing it would read "no next control".
+      if (response) {
+        const status = response.status();
+        const blocked = blockedResponseReason(status, response.headers(), await response.text().catch(() => ''));
+        if (blocked) return { nextProbe: null, issues, warnings, status, blocked };
+        if (status >= 400) return { nextProbe: null, issues, warnings, status };
+      }
 
       // Signature = visible listing size. Reused after each click to detect
       // "content stopped changing" (duplicate) and "content emptied out".

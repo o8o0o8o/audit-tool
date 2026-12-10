@@ -7,7 +7,8 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-import { blockedResponseReason, isChallengeBody } from '../lib/utils/blocked-fetch';
+import { blockedResponseReason, isChallengeBody, mentionsChallenge } from '../lib/utils/blocked-fetch';
+import { blockReason } from '../lib/leads/fingerprint';
 import {
   brokenOutboundVerdict,
   checkFindingSignals,
@@ -17,7 +18,7 @@ import {
   type LiveSignals,
   type ReportFinding,
 } from '../lib/phase3/live-verifier';
-import { SiteTextFilesAnalyzer } from '../lib/analyzers/seo/site-text-files-analyzer';
+import { SiteTextFilesAnalyzer, siteTextFileChecks } from '../lib/analyzers/seo/site-text-files-analyzer';
 import {
   competitorHostKey,
   competitorPageSkipReason,
@@ -30,22 +31,65 @@ const realFetch = globalThis.fetch;
 
 void describe('blockedResponseReason', () => {
   void it('refusal statuses, challenge headers and small challenge bodies are blocked', () => {
-    for (const status of [401, 403, 429, 503, 999]) assert.ok(blockedResponseReason(status, {}), String(status));
+    for (const status of [401, 403, 429, 999]) assert.ok(blockedResponseReason(status, {}), String(status));
+    assert.match(blockedResponseReason(503, { server: 'cloudflare' }) ?? '', /bot challenge/);
     assert.match(blockedResponseReason(403, { server: 'cloudflare' }) ?? '', /bot challenge/);
     assert.match(blockedResponseReason(200, { 'cf-mitigated': 'challenge' }) ?? '', /bot challenge/);
     assert.match(blockedResponseReason(200, {}, CHALLENGE_HTML) ?? '', /bot challenge page/);
   });
 
-  void it('a normal page, a 404 and a 500 are not blocked', () => {
+  void it('a normal page, a 404, a 500 and a bare 503 are not blocked (a bare 503 is a failure)', () => {
     assert.equal(blockedResponseReason(200, {}, '<html><title>Home</title></html>'), null);
+    assert.equal(blockedResponseReason(503, {}, 'Service Unavailable'), null);
     assert.equal(blockedResponseReason(404, {}, 'Not found'), null);
     assert.equal(blockedResponseReason(500, {}, 'oops'), null);
   });
 
   void it('a large real page that mentions a challenge phrase is not a challenge page', () => {
     const big = `<html><body>${'word '.repeat(5000)} are you a robot? </body></html>`;
-    assert.equal(isChallengeBody(big), false);
-    assert.equal(isChallengeBody(CHALLENGE_HTML), true);
+    assert.equal(isChallengeBody(big, 403), false);
+    assert.equal(isChallengeBody(CHALLENGE_HTML, 200), true);
+  });
+
+  // Real 2xx pages that mention bot protection: only challenge-only markers count on a 2xx.
+  const realPages: Array<[string, string]> = [
+    [
+      'SPA shell with the PerimeterX sensor script',
+      '<html><head><title>Shop</title><script src="https://client.perimeterx.net/PXabc123/main.min.js"></script></head><body><div id="root"></div></body></html>',
+    ],
+    [
+      'contact form asking "Are you a robot?"',
+      '<html><head><title>Contact</title></head><body><form><label>Are you a robot?</label><input type="checkbox"></form></body></html>',
+    ],
+    [
+      'article about bot verification',
+      '<html><head><title>How bot verification works</title></head><body><h1>How bot verification works</h1></body></html>',
+    ],
+    [
+      'footer "Protected by DDoS-Guard"',
+      '<html><head><title>Home</title></head><body><main>Welcome</main><footer>Protected by DDoS-Guard</footer></body></html>',
+    ],
+    [
+      'text with "Just a moment..."',
+      '<html><head><title>Loading</title></head><body><p>Just a moment... your order is on its way.</p></body></html>',
+    ],
+  ];
+  for (const [name, body] of realPages) {
+    void it(`a 2xx ${name} is not a challenge page`, () => {
+      assert.equal(isChallengeBody(body, 200), false);
+      assert.equal(blockedResponseReason(200, { 'content-type': 'text/html' }, body), null);
+    });
+  }
+
+  void it('the same phrases on a non-2xx answer are a challenge', () => {
+    assert.equal(isChallengeBody(realPages[1][1], 403), true);
+    assert.equal(isChallengeBody(realPages[3][1], 503), true);
+  });
+
+  void it('the lead fingerprint keeps its looser check', () => {
+    for (const [, body] of realPages) assert.equal(mentionsChallenge(body), true);
+    assert.equal(blockReason(200, { 'content-type': 'text/html' }, realPages[1][1]), 'challenge-page');
+    assert.equal(blockReason(200, { 'content-type': 'text/html' }, CHALLENGE_HTML), 'challenge-page');
   });
 });
 
@@ -69,6 +113,15 @@ void describe('live verify: per-page checks on a blocked load', () => {
     const r = checkFindingSignals('Title too short', challenge);
     assert.equal(r.status, 'unverified');
     assert.equal(r.code, 'blocked');
+  });
+
+  void it('an error page (5xx, 404, bare 503) is unreachable, never evidence', () => {
+    for (const status of [500, 502, 503, 504, 404, 410]) {
+      const errorPage = { ...challenge, status, blocked: null, title: `${status} Internal Server Error` } as LiveSignals;
+      const r = checkFindingSignals('Title too long', errorPage);
+      assert.equal(r.status, 'unverified', String(status));
+      assert.equal(r.code, 'unreachable', String(status));
+    }
   });
 });
 
@@ -113,7 +166,7 @@ void describe('live verify: fetchText', () => {
         new Response(null, { status: 301, headers: { location: 'http://169.254.169.254/latest/meta-data' } }),
       'http://169.254.169.254/latest/meta-data': () => new Response('secret'),
     });
-    assert.equal(await fetchText('https://example.com/robots.txt', 5000, 1000, f), null);
+    assert.equal((await fetchText('https://example.com/robots.txt', 5000, 1000, f)).body, null);
   });
 
   void it('follows a redirect to a public host', async () => {
@@ -122,12 +175,15 @@ void describe('live verify: fetchText', () => {
         new Response(null, { status: 301, headers: { location: 'https://www.example.com/robots.txt' } }),
       'https://www.example.com/robots.txt': () => new Response('Sitemap: https://www.example.com/s.xml'),
     });
-    assert.equal(await fetchText('https://example.com/robots.txt', 5000, 1000, f), 'Sitemap: https://www.example.com/s.xml');
+    assert.equal(
+      (await fetchText('https://example.com/robots.txt', 5000, 1000, f)).body,
+      'Sitemap: https://www.example.com/s.xml',
+    );
   });
 
   void it('caps the body read', async () => {
     const f = stub({ 'https://example.com/robots.txt': () => new Response('a'.repeat(10_000)) });
-    assert.equal((await fetchText('https://example.com/robots.txt', 5000, 100, f))?.length, 100);
+    assert.equal((await fetchText('https://example.com/robots.txt', 5000, 100, f)).body?.length, 100);
   });
 
   void it('a refusal or a challenge page is no robots.txt', async () => {
@@ -135,8 +191,19 @@ void describe('live verify: fetchText', () => {
       'https://example.com/robots.txt': () => new Response(CHALLENGE_HTML, { status: 200 }),
       'https://example.com/r2': () => new Response('User-agent: *', { status: 429 }),
     });
-    assert.equal(await fetchText('https://example.com/robots.txt', 5000, 1000, f), null);
-    assert.equal(await fetchText('https://example.com/r2', 5000, 1000, f), null);
+    for (const url of ['https://example.com/robots.txt', 'https://example.com/r2']) {
+      const r = await fetchText(url, 5000, 1000, f);
+      assert.equal(r.body, null);
+      assert.equal(r.body === null && r.failure, 'blocked');
+    }
+  });
+
+  void it('tells a missing file from a failing one', async () => {
+    const f = stub({ 'https://example.com/down.xml': () => new Response('oops', { status: 503 }) });
+    const missing = await fetchText('https://example.com/stale.xml', 5000, 1000, f);
+    const down = await fetchText('https://example.com/down.xml', 5000, 1000, f);
+    assert.equal(missing.body === null && missing.failure, 'missing');
+    assert.equal(down.body === null && down.failure, 'unreachable');
   });
 });
 
@@ -154,7 +221,72 @@ void describe('site text files: a blocked fetch is not a missing file', () => {
       const r = await SiteTextFilesAnalyzer.analyzeSecurityTxt('https://example.com');
       assert.deepEqual(r.issues, []);
       assert.equal(r.info.found, undefined);
+      assert.ok(r.info.blocked);
     }
+  });
+
+  void it('a bare 503 is not checked, not missing', async () => {
+    globalThis.fetch = (async () => new Response('down', { status: 503 })) as typeof fetch;
+    const r = await SiteTextFilesAnalyzer.analyzeSecurityTxt('https://example.com');
+    assert.deepEqual(r.issues, []);
+    assert.equal(r.info.found, undefined);
+    assert.equal(r.info.blocked, undefined);
+  });
+
+  void it('a security.txt that names a bot-protection vendor is read, not taken for a challenge', async () => {
+    globalThis.fetch = (async () =>
+      new Response('Contact: mailto:security@perimeterx.com\nExpires: 2099-01-01T00:00:00Z\n', {
+        headers: { 'content-type': 'text/plain' },
+      })) as typeof fetch;
+    const r = await SiteTextFilesAnalyzer.analyzeSecurityTxt('https://example.com', new Date('2098-06-01T00:00:00Z'));
+    assert.equal(r.info.found, true);
+    assert.deepEqual(r.issues, []);
+  });
+
+  void it('sends a browser user agent', async () => {
+    let ua: string | null = null;
+    globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+      ua = new Headers(init?.headers).get('user-agent');
+      return new Response('x', { status: 404 });
+    }) as typeof fetch;
+    await SiteTextFilesAnalyzer.analyzeAdsTxt('https://example.com');
+    assert.match(ua ?? '', /Mozilla/);
+  });
+
+  void it('tries the legacy /security.txt when /.well-known/ is blocked', async () => {
+    globalThis.fetch = (async (input: string | URL | Request) =>
+      String(input).includes('/.well-known/')
+        ? new Response('Forbidden', { status: 403 })
+        : new Response('Contact: mailto:a@example.com\nExpires: 2099-01-01T00:00:00Z\n', {
+            headers: { 'content-type': 'text/plain' },
+          })) as typeof fetch;
+    const r = await SiteTextFilesAnalyzer.analyzeSecurityTxt('https://example.com', new Date('2098-06-01T00:00:00Z'));
+    assert.equal(r.info.found, true);
+    // /.well-known/ was not read, so "found only at the legacy location" is not claimed.
+    assert.deepEqual(r.issues, []);
+  });
+
+  void it('does not follow a redirect to a private host', async () => {
+    globalThis.fetch = (async () =>
+      new Response(null, { status: 302, headers: { location: 'http://169.254.169.254/security.txt' } })) as typeof fetch;
+    const r = await SiteTextFilesAnalyzer.analyzeSecurityTxt('https://example.com');
+    assert.equal(r.info.found, undefined);
+    assert.deepEqual(r.issues, []);
+  });
+
+  void it('a blocked or failed file shows as a "Not checked" row; a read file adds none', () => {
+    const rows = siteTextFileChecks({
+      securityTxt: { found: undefined, blocked: 'the site refused the request (HTTP 403)' },
+      adsTxt: { found: undefined },
+      appAdsTxt: { found: false },
+    });
+    assert.deepEqual(
+      rows.map((r) => [r.id, r.status, r.note]),
+      [
+        ['security-txt', 'skipped', 'Not checked (blocked): the site refused the request (HTTP 403)'],
+        ['ads-txt', 'skipped', 'Not checked: the file could not be fetched'],
+      ],
+    );
   });
 });
 
@@ -189,6 +321,7 @@ void describe('live verify against a local site (browser)', () => {
   let server: http.Server;
   let base = '';
   let flakyHits = 0;
+  let dyingHits = 0;
 
   before(async () => {
     const html = (title: string) =>
@@ -204,10 +337,22 @@ void describe('live verify against a local site (browser)', () => {
       if (url === '/flaky') return [++flakyHits === 1 ? 500 : 200, html('Flaky'), {}];
       if (url === '/down') return [500, html('Down'), {}];
       if (url === '/linkedin') return [999, html('Refused'), {}];
+      if (url.startsWith('/error')) return [500, html('500 Internal Server Error'), {}];
+      if (url === '/js-challenge')
+        return [
+          403,
+          '<html><head><title>Just a moment...</title></head><body><script>setTimeout(() => location.replace("/long"), 300)</script></body></html>',
+          { server: 'cloudflare' },
+        ];
       return [200, html('Home page of the local test site'), {}];
     };
     server = http.createServer((req, res) => {
-      const [status, body, headers] = route(req.url ?? '/');
+      // First load answers 500, every later load fails at the network level.
+      if (req.url === '/dying' && ++dyingHits > 1) {
+        req.socket.destroy();
+        return;
+      }
+      const [status, body, headers] = route(req.url === '/dying' ? '/down' : (req.url ?? '/'));
       res.writeHead(status, { 'content-type': 'text/html', ...headers });
       res.end(body);
     });
@@ -232,10 +377,20 @@ void describe('live verify against a local site (browser)', () => {
         finding('Title too long', [`${base}/challenge-200`]),
         finding('Duplicate title', [`${base}/challenge`, `${base}/challenge-b`], 2),
         finding('Title too long', [`${base}/long`]),
+        finding('Title too long', [`${base}/error`]),
+        finding('Duplicate title', [`${base}/error-a`, `${base}/error-b`], 2),
+        finding('Title too long', [`${base}/js-challenge`]),
       ],
       { timeoutMs: 10_000 },
     );
-    const [blocked403, blocked200, dup, ok] = verdicts;
+    const [blocked403, blocked200, dup, ok, error500, dup500, cleared] = verdicts;
+    // A 500 error page neither refutes nor confirms; two "500 Internal Server Error" titles are no duplicate.
+    assert.equal(error500.status, 'unverified');
+    assert.equal(error500.reasonCode, 'unreachable');
+    assert.equal(dup500.status, 'unverified');
+    assert.equal(dup500.reasonCode, 'unreachable');
+    // A challenge that clears itself is judged by the page it navigates on to.
+    assert.equal(cleared.status, 'confirmed');
     assert.equal(blocked403.status, 'unverified');
     assert.equal(blocked403.reasonCode, 'blocked');
     assert.equal(blocked200.status, 'unverified');
@@ -255,10 +410,17 @@ void describe('live verify against a local site (browser)', () => {
         finding('Broken outbound link', [`${base}/down`]),
         finding('Broken outbound link', [`${base}/linkedin`]),
         finding('Broken "next" pagination wastes crawl budget', [`${base}/challenge-list`]),
+        finding('Broken "next" pagination wastes crawl budget', [`${base}/error-list`]),
+        finding('Broken outbound link', [`${base}/dying`]),
       ],
       { timeoutMs: 10_000 },
     );
-    const [p500, p404, pBlocked, flaky, down, refused, nextProbe] = verdicts;
+    const [p500, p404, pBlocked, flaky, down, refused, nextProbe, nextProbe500, dying] = verdicts;
+    assert.equal(nextProbe500.status, 'unverified');
+    assert.equal(nextProbe500.reasonCode, 'unreachable');
+    // A 5xx whose second load fails is not a "persistent" 5xx.
+    assert.equal(dying.status, 'unverified');
+    assert.equal(dying.reasonCode, 'unreachable');
     assert.equal(p500.status, 'unverified');
     assert.equal(p404.status, 'refuted');
     assert.equal(pBlocked.status, 'unverified');

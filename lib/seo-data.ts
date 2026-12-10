@@ -22,7 +22,7 @@ import { RobotsParser } from './parsers/robots-parser';
 import { SitemapParser } from './parsers/sitemap-parser';
 import { probeSitemapMedia } from './orchestrators/sitemap-media-probe';
 import { AEOAnalyzer } from './analyzers/seo/aeo-analyzer';
-import { SiteTextFilesAnalyzer } from './analyzers/seo/site-text-files-analyzer';
+import { SiteTextFilesAnalyzer, siteTextFileChecks } from './analyzers/seo/site-text-files-analyzer';
 import { runSiteProbes } from './analyzers/site-checks/site-probes';
 import { RequestCounter } from './leads/request-counter';
 import { robotsBlockedPageFinding } from './orchestrators/single-page';
@@ -912,6 +912,8 @@ class SEOData {
             onBrowserRequest: this.#requestCounter?.observeBrowser,
           },
         );
+        // A site text file whose fetch was blocked or failed is shown as not checked, not as fine.
+        this.#results.siteChecks.checks.push(...siteTextFileChecks(this.#results.siteTextFiles));
       } catch (e: unknown) {
         console.log('Domain & exposure checks skipped:', (e as Error).message);
       }

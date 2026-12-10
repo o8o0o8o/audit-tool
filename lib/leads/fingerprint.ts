@@ -11,7 +11,7 @@
 import { chromium, type Browser } from 'playwright';
 import { TechnologyDetector, stripCodeBlocks, type DetectedTechnology } from '../analyzers/seo/technology-detector';
 import { readRuntimeVersions } from '../analyzers/security/js-library-analyzer';
-import { isChallengeBody, isChallengeResponse } from '../utils/blocked-fetch';
+import { isChallengeResponse, mentionsChallenge } from '../utils/blocked-fetch';
 import { LINK_CHECK_HEADERS } from '../utils/link-status';
 import { domainOf, originOf } from './csv-store';
 import { formatEolHit } from './eol';
@@ -89,7 +89,7 @@ export function blockReason(status: number, headers: Record<string, string>, bod
   if (status >= 400) return `http-${status}`;
   if (status < 200 || status >= 300) return `http-${status}`;
   if (!body.trim()) return 'empty';
-  if (isChallengeBody(body)) return 'challenge-page';
+  if (mentionsChallenge(body)) return 'challenge-page';
   const contentType = headers['content-type'] ?? '';
   const looksHtml = /<html[\s>]|<!doctype html|<head[\s>]|<body[\s>]/i.test(body.slice(0, 5000));
   if (!looksHtml && !/html/i.test(contentType)) return 'not-html';

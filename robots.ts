@@ -21,9 +21,10 @@ import {
   resolveAgentic,
   auditRunOptions,
   batchSiteOptions,
+  comparisonSiteOptions,
   type AuditConfig,
 } from './lib/config-loader';
-import { EXIT_CODES } from './lib/exit-codes';
+import { EXIT_CODES, sitesBatchExitCode } from './lib/exit-codes';
 import { printHelp } from './lib/cli-interactive';
 import * as constants from './lib/constants';
 import { printAuditSummary, getJsonSummary, type AuditResultsExtended } from './lib/utils/cli-summary';
@@ -223,9 +224,10 @@ async function runSitesBatch(args: ParsedArgs, config: AuditConfig): Promise<nev
     );
   });
   console.log('='.repeat(60));
+  const exitCode = sitesBatchExitCode(results);
   if (noScore) {
     console.log('');
-    process.exit(EXIT_CODES.OK);
+    process.exit(exitCode);
   }
   const avgScore =
     Math.round(
@@ -234,7 +236,7 @@ async function runSitesBatch(args: ParsedArgs, config: AuditConfig): Promise<nev
     ) || 0;
   console.log(`  Average score: ${avgScore}/100`);
   console.log('');
-  process.exit(EXIT_CODES.OK);
+  process.exit(exitCode);
 }
 
 async function audit() {
@@ -246,6 +248,12 @@ async function audit() {
     args.warnings.forEach((warning) => console.warn(`⚠️  ${warning}`));
     if (args.errors.length > 0) {
       args.errors.forEach((error) => console.error(`❌ ${error}`));
+      process.exit(EXIT_CODES.USAGE);
+    }
+    // A config file named on the command line must exist: running on defaults instead would
+    // audit with settings the user did not choose.
+    if (args.config && !fs.existsSync(args.config)) {
+      console.error(`❌ Config file not found: ${args.config}`);
       process.exit(EXIT_CODES.USAGE);
     }
 
@@ -426,7 +434,7 @@ async function audit() {
         sitemap: args.sitemap,
         compareSitemap: args.compareSitemap,
         open: args.open,
-        siteOptions: auditRunOptions(args, config),
+        siteOptions: comparisonSiteOptions(args, config),
       });
 
       await comparison.audit();

@@ -4,9 +4,26 @@
  */
 
 import * as readline from 'readline';
-import { CLI_FLAGS, flagUsage, type CliFlag } from './args-parser';
+import { CLI_FLAGS, flagUsage, type CliFlag, type ParsedArgs } from './args-parser';
 
 const HELP_COLUMN = 28;
+
+/** A run that needs no site of its own: a `--sites` batch or a config command. */
+export function isCommandRun(args: Pick<ParsedArgs, 'sites' | 'initConfig' | 'validateConfig'>): boolean {
+  return Boolean(args.sites) || args.initConfig || args.validateConfig;
+}
+
+/**
+ * Whether `start.ts` asks for the site interactively: only in a terminal, with no site and no
+ * command given, and never when the arguments have errors (those are reported instead, so a
+ * mistyped `--orign=…` gets its "did you mean" hint).
+ */
+export function asksInteractively(
+  args: Pick<ParsedArgs, 'origin' | 'sitemap' | 'sites' | 'initConfig' | 'validateConfig' | 'errors'>,
+  isTTY: boolean,
+): boolean {
+  return isTTY && args.errors.length === 0 && !args.origin && !args.sitemap && !isCommandRun(args);
+}
 
 /** The options part of `--help`, generated from `CLI_FLAGS` (one block per group, in table order). */
 export function formatFlagHelp(): string {
@@ -43,8 +60,8 @@ Usage:
 ${formatFlagHelp()}
 AI passes use ANTHROPIC_API_KEY, else the keyless claude CLI, and are skipped when neither works.
 
-Exit codes: 0 done, 1 crashed (start.ts resumes it with --proceed), 2 bad arguments,
-3 finished but the --ci score is below the threshold.
+Exit codes: 0 done, 1 crashed (start.ts resumes it with --proceed), 2 bad arguments or config,
+3 finished but the --ci score is below the threshold, 4 a --sites batch where a site failed.
 
 Examples:
   npx tsx start.ts --origin=https://example.com

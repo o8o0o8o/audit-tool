@@ -68,7 +68,7 @@ export const CLI_FLAGS: readonly CliFlag[] = [
     flag: '--sites',
     value: '<file>',
     group: 'Target',
-    help: 'Batch audit: one site URL per line (20 pages each unless --limit)',
+    help: 'Batch audit: one site URL per line (20 pages each; --limit or --preset=quick change it)',
   },
   {
     flag: '--lead',
@@ -115,7 +115,7 @@ export const CLI_FLAGS: readonly CliFlag[] = [
   { flag: '--save-html', group: 'Crawl', help: 'Save an HTML snapshot of every page' },
   { flag: '--screenshots', group: 'Crawl', help: 'Save screenshots of every page' },
   { flag: '--heap-size', value: '<mb>', group: 'Crawl', help: 'Node.js heap size in MB (512-32768, default 8192)' },
-  { flag: '--config', value: '<path>', group: 'Crawl', help: 'Config file to use instead of .seoauditrc' },
+  { flag: '--config', value: '<path>', group: 'Crawl', help: 'Config file to use instead of .seoauditrc (must exist)' },
   { flag: '--repo', value: '<path>', group: 'Crawl', help: 'Local git repo of the site, for source code checks' },
   { flag: '--visual', group: 'Checks', help: 'Run the visual (UI defect) checks' },
   { flag: '--no-visual', group: 'Checks', help: 'Do not run the visual checks (overrides visual: true in the config)' },
@@ -547,6 +547,9 @@ function warnAboutNoOpFlags(parsed: ParsedArgs): void {
   if (parsed.verify && !parsed.phase2) {
     parsed.warnings.push('--verify checks the Phase 2 report, so it does not run with --no-phase2.');
   }
+  if (parsed.dryRun && (parsed.compare || parsed.compareSitemap)) {
+    parsed.warnings.push('--dry-run lists the URLs of one site; in comparison mode it is ignored.');
+  }
   // --lead and --page already say they drop --content-research.
   if (parsed.competitors && !parsed.contentResearch && !parsed.lead && !parsed.page) {
     parsed.warnings.push('--competitors is used only by --content-research; it is ignored without it.');
@@ -654,16 +657,18 @@ export function applyLeadMode(parsed: ParsedArgs, opts: { evidenceCapExplicit?: 
 /**
  * Pages crawled at a time. `--concurrency` wins, then a preset given on the command line, then
  * `crawl.concurrency` from the config file (only when the file sets it), then a preset from the
- * config file, then 5. A lead scan never goes above its own cap.
+ * config file, then 5. Whatever the source, the value never exceeds what this machine's memory and
+ * CPUs allow (`calculateSafeConcurrency`), and a lead scan never goes above its own cap.
  */
 export function resolveConcurrency(
   args: Pick<ParsedArgs, 'concurrency' | 'concurrencyExplicit' | 'lead'>,
-  sources: { preset?: number; presetFromCli?: boolean; config?: number | null },
+  sources: { preset?: number; presetFromCli?: boolean; config?: number | null; maxSafe?: number },
 ): number {
   let value: number;
   if (args.concurrencyExplicit) value = args.concurrency;
   else if (sources.presetFromCli && sources.preset !== undefined) value = sources.preset;
   else value = sources.config ?? sources.preset ?? DEFAULT_CONCURRENCY;
+  value = Math.max(1, Math.min(value, sources.maxSafe ?? calculateSafeConcurrency().maxSafe));
   return args.lead ? Math.min(value, LEAD_MODE.concurrency) : value;
 }
 
@@ -733,6 +738,7 @@ export function toChildArgs(parsed: ParsedArgs): string[] {
     ...valueFlag('checks', parsed.checks?.join(',')),
     ...valueFlag('webhook', parsed.webhook),
     ...switchFlag('--generate-ci', parsed.generateCi),
+    ...switchFlag('--init-config', parsed.initConfig),
     ...switchFlag('--validate-config', parsed.validateConfig),
     ...valueFlag('sites', parsed.sites),
     ...valueFlag('slack', parsed.slack),

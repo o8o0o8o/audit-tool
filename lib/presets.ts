@@ -1,5 +1,6 @@
 import type { Section } from './phase2/categorize';
 import { AGENTIC_FINDING_PATTERN } from './analyzers/agentic/agentic-checks';
+import { SPEED_PRESET_RUN_OPTIONS, type PresetRunOptions } from './preset-speeds';
 
 export const SPEED_PRESETS = ['quick', 'standard', 'deep'] as const;
 export const ROLE_PRESETS = ['sales', 'marketing', 'seo', 'custom'] as const;
@@ -76,12 +77,7 @@ const SECTION_TARGETS: Record<ReportSection, { html?: HtmlSectionId; phase2?: Se
   history: { html: 'history' },
 };
 
-export interface PresetRunOptions {
-  perf?: boolean;
-  saveHtml?: boolean;
-  limit?: number;
-  concurrency?: number;
-}
+export type { PresetRunOptions };
 
 interface RoleDefinition {
   sections: readonly ReportSection[];
@@ -186,10 +182,8 @@ export function resolvePreset(
     sections = [...def.sections];
     checks = def.checks ? [...def.checks] : undefined;
     runOptions = { ...def.runOptions };
-  } else if (preset === 'quick') {
-    runOptions = { concurrency: 10, limit: 50, perf: false };
-  } else if (preset === 'deep') {
-    runOptions = { concurrency: 3, perf: true, saveHtml: true };
+  } else if (preset === 'quick' || preset === 'deep') {
+    runOptions = { ...SPEED_PRESET_RUN_OPTIONS[preset] };
   }
 
   return {

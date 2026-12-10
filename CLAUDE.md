@@ -36,7 +36,7 @@ Full file tree and design notes live in `docs/architecture.md`. **Read the match
 
 ### start.ts
 
-Entry point that spawns the audit process as a child process. Restarts it with `--proceed` only after a crash (exit 1, a signal, out of memory); a finished run, bad arguments (exit 2) and a failed `--ci` gate (exit 3) are not restarted (`lib/exit-codes.ts`).
+Entry point that spawns the audit process as a child process. Restarts it with `--proceed` only after a crash (exit 1, a signal, out of memory); a finished run, bad arguments or config (exit 2), a failed `--ci` gate (exit 3) and a `--sites` batch (exit 4 when a site failed) are not restarted (`lib/exit-codes.ts`).
 
 ### robots.ts
 
@@ -99,7 +99,7 @@ Centralized CLI argument parsing. Every flag is listed once in `CLI_FLAGS` (name
 - `--perf` - Enable performance metrics
 - `--save-html` - Save HTML snapshots
 - `--screenshots` - Capture page screenshots
-- `--concurrency=<n>` - Parallel crawling (1-20, default: 5). A typed value wins, then a `--preset` on the command line, then `crawl.concurrency` in the config file, then a config preset (`resolveConcurrency`); a lead scan stays at 3. `start.ts` forwards it only when typed
+- `--concurrency=<n>` - Parallel crawling (1-20, default: 5). A typed value wins, then a `--preset` on the command line, then `crawl.concurrency` in the config file, then a config preset (`resolveConcurrency`), always capped by `calculateSafeConcurrency`; a lead scan stays at 3. `start.ts` forwards it only when typed
 - `--verify` - Phase 3 live verification (see Phase 3 above)
 - `--llm` - run all optional LLM passes (section narrative, emergent-bug findings, source-repo reasoning, finding-revalidation; also Phase 4 competitor discovery + content-plan synthesis)
 - `--content-research` - Phase 4 competitive content research (opt-in; see Phase 4 below)
@@ -572,7 +572,7 @@ viewport: { width: 414, height: 896 } // Mobile viewport
 
 ### Automatic Restart
 
-If the process crashes (exit 1, a signal, out of memory), `start.ts` restarts it with `--proceed` to resume from the last checkpoint, up to 3 times. Exit 0 (done), 2 (bad arguments or config) and 3 (`--ci` score below the threshold) end the run (`lib/exit-codes.ts`).
+If the process crashes (exit 1, a signal, out of memory), `start.ts` restarts it with `--proceed` to resume from the last checkpoint, up to 3 times. Exit 0 (done), 2 (bad arguments or config), 3 (`--ci` score below the threshold) and 4 (a `--sites` site failed) end the run; a `--sites` batch is never restarted (`lib/exit-codes.ts`).
 
 ### Retry Logic
 

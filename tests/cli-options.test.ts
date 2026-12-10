@@ -4,35 +4,59 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { CLI_FLAGS, LEAD_MODE, flagUsage, parseArgs, resolveConcurrency } from '../lib/args-parser';
 import {
   applyConfigToConstants,
   auditRunOptions,
   batchSiteOptions,
+  comparisonSiteOptions,
   loadConfigSources,
   urlSelectedByConfig,
 } from '../lib/config-loader';
-import { EXIT_CODES, shouldRestart } from '../lib/exit-codes';
-import { formatFlagHelp } from '../lib/cli-interactive';
+import { EXIT_CODES, shouldRestart, sitesBatchExitCode } from '../lib/exit-codes';
+import { asksInteractively, formatFlagHelp } from '../lib/cli-interactive';
 import { generateWorkflow } from '../lib/utils/github-actions-generator';
-import { normalizeRunOptions, toCliArgs } from '../lib/model/run-options';
+import { estimateMinutes, normalizeRunOptions, toCliArgs } from '../lib/model/run-options';
+import { toCliArgs as webToCliArgs } from '../web/lib/audit-options';
 
 const ROOT = path.join(__dirname, '..');
 const ORIGIN = '--origin=https://x.test';
+/** tsx loader by absolute URL, so a CLI run from a temp folder still finds it. */
+const TSX = pathToFileURL(path.join(path.dirname(require.resolve('tsx')), 'loader.mjs')).href;
+const cliArgv = (script: string, args: string[]) => ['--import', TSX, path.join(ROOT, script), ...args];
+const tempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'cli-options-'));
 
 /** Runs a CLI entry point with tsx; returns its exit code and output. */
 function runCli(script: string, args: string[], cwd = ROOT): { code: number | null; out: string } {
-  const res = spawnSync(process.execPath, ['--import', 'tsx', path.join(ROOT, script), ...args], {
+  const res = spawnSync(process.execPath, cliArgv(script, args), {
     cwd,
     encoding: 'utf8',
     timeout: 60_000,
     env: { ...process.env, NODE_OPTIONS: '' },
   });
   return { code: res.status, out: `${res.stdout}${res.stderr}` };
+}
+
+/** Like runCli, without blocking the event loop (a test server in this process must answer). */
+function runCliAsync(script: string, args: string[], cwd: string): Promise<{ code: number | null; out: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, cliArgv(script, args), { cwd, env: { ...process.env, NODE_OPTIONS: '' } });
+    let out = '';
+    child.stdout.on('data', (d: Buffer) => (out += d.toString()));
+    child.stderr.on('data', (d: Buffer) => (out += d.toString()));
+    const timer = setTimeout(() => child.kill('SIGKILL'), 240_000);
+    child.on('exit', (code) => {
+      clearTimeout(timer);
+      resolve({ code, out });
+    });
+  });
 }
 
 void describe('argument errors stop every kind of run', () => {
@@ -54,6 +78,89 @@ void describe('argument errors stop every kind of run', () => {
     assert.equal(code, EXIT_CODES.USAGE);
     assert.match(out, /Unknown --profile value "publik"/);
     assert.doesNotMatch(out, /Restarting/);
+  });
+
+  void it('a --config file that does not exist is a config error (exit 2), not a run on defaults', () => {
+    for (const script of ['robots.ts', 'start.ts']) {
+      const { code, out } = runCli(script, ['--validate-config', '--config=does-not-exist.json']);
+      assert.equal(code, EXIT_CODES.USAGE, script);
+      assert.match(out, /Config file not found: does-not-exist\.json/, script);
+    }
+  });
+
+  void it('a mistyped flag in a terminal is reported, not answered with the interactive questions', () => {
+    assert.equal(asksInteractively(parseArgs(['--orign=https://x.test']), true), false);
+    assert.equal(asksInteractively(parseArgs(['--pasive']), true), false);
+    assert.equal(asksInteractively(parseArgs([]), true), true);
+    assert.equal(asksInteractively(parseArgs([]), false), false);
+    assert.equal(asksInteractively(parseArgs(['--init-config']), true), false);
+  });
+});
+
+void describe('start.ts runs the config commands', () => {
+  void it('--init-config writes .seoauditrc in the working folder, and refuses to overwrite it', () => {
+    const dir = tempDir();
+    try {
+      const first = runCli('start.ts', ['--init-config'], dir);
+      assert.equal(first.code, EXIT_CODES.OK, first.out);
+      assert.ok(fs.existsSync(path.join(dir, '.seoauditrc')));
+      const again = runCli('start.ts', ['--init-config'], dir);
+      assert.equal(again.code, EXIT_CODES.USAGE);
+      assert.match(again.out, /already exists/);
+      assert.doesNotMatch(again.out, /Restarting/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+void describe('a finished audit that fails --ci', () => {
+  void it('exits 3 through start.ts without a restart, with the --config file used by the crawler', async () => {
+    const userAgents: string[] = [];
+    const html =
+      '<!doctype html><html lang="en"><head><title>CLI options fixture page title</title></head>' +
+      '<body><h1>Fixture</h1><p>Some text.</p></body></html>';
+    const server = http.createServer((req, res) => {
+      userAgents.push(String(req.headers['user-agent'] ?? ''));
+      if (req.url === '/' || req.url === '/index.html') {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end(html);
+      } else {
+        res.writeHead(404, { 'content-type': 'text/plain' });
+        res.end('not found');
+      }
+    });
+    await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
+    const { port } = server.address() as AddressInfo;
+    const dir = tempDir();
+    try {
+      const rc = path.join(dir, 'audit.json');
+      fs.writeFileSync(rc, JSON.stringify({ crawl: { userAgent: 'CliOptionsTest/1.0' } }));
+      const { code, out } = await runCliAsync(
+        'start.ts',
+        [
+          `--origin=http://localhost:${port}`,
+          '--ci=101',
+          `--config=${rc}`,
+          '--no-phase2',
+          '--no-evidence',
+          '--no-agentic',
+          '--limit=1',
+        ],
+        dir,
+      );
+      assert.equal(code, EXIT_CODES.CI_FAILED, out.slice(-2000));
+      assert.match(out, /CI check failed/);
+      assert.doesNotMatch(out, /Restarting/);
+      // The crawler loaded the page with the user agent from --config, not from a .seoauditrc in cwd.
+      assert.ok(
+        userAgents.some((ua) => ua.includes('CliOptionsTest/1.0')),
+        userAgents.join(' | '),
+      );
+    } finally {
+      server.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -88,37 +195,60 @@ void describe('one option builder for single, batch and comparison runs', () => 
     assert.equal(batchSiteOptions(parseArgs(['--sites=s.txt', '--limit=7']), {}).limit, 7);
   });
 
-  void it('robots.ts builds every SEOData from it (main, batch, comparison)', () => {
-    const robots = fs.readFileSync(path.join(ROOT, 'robots.ts'), 'utf8');
-    assert.equal((robots.match(/new SEOData\(/g) ?? []).length, 2);
-    assert.match(robots, /batchSiteOptions\(args, config\)/);
-    assert.equal((robots.match(/auditRunOptions\(args, config\)/g) ?? []).length, 2);
-    const comparison = fs.readFileSync(path.join(ROOT, 'lib/comparison/comparison-audit.ts'), 'utf8');
-    assert.match(comparison, /new SEOData\(url, proceed, perf, saveHtml, concurrency, sitemap, siteOptions\)/);
+  void it('comparison sites get the same options, but never a dry run', () => {
+    const args = parseArgs([ORIGIN, '--compare=https://y.test', '--passive', '--dry-run']);
+    const opts = comparisonSiteOptions(args, {});
+    assert.equal(opts.passive, true);
+    assert.equal(opts.dryRun, false);
+    assert.ok(args.warnings.some((w) => w.includes('--dry-run')));
   });
 });
 
 void describe('concurrency', () => {
   const args = (flags: string[]) => parseArgs([ORIGIN, ...flags]);
 
+  const maxSafe = 20;
+
   void it('a typed --concurrency wins over everything', () => {
-    assert.equal(resolveConcurrency(args(['--concurrency=2']), { preset: 10, presetFromCli: true, config: 8 }), 2);
+    const typed = { concurrency: 2, concurrencyExplicit: true, lead: false };
+    assert.equal(resolveConcurrency(typed, { preset: 10, presetFromCli: true, config: 8, maxSafe }), 2);
   });
 
   void it('a preset on the command line beats the config file', () => {
-    assert.equal(resolveConcurrency(args(['--preset=quick']), { preset: 10, presetFromCli: true, config: 8 }), 10);
+    assert.equal(
+      resolveConcurrency(args(['--preset=quick']), { preset: 10, presetFromCli: true, config: 8, maxSafe }),
+      10,
+    );
   });
 
   void it('the config file value beats a preset from the config file, and the default', () => {
-    assert.equal(resolveConcurrency(args([]), { preset: 3, presetFromCli: false, config: 8 }), 8);
-    assert.equal(resolveConcurrency(args([]), { preset: 3, presetFromCli: false }), 3);
-    assert.equal(resolveConcurrency(args([]), {}), 5);
+    assert.equal(resolveConcurrency(args([]), { preset: 3, presetFromCli: false, config: 8, maxSafe }), 8);
+    assert.equal(resolveConcurrency(args([]), { preset: 3, presetFromCli: false, maxSafe }), 3);
+    assert.equal(resolveConcurrency(args([]), { maxSafe }), 5);
+  });
+
+  void it('every source is capped by what the machine allows', () => {
+    assert.equal(resolveConcurrency(args([]), { preset: 10, presetFromCli: true, maxSafe: 8 }), 8);
+    assert.equal(resolveConcurrency(args([]), { config: 12, maxSafe: 8 }), 8);
+    assert.equal(resolveConcurrency(args([]), { maxSafe: 3 }), 3);
+    assert.equal(resolveConcurrency({ concurrency: 12, concurrencyExplicit: true, lead: false }, { maxSafe: 8 }), 8);
   });
 
   void it('a lead scan never goes above its cap', () => {
-    assert.equal(resolveConcurrency(args(['--lead']), { preset: 10, presetFromCli: true, config: 8 }), 3);
-    assert.equal(resolveConcurrency(args(['--lead']), { config: 2 }), 2);
-    assert.equal(resolveConcurrency({ concurrency: 10, concurrencyExplicit: true, lead: true }, {}), 3);
+    assert.equal(resolveConcurrency(args(['--lead']), { preset: 10, presetFromCli: true, config: 8, maxSafe }), 3);
+    assert.equal(resolveConcurrency(args(['--lead']), { config: 2, maxSafe }), 2);
+    assert.equal(resolveConcurrency({ concurrency: 10, concurrencyExplicit: true, lead: true }, { maxSafe }), 3);
+  });
+
+  void it('the platform estimate uses the speed a preset really runs at', () => {
+    const base = normalizeRunOptions('full', { limit: 100 });
+    const quick = normalizeRunOptions('full', { limit: 100, preset: 'quick' });
+    const deep = normalizeRunOptions('full', { limit: 100, preset: 'deep' });
+    assert.ok(estimateMinutes('full', quick) < estimateMinutes('full', base));
+    assert.ok(estimateMinutes('full', deep) > estimateMinutes('full', base));
+    // A typed concurrency still wins over the preset's.
+    const quickAt5 = normalizeRunOptions('full', { limit: 100, preset: 'quick', concurrency: 5 });
+    assert.equal(estimateMinutes('full', quickAt5), estimateMinutes('full', base));
   });
 
   void it('the config default of 5 does not count as set by the file', () => {
@@ -202,6 +332,33 @@ void describe('argument checks', () => {
         lists.push(toCliArgs({ mode, url, profile, options, proceed: true }));
       }
     }
+    // web/lib/audit-options.ts (the internal form), every input set.
+    lists.push(
+      webToCliArgs({
+        url: 'https://x.test',
+        lead: 'true',
+        preset: 'custom',
+        sections: 'seo,ux',
+        perf: 'true',
+        llm: 'true',
+        verify: 'true',
+        content_research: 'true',
+        visual: 'true',
+        concurrency: '4',
+        limit: '40',
+        evidence_cap: '5',
+      }),
+    );
+    lists.push(webToCliArgs({ url: 'https://x.test/a', page: 'true' }));
+    // .github/workflows/audit.yml builds its own list; every flag it can add must parse.
+    const workflow = fs.readFileSync(path.join(ROOT, '.github/workflows/audit.yml'), 'utf8');
+    const workflowFlags = [...workflow.matchAll(/args\+?=\("(--[a-z0-9-]+)(=?)/g)].map(([, flag, eq]) =>
+      eq
+        ? `${flag}=${flag === '--page' || flag === '--origin' ? 'https://x.test/' : flag === '--preset' ? 'quick' : '3'}`
+        : flag,
+    );
+    assert.ok(workflowFlags.length >= 10, `found only ${workflowFlags.length} flags in audit.yml`);
+    for (const flag of workflowFlags) lists.push([flag]);
     lists.push([ORIGIN, '--lead', '--limit=10']); // scripts/lead-pipeline.ts
     lists.push([ORIGIN, '--limit=60', '--concurrency=8', '--perf', '--visual', '--passive']); // scripts/audit-companies.ts
     lists.push([ORIGIN, '--visual', '--no-phase2']); // tests/e2e/visual-crawl.e2e.ts
@@ -226,9 +383,16 @@ void describe('start.ts restarts only after a crash', () => {
     assert.equal(shouldRestart(EXIT_CODES.CI_FAILED), false);
   });
 
-  void it('robots.ts exits with CI_FAILED, not 1, when the --ci gate fails', () => {
-    const robots = fs.readFileSync(path.join(ROOT, 'robots.ts'), 'utf8');
-    assert.match(robots, /CI check failed[^\n]*\n\s*process\.exit\(EXIT_CODES\.CI_FAILED\)/);
+  void it('never restarts a --sites batch, which has no checkpoint', () => {
+    assert.equal(shouldRestart(EXIT_CODES.CRASH, { sites: 'sites.txt' }), false);
+    assert.equal(shouldRestart(null, { sites: 'sites.txt' }), false);
+    assert.equal(shouldRestart(EXIT_CODES.CRASH, { sites: null }), true);
+  });
+
+  void it('a --sites batch exits 4 when a site failed', () => {
+    assert.equal(sitesBatchExitCode([{ status: 'ok' }, { status: 'ok' }]), EXIT_CODES.OK);
+    assert.equal(sitesBatchExitCode([{ status: 'ok' }, { status: 'error: boom' }]), EXIT_CODES.SITES_FAILED);
+    assert.equal(sitesBatchExitCode([{ status: 'error: boom' }]), EXIT_CODES.SITES_FAILED);
   });
 
   void it('the generated CI workflow runs the real entry point and fails on the exit code', () => {
@@ -340,15 +504,5 @@ void describe('config file', () => {
     assert.equal(config.crawl?.retryAttempts, 3);
     assert.deepEqual(config.includeUrls, ['/a/*']);
     fs.rmSync(dir, { recursive: true, force: true });
-  });
-
-  void it('the loaded config reaches the crawler and the site-wide checks', () => {
-    const seoData = fs.readFileSync(path.join(ROOT, 'lib/seo-data.ts'), 'utf8');
-    assert.match(seoData, /this\.#config = options\.config \?\? loadConfig\(\)/);
-    assert.equal((seoData.match(/config: this\.#config,/g) ?? []).length, 2);
-    const orchestrator = fs.readFileSync(path.join(ROOT, 'lib/orchestrators/audit-orchestrator.ts'), 'utf8');
-    assert.match(orchestrator, /options\.config \?\? loadConfig\(\)/);
-    const crawler = fs.readFileSync(path.join(ROOT, 'lib/crawler/crawler-engine.ts'), 'utf8');
-    assert.match(crawler, /options\.config \?\? loadConfig\(\)/);
   });
 });

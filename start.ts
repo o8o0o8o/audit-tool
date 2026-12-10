@@ -11,7 +11,7 @@ import * as zlib from 'zlib';
 import type { ParsedArgs } from './lib/args-parser';
 import { parseArgs, toChildArgs, LEAD_MODE } from './lib/args-parser';
 import { validateURL, sanitizeDomainName } from './validators';
-import { printHelp, interactiveMode } from './lib/cli-interactive';
+import { printHelp, interactiveMode, asksInteractively, isCommandRun } from './lib/cli-interactive';
 import { FileManager } from './lib/storage/file-manager';
 import { readCompressedJson } from './lib/utils';
 import pkg from './package.json';
@@ -53,17 +53,28 @@ async function resolveArgs(restoredArgs?: ParsedArgs): Promise<ParsedArgs> {
     process.exit(0);
   }
 
+  // Argument errors first: a mistyped --origin must not start the interactive questions.
+  exitOnArgErrors(args);
+
   // Interactive mode when no args provided
-  if (!args.origin && !args.sitemap && !isCommandRun(args) && !restoredArgs && process.stdin.isTTY) {
+  if (!restoredArgs && asksInteractively(args, process.stdin.isTTY === true)) {
     // Answers on top of the parser's defaults, so every field (errors, warnings…) is set.
     args = { ...parseArgs([]), ...(await interactiveMode()) } as ParsedArgs;
   }
   return args;
 }
 
-/** A run that needs no site of its own: a `--sites` batch or a config command. */
-function isCommandRun(args: ParsedArgs): boolean {
-  return Boolean(args.sites) || args.initConfig || args.validateConfig;
+/** Argument errors (an unknown flag, a bad --page URL…) and a missing --config file end the run with exit code 2. */
+function exitOnArgErrors(args: ParsedArgs): void {
+  if (args.errors.length > 0) {
+    args.warnings.forEach((warning) => console.warn(`⚠️  ${warning}`));
+    args.errors.forEach((error) => console.error(`❌ ${error}`));
+    process.exit(EXIT_CODES.USAGE);
+  }
+  if (args.config && !fs.existsSync(args.config)) {
+    console.error(`❌ Config file not found: ${args.config}`);
+    process.exit(EXIT_CODES.USAGE);
+  }
 }
 
 function exitOnInvalidURL(url: string, label: string): void {
@@ -78,13 +89,8 @@ function exitOnInvalidURL(url: string, label: string): void {
 function validateArgs(args: ParsedArgs): void {
   const { origin, sitemap, compare } = args;
 
-  // Argument errors (an unknown flag, a bad --page URL…): stop here instead of spawning a child
-  // that would fail the same way. Otherwise the child prints the warnings.
-  if (args.errors.length > 0) {
-    args.warnings.forEach((warning) => console.warn(`⚠️  ${warning}`));
-    args.errors.forEach((error) => console.error(`❌ ${error}`));
-    process.exit(EXIT_CODES.USAGE);
-  }
+  // Stop here instead of spawning a child that would fail the same way. Otherwise the child prints the warnings.
+  exitOnArgErrors(args);
 
   if (!origin && !sitemap && !isCommandRun(args)) {
     printHelp();
@@ -172,12 +178,13 @@ async function audit(restoredArgs?: ParsedArgs, restartCount: number = 0) {
     });
 
     child.on('exit', async (code) => {
-      if (shouldRestart(code)) {
+      if (shouldRestart(code, args)) {
         await restartAfterCrash(args, code, restartCount);
       } else if (code === EXIT_CODES.OK) {
         console.log('\n✅ Audit completed successfully (exit code: 0)');
       } else {
-        // Bad arguments or a failed --ci gate: running again would end the same way.
+        // Bad arguments, a failed --ci gate or a --sites batch: running again would end the same way
+        // (a batch has no checkpoint, so a restart would audit every site again).
         process.exitCode = code ?? EXIT_CODES.CRASH;
       }
     });

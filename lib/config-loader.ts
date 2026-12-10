@@ -1025,3 +1025,8 @@ export function batchSiteOptions(
 ): SEODataOptions & { agentic: boolean } {
   return { ...auditRunOptions(args, config), limit: args.limit ?? 20, open: false, dryRun: false };
 }
+
+/** `SEOData` options for both sites of a comparison: as a single audit, but never a dry run (it would compare nothing). */
+export function comparisonSiteOptions(args: AuditRunArgs, config: AuditConfig): SEODataOptions & { agentic: boolean } {
+  return { ...auditRunOptions(args, config), dryRun: false };
+}

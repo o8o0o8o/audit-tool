@@ -89,6 +89,7 @@ void describe('toChildArgs golden', () => {
       '--checks=visual,agentic',
       '--webhook=https://hook.test',
       '--generate-ci',
+      '--init-config',
       '--validate-config',
       '--sites=sites.txt',
       '--slack=https://slack.test',
@@ -131,7 +132,7 @@ void describe('toChildArgs golden', () => {
   });
 });
 
-const NOT_FORWARDED = ['heapSize', 'watch', 'initConfig', 'version', 'help', 'warnings', 'errors', 'concurrencyExplicit'];
+const NOT_FORWARDED = ['heapSize', 'watch', 'version', 'help', 'warnings', 'errors', 'concurrencyExplicit'];
 const forwarded = (args: ParsedArgs): Record<string, unknown> =>
   Object.fromEntries(Object.entries(args).filter(([key]) => !NOT_FORWARDED.includes(key)));
 
@@ -163,6 +164,7 @@ void describe('toChildArgs round-trip', () => {
     ['--webhook=https://hook.test'],
     ['--generate-ci'],
     ['--validate-config'],
+    ['--init-config'],
     ['--slack=https://slack.test'],
     ['--brand-logo=logo.png'],
     ['--brand-name=Brand'],

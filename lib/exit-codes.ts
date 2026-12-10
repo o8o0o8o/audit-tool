@@ -14,15 +14,30 @@ export const EXIT_CODES = {
   USAGE: 2,
   /** The audit finished, but `--ci` failed: the score is below the threshold. */
   CI_FAILED: 3,
+  /** A `--sites` batch finished, but at least one site failed (the others' reports are written). */
+  SITES_FAILED: 4,
 } as const;
 
 /** Codes that mean the run ended on purpose. */
-const FINAL_EXIT_CODES: ReadonlySet<number> = new Set([EXIT_CODES.OK, EXIT_CODES.USAGE, EXIT_CODES.CI_FAILED]);
+const FINAL_EXIT_CODES: ReadonlySet<number> = new Set([
+  EXIT_CODES.OK,
+  EXIT_CODES.USAGE,
+  EXIT_CODES.CI_FAILED,
+  EXIT_CODES.SITES_FAILED,
+]);
 
 /**
  * Whether `start.ts` should resume the child with `--proceed`: after a crash, a signal (code null)
  * or an out-of-memory abort, never after a finished run, bad arguments or a failed `--ci` gate.
+ * A `--sites` batch is never restarted: it has no checkpoint of its own, so a restart would audit
+ * every site again.
  */
-export function shouldRestart(code: number | null): boolean {
+export function shouldRestart(code: number | null, run: { sites?: string | null } = {}): boolean {
+  if (run.sites) return false;
   return code === null || !FINAL_EXIT_CODES.has(code);
+}
+
+/** Exit code of a finished `--sites` batch: SITES_FAILED when any site failed. */
+export function sitesBatchExitCode(results: ReadonlyArray<{ status: string }>): number {
+  return results.some((r) => r.status !== 'ok') ? EXIT_CODES.SITES_FAILED : EXIT_CODES.OK;
 }

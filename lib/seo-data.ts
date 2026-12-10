@@ -913,7 +913,9 @@ class SEOData {
           },
         );
         // A site text file whose fetch was blocked or failed is shown as not checked, not as fine.
-        this.#results.siteChecks.checks.push(...siteTextFileChecks(this.#results.siteTextFiles));
+        this.#results.siteChecks.checks.push(
+          ...siteTextFileChecks(this.#results.siteTextFiles, this.#results.pageData.pages),
+        );
       } catch (e: unknown) {
         console.log('Domain & exposure checks skipped:', (e as Error).message);
       }

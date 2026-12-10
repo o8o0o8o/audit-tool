@@ -3122,23 +3122,30 @@ async function readRobotsTxt(origin: string, timeoutMs: number): Promise<{ body:
  * hit with child sitemaps still unread — the set is then INCOMPLETE, so a
  * missing URL can't be asserted as "absent from sitemap" (→ unverified).
  */
-async function fetchSitemapUrls(origin: string, timeoutMs: number): Promise<{ urls: Set<string>; capped: boolean }> {
+export async function fetchSitemapUrls(
+  origin: string,
+  timeoutMs: number,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ urls: Set<string>; capped: boolean }> {
   const urls = new Set<string>();
   const queue: string[] = [];
-  const robots = (await fetchText(`${origin}/robots.txt`, timeoutMs)).body;
+  const robotsRes = await fetchText(`${origin}/robots.txt`, timeoutMs, THRESHOLDS.MAX_ROBOTS_FETCH, fetchImpl);
+  const robots = robotsRes.body;
   if (robots) for (const m of robots.matchAll(/sitemap:\s*(\S+)/gi)) queue.push(m[1].trim());
   if (queue.length === 0) queue.push(`${origin}/sitemap.xml`);
   const seen = new Set<string>();
   let budget = 25;
   let droppedChild = false; // a child sitemap we couldn't enqueue (index fan-out cap)
-  let unread = false; // a sitemap that was blocked or unreachable — its URLs are unknown
+  // A sitemap (or a robots.txt that may declare sitemaps) that was blocked or unreachable — the
+  // URLs it lists are unknown. A robots.txt that answers 404 declares none.
+  let unread = robotsRes.body === null && robotsRes.failure !== 'missing';
   // Unknown total (an index fans out into children as we read it), so count-only.
   const progress = new PhaseProgress('Reading sitemaps', 0);
   while (queue.length && budget-- > 0) {
     const sm = queue.shift() as string;
     if (seen.has(sm)) continue;
     seen.add(sm);
-    const res = await fetchText(sm, timeoutMs, THRESHOLDS.MAX_SITEMAP_FETCH);
+    const res = await fetchText(sm, timeoutMs, THRESHOLDS.MAX_SITEMAP_FETCH, fetchImpl);
     progress.tick();
     const xml = res.body;
     if (xml === null) {

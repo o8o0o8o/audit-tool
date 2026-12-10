@@ -501,7 +501,7 @@ audit-results/
 
 - security.txt: missing (LOW); no `Contact` (MEDIUM); `Expires` missing, unparseable or past (MEDIUM); `Expires` more than a year ahead (LOW); not `text/plain` (LOW); only at legacy `/security.txt` (LOW). PGP cleartext-signed files are unwrapped (signature not verified)
 - ads.txt / app-ads.txt: invalid record lines (LOW); missing ads.txt (MEDIUM) only when a crawled page has a detected ad network (decided post-crawl; refetched on resume from an older checkpoint)
-- An HTML / soft-404 response or a redirect to another host (apex ↔ `www.` counts as same host) counts as a missing file; network errors, 5xx answers and a refused (401/403/429) or bot-challenged request give no finding; the Domain & Exposure table shows such a file as "Not checked" ("Not checked (blocked)" for a refusal or challenge). When `/.well-known/security.txt` is not readable the legacy `/security.txt` is still tried. Fetched with a browser user agent, redirects checked hop by hop
+- An HTML / soft-404 response or a redirect to another host (apex ↔ `www.` counts as same host) counts as a missing file; network errors, 5xx answers and a refused (401/403/429) or bot-challenged request give no finding; the Domain & Exposure table shows such a file as "Not checked" ("Not checked (blocked)" for a refusal or challenge; ads.txt / app-ads.txt only when a crawled page has a detected ad network). These rows never make the scan partial: only a site probe in `REFUSABLE_PROBE_IDS` that marked itself `blocked` does (`countRefusedProbes`, `lib/model/scan-quality.ts`). When `/.well-known/security.txt` is not readable the legacy `/security.txt` is still tried. Fetched with a browser user agent, redirects checked hop by hop
 
 ### Domain & Exposure Issues
 

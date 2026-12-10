@@ -7,7 +7,7 @@ import { DEFAULT_USER_AGENT, SEVERITY } from '../../constants';
 import { blockedResponseReason } from '../../utils/blocked-fetch';
 import { followRedirects } from '../../crawler/home-redirect';
 import type { SiteCheckResult } from '../site-checks/site-checks-types';
-import type { Issue, SiteTextFileInfo, SiteTextFilesData } from '../../types';
+import type { Issue, PageInfo, SiteTextFileInfo, SiteTextFilesData } from '../../types';
 
 const FETCH_TIMEOUT_MS = 10000;
 const ONE_YEAR_MS = 365 * 24 * 60 * 60 * 1000;
@@ -111,14 +111,31 @@ const TEXT_FILE_ROWS: Array<[keyof SiteTextFilesData, string, string]> = [
 ];
 
 /**
- * "Not checked" rows for the site text files whose fetch gave no answer, so a blocked or failed
- * fetch is shown rather than read as "no finding, so fine". Files that were read add no row.
+ * The first crawled page with a detected ad network, or undefined. ads.txt matters only then:
+ * the same rule decides the "ads.txt missing" finding and whether its row is shown.
+ * `totalAds` alone is ignored: its generic selectors match ad-free markup.
  */
-export function siteTextFileChecks(files: SiteTextFilesData | null | undefined): SiteCheckResult[] {
+export function firstAdNetworkPage(pages: Record<string, PageInfo>): [string, PageInfo] | undefined {
+  return Object.entries(pages).find(([, p]) => (p.adDensityData?.adNetworks?.length ?? 0) > 0);
+}
+
+/**
+ * "Not checked" rows for the site text files whose fetch gave no answer, so a blocked or failed
+ * fetch is shown rather than read as "no finding, so fine". Files that were read add no row, and
+ * ads.txt / app-ads.txt get one only on a site with a detected ad network. These rows never make
+ * the scan partial (see `countRefusedProbes`): a static host that answers 403 for every missing
+ * file is not refusing the audit.
+ */
+export function siteTextFileChecks(
+  files: SiteTextFilesData | null | undefined,
+  pages: Record<string, PageInfo>,
+): SiteCheckResult[] {
   const rows: SiteCheckResult[] = [];
+  const showsAds = firstAdNetworkPage(pages) !== undefined;
   for (const [key, id, label] of TEXT_FILE_ROWS) {
     const info = files?.[key];
     if (!info || info.found !== undefined) continue;
+    if (key !== 'securityTxt' && !showsAds) continue;
     rows.push({
       id,
       label,

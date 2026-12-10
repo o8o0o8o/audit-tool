@@ -12,6 +12,7 @@ import { blockReason } from '../lib/leads/fingerprint';
 import {
   brokenOutboundVerdict,
   checkFindingSignals,
+  fetchSitemapUrls,
   fetchText,
   paginationFarPageVerdict,
   verifyFindings,
@@ -25,6 +26,8 @@ import {
   uniqueCompetitorOrigins,
 } from '../lib/phase4/competitor-crawl';
 import { filterValidCompetitors } from '../lib/phase4/competitor-discovery';
+import { countRefusedProbes } from '../lib/model/scan-quality';
+import type { PageInfo } from '../lib/types';
 
 const CHALLENGE_HTML = '<html><head><title>Just a moment...</title></head><body>Checking your browser</body></html>';
 const realFetch = globalThis.fetch;
@@ -80,6 +83,22 @@ void describe('blockedResponseReason', () => {
       assert.equal(blockedResponseReason(200, { 'content-type': 'text/html' }, body), null);
     });
   }
+
+  void it('Imperva and DDoS-Guard challenge titles are challenges on a 2xx', () => {
+    for (const title of [
+      'Pardon Our Interruption',
+      'DDoS-Guard',
+      'Checking your browser...',
+      'Checking your browser before accessing example.com',
+    ])
+      assert.equal(isChallengeBody(`<html><head><title>${title}</title></head><body></body></html>`, 200), true, title);
+    // The same words outside the title, or a longer real title, are not.
+    assert.equal(
+      isChallengeBody('<html><head><title>Checking your browser compatibility</title></head></html>', 200),
+      false,
+    );
+    assert.equal(isChallengeBody('<html><body><p>Pardon our interruption of service.</p></body></html>', 200), false);
+  });
 
   void it('the same phrases on a non-2xx answer are a challenge', () => {
     assert.equal(isChallengeBody(realPages[1][1], 403), true);
@@ -198,6 +217,25 @@ void describe('live verify: fetchText', () => {
     }
   });
 
+  void it('a blocked or unreachable robots.txt leaves the sitemap set incomplete', async () => {
+    const sitemap = '<urlset><url><loc>https://example.com/a</loc></url></urlset>';
+    for (const robots of [
+      () => new Response('Forbidden', { status: 403 }),
+      () => new Response('down', { status: 502 }),
+    ]) {
+      const f = stub({
+        'https://example.com/robots.txt': robots,
+        'https://example.com/sitemap.xml': () => new Response(sitemap),
+      });
+      const r = await fetchSitemapUrls('https://example.com', 5000, f);
+      assert.equal(r.urls.size, 1);
+      assert.equal(r.capped, true);
+    }
+    // A robots.txt that is simply missing declares no sitemap: /sitemap.xml is the whole set.
+    const f = stub({ 'https://example.com/sitemap.xml': () => new Response(sitemap) });
+    assert.equal((await fetchSitemapUrls('https://example.com', 5000, f)).capped, false);
+  });
+
   void it('tells a missing file from a failing one', async () => {
     const f = stub({ 'https://example.com/down.xml': () => new Response('oops', { status: 503 }) });
     const missing = await fetchText('https://example.com/stale.xml', 5000, 1000, f);
@@ -274,18 +312,63 @@ void describe('site text files: a blocked fetch is not a missing file', () => {
     assert.deepEqual(r.issues, []);
   });
 
+  const adPages = {
+    'https://example.com/': { adDensityData: { adNetworks: ['Google AdSense'] } },
+  } as unknown as Record<string, PageInfo>;
+
   void it('a blocked or failed file shows as a "Not checked" row; a read file adds none', () => {
-    const rows = siteTextFileChecks({
-      securityTxt: { found: undefined, blocked: 'the site refused the request (HTTP 403)' },
-      adsTxt: { found: undefined },
-      appAdsTxt: { found: false },
-    });
+    const rows = siteTextFileChecks(
+      {
+        securityTxt: { found: undefined, blocked: 'the site refused the request (HTTP 403)' },
+        adsTxt: { found: undefined },
+        appAdsTxt: { found: false },
+      },
+      adPages,
+    );
     assert.deepEqual(
       rows.map((r) => [r.id, r.status, r.note]),
       [
         ['security-txt', 'skipped', 'Not checked (blocked): the site refused the request (HTTP 403)'],
         ['ads-txt', 'skipped', 'Not checked: the file could not be fetched'],
       ],
+    );
+  });
+
+  void it('an S3/CloudFront static site that 403s every missing file is not a partial scan', async () => {
+    // S3 answers 403 AccessDenied for any key that does not exist.
+    globalThis.fetch = (async () =>
+      new Response('<Error><Code>AccessDenied</Code></Error>', {
+        status: 403,
+        headers: { 'content-type': 'application/xml', server: 'AmazonS3' },
+      })) as typeof fetch;
+    const sec = await SiteTextFilesAnalyzer.analyzeSecurityTxt('https://example.com');
+    const ads = await SiteTextFilesAnalyzer.analyzeAdsTxt('https://example.com');
+    const files = { securityTxt: sec.info, ...ads.info };
+    const noAds = { 'https://example.com/': {} } as unknown as Record<string, PageInfo>;
+    const rows = siteTextFileChecks(files, noAds);
+    // No ad network on the site: only security.txt is shown, ads.txt / app-ads.txt are irrelevant.
+    assert.deepEqual(
+      rows.map((r) => r.id),
+      ['security-txt'],
+    );
+    // A site text file the host refuses never makes the scan partial.
+    assert.equal(countRefusedProbes([...rows, ...siteTextFileChecks(files, adPages)]), 0);
+  });
+
+  void it('only a refusable probe that marked itself blocked counts as refused', () => {
+    assert.equal(
+      countRefusedProbes([
+        { id: 'exposed-files', status: 'skipped', note: 'probes blocked by the server (403/429); result incomplete', blocked: true },
+        { id: 'exposed-files', status: 'skipped', note: 'not run in passive mode' },
+        { id: 'wp-plugins', status: 'skipped', note: 'WPScan API refused the token or rate-limited' },
+        { id: 'security-txt', status: 'skipped', note: 'Not checked (blocked): HTTP 403' },
+      ]),
+      1,
+    );
+    // A run made before probes carried `blocked`.
+    assert.equal(
+      countRefusedProbes([{ id: 'exposed-files', status: 'skipped', note: 'probes blocked by the server (403/429); result incomplete' }]),
+      1,
     );
   });
 });

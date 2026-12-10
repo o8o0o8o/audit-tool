@@ -66,11 +66,13 @@ export function isChallengeResponse(status: number | null | undefined, headers: 
 }
 
 /**
- * Markers only a bot-protection page itself carries (challenge scripts, challenge titles, captcha
- * frames). Safe on a 2xx page: a real page does not ship them.
+ * Markers only a bot-protection page itself carries (challenge scripts, challenge titles such as
+ * Cloudflare's "Just a moment...", Imperva's "Pardon Our Interruption" or DDoS-Guard's, captcha
+ * frames). Safe on a 2xx page: a real page does not ship them. Phrases count here only as the
+ * whole page title.
  */
 const CHALLENGE_MARKERS =
-  /_cf_chl_opt|cf-browser-verification|<title>\s*just a moment\.\.\.\s*<\/title>|<title>\s*client challenge\s*<\/title>|\/_fs-ch-[a-z0-9]+\/|px-captcha|captcha-delivery\.com|incapsula incident id/i;
+  /_cf_chl_opt|cf-browser-verification|<title>\s*just a moment\.\.\.\s*<\/title>|<title>\s*client challenge\s*<\/title>|<title>\s*pardon our interruption\s*<\/title>|<title>\s*ddos-guard\s*<\/title>|<title>\s*checking your browser(?:\.{3}| before accessing[^<]{0,80})?\s*<\/title>|\/_fs-ch-[a-z0-9]+\/|px-captcha|captcha-delivery\.com|incapsula incident id/i;
 /**
  * Phrases a challenge page shows, but which a real page can also contain (a PerimeterX sensor
  * script, an "Are you a robot?" form field, a "Protected by DDoS-Guard" footer, an article about

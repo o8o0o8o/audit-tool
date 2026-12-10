@@ -28,6 +28,29 @@ export const isBlockedStatus = (status: unknown): boolean =>
 export const wasRead = (p: { status?: number | null; redirectOnly?: boolean }): boolean =>
   !p.redirectOnly && typeof p.status === 'number' && p.status >= 200 && p.status < 300;
 
+/**
+ * Site probes whose `skipped` status can mean the site refused them. Only these count toward
+ * `probesBlocked`, and only when the probe marked itself `blocked`: a note's wording, a probe left
+ * out in passive / public mode, or an unread site text file (a static host answering 403 for every
+ * missing file) never makes a scan partial.
+ */
+export const REFUSABLE_PROBE_IDS: ReadonlySet<string> = new Set(['exposed-files']);
+/** Runs made before probes carried `blocked` said so only in the exposed-files note. */
+const LEGACY_REFUSED_NOTE = /^probes blocked by the server/i;
+
+/** How many site probes the site refused. */
+export function countRefusedProbes(
+  checks: ReadonlyArray<{ id?: unknown; status?: unknown; note?: unknown; blocked?: unknown }>,
+): number {
+  return checks.filter(
+    (c) =>
+      c.status === 'skipped' &&
+      typeof c.id === 'string' &&
+      REFUSABLE_PROBE_IDS.has(c.id) &&
+      (c.blocked === true || LEGACY_REFUSED_NOTE.test(String(c.note ?? ''))),
+  ).length;
+}
+
 export interface ScanQualityInput {
   /** The URL that must be readable: the homepage, or the page of a single-page audit. */
   keyUrl: string;

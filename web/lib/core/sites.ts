@@ -74,18 +74,22 @@ export async function findOrCreateSite(
   return { id: row!.id, host: row!.host, registrableDomain: row!.registrableDomain };
 }
 
+/**
+ * The site of a host: the site whose own host it is, else the site it is an alias of. A site's own
+ * row comes first, so an alias can never shadow a site that exists in its own right.
+ */
 export async function findSiteByHost(db: Db, host: string) {
+  const [row] = await db
+    .select({ id: sites.id, host: sites.host, registrableDomain: sites.registrableDomain })
+    .from(sites)
+    .where(eq(sites.host, host));
+  if (row) return row;
   const [alias] = await db
     .select({ id: sites.id, host: sites.host, registrableDomain: sites.registrableDomain })
     .from(siteAliases)
     .innerJoin(sites, eq(sites.id, siteAliases.siteId))
     .where(eq(siteAliases.host, host));
-  if (alias) return alias;
-  const [row] = await db
-    .select({ id: sites.id, host: sites.host, registrableDomain: sites.registrableDomain })
-    .from(sites)
-    .where(eq(sites.host, host));
-  return row ?? null;
+  return alias ?? null;
 }
 
 /**
@@ -104,16 +108,26 @@ export async function resolveSites(db: Db, domain: string) {
     .orderBy(sql`(${sites.host} = ${reg}) desc`, sql`(${sites.host} = ${'www.' + reg}) desc`, asc(sites.firstSeenAt));
 }
 
+/**
+ * Records `host` as an alias of a site. An alias is only ever added: one that exists is never
+ * pointed at another site, and a host that is a site of its own never becomes an alias of another.
+ * So whoever can make an audit redirect cannot move a site's audits and results under their own.
+ * Returns whether the alias was added.
+ */
 export async function addAlias(
   db: Db,
   host: string,
   siteId: string,
   reason: 'redirect' | 'www' | 'manual',
-): Promise<void> {
-  await db
+): Promise<boolean> {
+  const [own] = await db.select({ id: sites.id }).from(sites).where(eq(sites.host, host));
+  if (own) return false;
+  const added = await db
     .insert(siteAliases)
     .values({ host, siteId, reason })
-    .onConflictDoUpdate({ target: siteAliases.host, set: { siteId, reason } });
+    .onConflictDoNothing({ target: siteAliases.host })
+    .returning({ host: siteAliases.host });
+  return added.length > 0;
 }
 
 export async function listAliases(db: Db, siteId: string): Promise<string[]> {

@@ -92,7 +92,7 @@ export async function login(
       const usable = admin && !admin.disabledAt ? admin : null;
       if (verifyPassword(input.password, usable?.passwordHash ?? NO_ADMIN_HASH) && usable) {
         await tx.update(admins).set({ lastLoginAt: now }).where(eq(admins.id, usable.id));
-        return { admin: usable.id, email: usable.email };
+        return { admin: usable.id, email: usable.email, pw: passwordMark(usable.passwordHash, cfg.sessionSecret) };
       }
     } else {
       const [anyAdmin] = await tx.select({ id: admins.id }).from(admins).limit(1);
@@ -111,17 +111,42 @@ export async function login(
   return signToken('session', { sub: 'internal', ...outcome }, cfg.sessionSecret, SESSION_TTL_SECONDS, now.getTime());
 }
 
+/**
+ * Names the password a session was opened with, without revealing anything about it: a new password
+ * (a new salt, even for the same text) gives another mark, so sessions opened before the change end.
+ */
+export function passwordMark(passwordHash: string, sessionSecret: string): string {
+  return sha256Hex(`session-password:${sessionSecret}:${passwordHash}`).slice(0, 24);
+}
+
+type SessionClaims = {
+  sub: string;
+  admin?: string;
+  email?: string;
+  /** `passwordMark` of the admin's password at login. */
+  pw?: string;
+};
+
+function sessionClaims(cookie: string | undefined, sessionSecret: string, nowMs: number): SessionClaims | null {
+  if (!cookie) return null;
+  const claims = verifyToken<SessionClaims>('session', cookie, sessionSecret, nowMs);
+  return claims?.sub === 'internal' ? claims : null;
+}
+
+function principalOf(claims: SessionClaims): Principal {
+  return claims.admin && claims.email
+    ? { kind: 'internal', label: `admin:${claims.email}`, adminId: claims.admin }
+    : { kind: 'internal', label: 'internal' };
+}
+
+/** The principal a cookie names, from its signature alone. Requests use `activeSessionPrincipal`. */
 export function sessionPrincipal(
   cookie: string | undefined,
   sessionSecret: string,
   nowMs = Date.now(),
 ): Principal | null {
-  if (!cookie) return null;
-  const claims = verifyToken<{ sub: string; admin?: string; email?: string }>('session', cookie, sessionSecret, nowMs);
-  if (claims?.sub !== 'internal') return null;
-  return claims.admin && claims.email
-    ? { kind: 'internal', label: `admin:${claims.email}`, adminId: claims.admin }
-    : { kind: 'internal', label: 'internal' };
+  const claims = sessionClaims(cookie, sessionSecret, nowMs);
+  return claims ? principalOf(claims) : null;
 }
 
 const revokedBucket = (cookie: string) => `session:revoked:${sha256Hex(cookie).slice(0, 40)}`;
@@ -134,17 +159,35 @@ export async function revokeSession(db: Db, cookie: string | undefined, now = ne
   if (cookie) await recordRate(db, revokedBucket(cookie), now);
 }
 
-/** The session behind a cookie, unless it is invalid, expired or was logged out. */
+/**
+ * The session behind a cookie, unless it is invalid, expired or was logged out, or its person can no
+ * longer log in: the admin was disabled or removed, or their password changed since the login. A
+ * session of the shared password ends once the first admin exists, as that password then no longer
+ * logs in.
+ */
 export async function activeSessionPrincipal(
   db: Db,
   cookie: string | undefined,
   sessionSecret: string,
   now = new Date(),
 ): Promise<Principal | null> {
-  const principal = sessionPrincipal(cookie, sessionSecret, now.getTime());
-  if (!principal || !cookie) return null;
+  const claims = sessionClaims(cookie, sessionSecret, now.getTime());
+  if (!claims || !cookie) return null;
   const revoked = await countRate(db, revokedBucket(cookie), SESSION_TTL_SECONDS * 1000, now);
-  return revoked > 0 ? null : principal;
+  if (revoked > 0) return null;
+  const principal = principalOf(claims);
+  if (principal.kind === 'internal' && principal.adminId) {
+    const [admin] = await db
+      .select({ disabledAt: admins.disabledAt, passwordHash: admins.passwordHash })
+      .from(admins)
+      .where(eq(admins.id, principal.adminId));
+    if (!admin || admin.disabledAt) return null;
+    if (claims.pw !== passwordMark(admin.passwordHash, sessionSecret)) return null;
+  } else {
+    const [anyAdmin] = await db.select({ id: admins.id }).from(admins).limit(1);
+    if (anyAdmin) return null;
+  }
+  return principal;
 }
 
 // ── API keys ────────────────────────────────────────────────────────────────

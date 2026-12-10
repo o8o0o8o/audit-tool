@@ -57,9 +57,14 @@ export async function reportTokenTarget(
 /** Kinds a report link never serves: raw run data and gate evidence stay behind the API. */
 const NOT_SERVED = new Set(['raw_archive', 'gate_evidence', 'model', 'other']);
 
+/** Is this kind of file ever served by a report link? Raw run data and gate evidence never are. */
+export function kindServedByReportLink(kind: string): boolean {
+  return !NOT_SERVED.has(kind);
+}
+
 /** May a report link serve this file now? Not a hidden kind, not past its expiry. */
 export function servedByReportLink(art: { kind: string; expiresAt: Date | null }, nowMs = Date.now()): boolean {
-  return !NOT_SERVED.has(art.kind) && (!art.expiresAt || art.expiresAt.getTime() > nowMs);
+  return kindServedByReportLink(art.kind) && (!art.expiresAt || art.expiresAt.getTime() > nowMs);
 }
 
 /** Report tokens are made only after checking the caller (§7). */

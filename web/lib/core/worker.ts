@@ -274,18 +274,25 @@ export async function issueWorkerUpload(files: FileStore, s: WorkerSession, area
 
 /**
  * Asked by the worker when the homepage lands on another registrable domain, before it loads
- * anything else. Allowed: the host becomes an alias of the site (reason `redirect`).
+ * anything else. Allowed: the host becomes an alias of the site (reason `redirect`), unless the
+ * audit came from the public site (anyone can point a domain of theirs at someone else's), or the
+ * host already is a site or an alias (`addAlias` never takes one over).
  */
 export async function workerGuard(db: Db, s: WorkerSession, rawHost: unknown) {
   const host = z.string().min(1).max(253).parse(rawHost).toLowerCase();
   const result = await checkGuard(db, host);
   if (result.allowed) {
     const [audit] = await db
-      .select({ siteId: audits.siteId, host: sites.host })
+      .select({ siteId: audits.siteId, host: sites.host, source: audits.source })
       .from(audits)
       .innerJoin(sites, eq(sites.id, audits.siteId))
       .where(eq(audits.id, s.auditId));
-    if (audit && audit.host !== host && registrableDomainOf(host) !== registrableDomainOf(audit.host)) {
+    if (
+      audit &&
+      audit.source !== 'public' &&
+      audit.host !== host &&
+      registrableDomainOf(host) !== registrableDomainOf(audit.host)
+    ) {
       await addAlias(db, host, audit.siteId, 'redirect');
     }
   }

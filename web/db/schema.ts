@@ -85,7 +85,13 @@ export const siteAliases = pgTable(
 
 // ── Audits ──────────────────────────────────────────────────────────────────
 
+/** The statuses the `audits_active` unique index covers. */
 export const ACTIVE_AUDIT_STATUSES = ['queued', 'dispatched', 'running', 'built', 'loading'] as const;
+/**
+ * Every status before the end. `stalled` is in progress too: the reaper requeues it on its next pass,
+ * so it still counts as open work and as the audit a second start of the same site returns.
+ */
+export const IN_PROGRESS_AUDIT_STATUSES = [...ACTIVE_AUDIT_STATUSES, 'stalled'] as const;
 export const AUDIT_STATUSES = [...ACTIVE_AUDIT_STATUSES, 'succeeded', 'failed', 'cancelled', 'stalled'] as const;
 export type AuditStatus = (typeof AUDIT_STATUSES)[number];
 

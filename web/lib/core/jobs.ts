@@ -113,6 +113,9 @@ export async function dispatchJobs(db: Db, platform: Pick<Platform, 'dispatcher'
   await reapJobs(db, platform.dispatcher);
   for (let i = 0; i < max; i++) {
     const picked = await db.transaction(async (tx) => {
+      // One dispatcher at a time (the cron and a worker's follow-up can overlap), so the count of
+      // busy jobs is still true when the picked one is marked dispatched and the cap holds.
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext('platform:jobs'))`);
       const busy = await tx
         .select({ n: sql<number>`count(*)::int` })
         .from(jobs)
@@ -244,27 +247,38 @@ export async function finishJob(
       error: z.string().nullish(),
     })
     .parse(raw);
-  if (input.status === 'done' && input.artifact) {
-    if (!input.artifact.key.startsWith(`audits/${s.auditId}/`))
-      throw new CoreError('invalid_input', 'artifact outside the audit');
-    const [audit] = await db.select({ source: audits.source }).from(audits).where(eq(audits.id, s.auditId));
-    const kind = PDF_SOURCES[s.kind].pdf;
-    await db.insert(artifacts).values({
-      auditId: s.auditId,
-      kind,
-      blobKey: input.artifact.key,
-      bytes: input.artifact.bytes,
-      sha256: input.artifact.sha256,
-      createdAt: now,
-      expiresAt: artifactExpiry(kind, audit?.source ?? 'api', now),
-    });
-  }
-  await db
-    .update(jobs)
-    .set({ status: input.status === 'done' && input.artifact ? 'done' : 'failed', finishedAt: now })
-    .where(and(eq(jobs.id, s.jobId), eq(jobs.status, 'running')));
-  if (input.status === 'done') await hooks.onPdfReady?.(s.jobId);
-  return { status: input.status };
+  const pdf = input.status === 'done' ? input.artifact : null;
+  if (pdf && !pdf.key.startsWith(`audits/${s.auditId}/`))
+    throw new CoreError('invalid_input', 'artifact outside the audit');
+  const ready = pdf ? 'done' : 'failed';
+  // The job ends and its PDF is recorded together, and only while the job is still running: a job
+  // the reaper already ended or requeued gets no file and sends no `pdf.ready`.
+  const ended = await db.transaction(async (tx) => {
+    const done = await tx
+      .update(jobs)
+      .set({ status: ready, finishedAt: now })
+      .where(and(eq(jobs.id, s.jobId), eq(jobs.status, 'running')))
+      .returning({ id: jobs.id });
+    if (!done.length) return false;
+    if (pdf) {
+      const [audit] = await tx.select({ source: audits.source }).from(audits).where(eq(audits.id, s.auditId));
+      const kind = PDF_SOURCES[s.kind].pdf;
+      await tx.insert(artifacts).values({
+        auditId: s.auditId,
+        kind,
+        blobKey: pdf.key,
+        bytes: pdf.bytes,
+        sha256: pdf.sha256,
+        createdAt: now,
+        expiresAt: artifactExpiry(kind, audit?.source ?? 'api', now),
+      });
+    }
+    return true;
+  });
+  if (!ended) throw new CoreError('stale_attempt', 'job has ended');
+  // `pdf.ready` only for a PDF that was stored: a `done` report without a file is a failed job.
+  if (ready === 'done') await hooks.onPdfReady?.(s.jobId);
+  return { status: ready };
 }
 
 /** The job worker reads only its audit's files. */

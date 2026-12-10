@@ -7,6 +7,9 @@ import { confidentLanguage } from '../../utils/language-confidence';
 import { extractDetails, extractSummary } from '../data-processor';
 import type { PageInfo, ReportSectionData, AnalysisDetail } from '../../types';
 import { pageStatus } from '../../utils/page-status';
+import { csvCellSource } from '../../utils/csv';
+import { isLoadedHtmlPage, loadedPageMetric } from '../../utils/page-counts';
+import { statAvg } from '../../utils';
 
 /**
  * Safely stringify JSON for embedding in script tags
@@ -41,21 +44,20 @@ function calculateChartData(jsonData: Record<string, unknown>) {
     .sort((a, b) => b.count - a.count)
     .slice(0, 10);
 
-  // Pre-calculate performance averages
+  // Pre-calculate performance averages: loaded HTML pages only, and a page without the metric
+  // is left out (never a 0). No value at all → null (a gap in the chart).
   const pagesArray = Object.values(pages) as PageInfo[];
-  const pagesWithPerf = pagesArray.filter((p: PageInfo) => p.TTFB ?? p.LCP ?? p.CLS);
-  const avgTTFB =
-    pagesWithPerf.length > 0
-      ? Math.round(pagesWithPerf.reduce((sum: number, p: PageInfo) => sum + (p.TTFB ?? 0), 0) / pagesWithPerf.length)
-      : 0;
-  const avgLCP =
-    pagesWithPerf.length > 0
-      ? Math.round(pagesWithPerf.reduce((sum: number, p: PageInfo) => sum + (p.LCP ?? 0), 0) / pagesWithPerf.length)
-      : 0;
-  const avgCLS =
-    pagesWithPerf.length > 0
-      ? (pagesWithPerf.reduce((sum: number, p: PageInfo) => sum + (p.CLS ?? 0), 0) / pagesWithPerf.length).toFixed(3)
-      : 0;
+  const ttfbValues = loadedPageMetric(pagesArray, (p) => p.TTFB);
+  const lcpValues = loadedPageMetric(pagesArray, (p) => p.LCP);
+  const clsValues = loadedPageMetric(pagesArray, (p) => p.CLS, true);
+  const mean = (values: number[]) => (values.length > 0 ? statAvg(values) : null);
+  const avgTTFBRaw = mean(ttfbValues);
+  const avgLCPRaw = mean(lcpValues);
+  const avgCLSRaw = mean(clsValues);
+  const avgTTFB = avgTTFBRaw === null ? null : Math.round(avgTTFBRaw);
+  const avgLCP = avgLCPRaw === null ? null : Math.round(avgLCPRaw);
+  const avgCLS = avgCLSRaw === null ? null : Number(avgCLSRaw.toFixed(3));
+  const hasPerfData = ttfbValues.length + lcpValues.length + clsValues.length > 0;
 
   // Pre-calculate status code distribution
   const statusCodes: Record<string, number> = {};
@@ -87,8 +89,11 @@ function calculateChartData(jsonData: Record<string, unknown>) {
     'Long (600-1000)': 0,
     'Comprehensive (1000+)': 0,
   };
+  // Loaded HTML pages with a word count only: a redirect, an error page or a file has no content
+  // to bucket and is not a "thin" page.
   pagesArray.forEach((page: PageInfo) => {
-    const wordCount = page.contentQuality?.wordCount ?? 0;
+    const wordCount = page.contentQuality?.wordCount;
+    if (!isLoadedHtmlPage(page) || typeof wordCount !== 'number' || !Number.isFinite(wordCount)) return;
     if (wordCount < 100) wordCountBuckets['Thin (0-100)']++;
     else if (wordCount < 300) wordCountBuckets['Short (100-300)']++;
     else if (wordCount < 600) wordCountBuckets['Medium (300-600)']++;
@@ -207,8 +212,8 @@ function calculateChartData(jsonData: Record<string, unknown>) {
     performance: {
       avgTTFB,
       avgLCP,
-      avgCLS: parseFloat(avgCLS as string),
-      hasData: pagesWithPerf.length > 0,
+      avgCLS,
+      hasData: hasPerfData,
     },
     statusCodes,
     wordCountBuckets,
@@ -308,13 +313,15 @@ function getScripts(data: ReportSectionData) {
   const originLabel = isComparison ? data.comparison!.originDomainName : '';
   const compareLabel = isComparison ? data.comparison!.compareDomainName : '';
 
-  // Extract details with limited examples for modal popups (max 100 per issue)
-  const detailsForModals: Record<string, { severity: string; examples: string[] }> = {};
+  // Extract details with limited examples for modal popups (max 100 per issue). `count` is the
+  // number of affected pages, which the stored examples (capped) can fall short of.
+  const detailsForModals: Record<string, { severity: string; count: number; examples: string[] }> = {};
   const details = (jsonData.analysis as Record<string, unknown>)?.details ?? {};
   for (const [issue, data] of Object.entries(details as Record<string, unknown>)) {
     const d = data as AnalysisDetail;
     detailsForModals[issue] = {
       severity: d.severity || 'MEDIUM',
+      count: d.count ?? d.examples?.length ?? 0,
       examples: (d.examples || []).slice(0, 100),
     };
   }
@@ -1243,7 +1250,7 @@ ${noScore ? '' : `        'Security Score': {
           if (performanceCtx && chartData.performance.hasData) {
               const perfDatasets = [{
                   label: isComparison ? originLabel : 'Average Value',
-                  data: [chartData.performance.avgTTFB, chartData.performance.avgLCP, (chartData.performance.avgCLS * 100).toFixed(1)],
+                  data: [chartData.performance.avgTTFB, chartData.performance.avgLCP, chartData.performance.avgCLS === null ? null : (chartData.performance.avgCLS * 100).toFixed(1)],
                   backgroundColor: isComparison ? 'rgba(59, 130, 246, 0.7)' : ['#8b5cf6', '#ec4899', '#14b8a6'],
                   borderColor: isComparison ? '#2563eb' : ['#7c3aed', '#db2777', '#0d9488'],
                   borderWidth: 2
@@ -1251,7 +1258,7 @@ ${noScore ? '' : `        'Security Score': {
               if (isComparison && compareChartData && compareChartData.performance.hasData) {
                   perfDatasets.push({
                       label: compareLabel,
-                      data: [compareChartData.performance.avgTTFB, compareChartData.performance.avgLCP, (compareChartData.performance.avgCLS * 100).toFixed(1)],
+                      data: [compareChartData.performance.avgTTFB, compareChartData.performance.avgLCP, compareChartData.performance.avgCLS === null ? null : (compareChartData.performance.avgCLS * 100).toFixed(1)],
                       backgroundColor: 'rgba(249, 115, 22, 0.7)',
                       borderColor: '#ea580c',
                       borderWidth: 2
@@ -1616,22 +1623,20 @@ ${noScore ? '' : `        'Security Score': {
           });
       })();
 
-      // CSV Export Functionality
+      // CSV Export Functionality: the same cell rules as generateCSV.ts (lib/utils/csv.ts)
+      ${csvCellSource()}
       function escapeCSV(value) {
-          if (value === null || value === undefined) return '';
-          const str = String(value);
-          if (str.includes(',') || str.includes('"') || str.includes('\\n')) {
-              return '"' + str.replace(/"/g, '""') + '"';
-          }
-          return str;
+          return csvCell(value);
+      }
+
+      // Second minus first, as on screen; empty when either side has no number.
+      function csvDelta(first, second) {
+          return typeof first === 'number' && typeof second === 'number' && isFinite(first) && isFinite(second) ? second - first : '';
       }
 
       // A score the run did not measure is absent: "not measured", and no delta, never 0.
       function scoreCell(value) {
           return typeof value === 'number' ? value : 'not measured';
-      }
-      function scoreDelta(a, b) {
-          return typeof a === 'number' && typeof b === 'number' ? a - b : '';
       }
 
       function downloadCSV(filename, content) {
@@ -1681,11 +1686,11 @@ ${noScore ? '' : `        'Security Score': {
               const rows = [['Issue', 'Severity', 'Affected Pages', 'Example URLs']];
 
               Object.entries(details).forEach(([issue, data]) => {
-                  const examples = (data.examples || []).slice(0, 5).join('; ');
+                  const examples = (data.examples || []).slice(0, 5).map(csvText).join('; ');
                   rows.push([
                       issue,
                       data.severity || '',
-                      data.examples?.length || 0,
+                      data.count ?? data.examples?.length ?? 0,
                       examples
                   ].map(escapeCSV));
               });
@@ -1724,7 +1729,7 @@ ${noScore ? '' : `        'Security Score': {
               const quickWins = summaryData.quickWins || [];
 
               quickWins.forEach((win, index) => {
-                  const examples = (win.examples || []).slice(0, 3).join('; ');
+                  const examples = (win.examples || []).slice(0, 3).map(csvText).join('; ');
                   rows.push([
                       index + 1,
                       win.issue || '',
@@ -1741,29 +1746,36 @@ ${noScore ? '' : `        'Security Score': {
           else if (type === 'summary') {
               filename = '${domainName}_summary.csv';
               if (isComparison && compareSummaryData) {
+                  // Delta = compare minus origin, the direction the report shows on screen; a value
+                  // missing on either side gives an empty cell and no delta.
+                  const pair = (label, a, b) => [label, a ?? '', b ?? '', csvDelta(a, b)];
+                  // A score not measured on a side reads "not measured", never 0.
+                  const scorePair = (label, a, b) => [label, scoreCell(a), scoreCell(b), csvDelta(a, b)];
                   const rows = [
-                      ['Metric', originLabel, compareLabel, 'Delta'],
-                      ${noScore ? '' : "['Overall SEO Score', scoreCell(summaryData.overallScore), scoreCell(compareSummaryData.overallScore), scoreDelta(summaryData.overallScore, compareSummaryData.overallScore)],"}
-                      ['Total Issues', summaryData.totalIssues || 0, compareSummaryData.totalIssues || 0, (summaryData.totalIssues || 0) - (compareSummaryData.totalIssues || 0)],
-                      ['Critical Issues', summaryData.criticalCount || 0, compareSummaryData.criticalCount || 0, (summaryData.criticalCount || 0) - (compareSummaryData.criticalCount || 0)],
-                      ['High Issues', summaryData.highCount || 0, compareSummaryData.highCount || 0, (summaryData.highCount || 0) - (compareSummaryData.highCount || 0)],
-                      ['Medium Issues', summaryData.mediumCount || 0, compareSummaryData.mediumCount || 0, (summaryData.mediumCount || 0) - (compareSummaryData.mediumCount || 0)],
-                      ['Low Issues', summaryData.lowCount || 0, compareSummaryData.lowCount || 0, (summaryData.lowCount || 0) - (compareSummaryData.lowCount || 0)],
-                      ['Pass Rate (%)', summaryData.passRate || 0, compareSummaryData.passRate || 0, (summaryData.passRate || 0) - (compareSummaryData.passRate || 0)],
-                      ['Total Pages', pagesExportData.length, comparePagesExportData ? comparePagesExportData.length : 0, '']
+                      ['Metric', originLabel, compareLabel, 'Delta (' + compareLabel + ' minus ' + originLabel + ')'],
+                      ${noScore ? '' : "scorePair('Overall score', summaryData.overallScore, compareSummaryData.overallScore),"}
+                      pair('Total Issues', summaryData.totalIssues, compareSummaryData.totalIssues),
+                      pair('Critical Issues', summaryData.criticalCount, compareSummaryData.criticalCount),
+                      pair('High Issues', summaryData.highCount, compareSummaryData.highCount),
+                      pair('Medium Issues', summaryData.mediumCount, compareSummaryData.mediumCount),
+                      pair('Low Issues', summaryData.lowCount, compareSummaryData.lowCount),
+                      pair('Pass Rate (%)', summaryData.passRate, compareSummaryData.passRate),
+                      ['Total Pages', pagesExportData.length, comparePagesExportData ? comparePagesExportData.length : '', '']
                   ];
                   if (summaryData.categoryScores) {
-                      const cs = compareSummaryData.categoryScores || {};
                       const os = summaryData.categoryScores;
-                      [['SEO Score', 'seo'], ['Performance Score', 'performance'], ['Accessibility Score', 'accessibility'], ['Security Score', 'security'], ['Technical Score', 'technical']].forEach(function(c) {
-                          rows.push([c[0], scoreCell(os[c[1]]), scoreCell(cs[c[1]]), scoreDelta(os[c[1]], cs[c[1]])]);
-                      });
+                      const cs = compareSummaryData.categoryScores || {};
+                      rows.push(scorePair('SEO Score', os.seo, cs.seo));
+                      rows.push(scorePair('Performance Score', os.performance, cs.performance));
+                      rows.push(scorePair('Accessibility Score', os.accessibility, cs.accessibility));
+                      rows.push(scorePair('Security Score', os.security, cs.security));
+                      rows.push(scorePair('Technical Score', os.technical, cs.technical));
                   }
                   content = rows.map(row => row.map(escapeCSV).join(',')).join('\\n');
               } else {
                   const rows = [
                       ['Metric', 'Value'],
-                      ${noScore ? '' : "['Overall SEO Score', scoreCell(summaryData.overallScore)],"}
+                      ${noScore ? '' : "['Overall score', scoreCell(summaryData.overallScore)],"}
                       ['Total Issues', summaryData.totalIssues || 0],
                       ['Critical Issues', summaryData.criticalCount || 0],
                       ['High Issues', summaryData.highCount || 0],
@@ -1895,13 +1907,13 @@ ${noScore ? '' : `        'Security Score': {
 
           Object.entries(details).forEach(([issue, data]) => {
               const severity = data.severity || 'medium';
-              const affectedCount = data.examples?.length || 0;
+              const affectedCount = data.count ?? data.examples?.length ?? 0;
 
               // Apply filters
               if (!selectedSeverities.includes(severity)) return;
               if (affectedCount < minPages) return;
 
-              const examples = (data.examples || []).slice(0, 5).join('; ');
+              const examples = (data.examples || []).slice(0, 5).map(csvText).join('; ');
               rows.push([
                   issue,
                   severity,

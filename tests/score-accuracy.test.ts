@@ -106,7 +106,7 @@ void describe('a category with nothing measured has no score', () => {
     const csv = generateSummaryCSV({
       analysis: { summary: { totalIssues: 1, categoryScores: { seo: 80 } } },
     } as unknown as Parameters<typeof generateSummaryCSV>[0]);
-    assert.match(csv, /Overall SEO Score,not measured/);
+    assert.match(csv, /Overall score,not measured/);
     assert.match(csv, /Grade,not measured/);
     assert.match(csv, /SEO Score,80/);
     assert.match(csv, /Accessibility Score,not measured/);
@@ -357,7 +357,7 @@ void describe('History in the full report', () => {
     writeRun(RUNS[0], 40);
     writeRun(RUNS[2], 90);
     writeHistory([snapshot(RUNS[0], 40), snapshot(RUNS[1], 50), snapshot(RUNS[2], 90)]);
-    const data = ReportDataProcessor.loadHistory('example.com', RUNS[1])!;
+    const data = ReportDataProcessor.loadHistory('example.com', { runTimestamp: RUNS[1], settings: null })!;
     assert.equal(data.previousAudit?.runTimestamp, RUNS[0]);
     assert.equal(data.currentSnapshot?.runTimestamp, RUNS[1]);
     assert.deepEqual(data.trendData?.scores, [40, 50], 'the trend stops at the rendered run');
@@ -368,9 +368,9 @@ void describe('History in the full report', () => {
 
   void it('a run that has no snapshot gets no history; a history without run links falls back to the newest two', () => {
     writeHistory([snapshot(RUNS[0], 40), snapshot(RUNS[1], 50)]);
-    assert.equal(ReportDataProcessor.loadHistory('example.com', '2026-12-09_10-00-00'), null);
+    assert.equal(ReportDataProcessor.loadHistory('example.com', { runTimestamp: '2026-12-09_10-00-00', settings: null }), null);
     writeHistory([snapshot(null, 40), snapshot(null, 50)]);
-    assert.equal(ReportDataProcessor.loadHistory('example.com', RUNS[1])?.previousAudit?.summary.overallScore, 40);
+    assert.equal(ReportDataProcessor.loadHistory('example.com', { runTimestamp: RUNS[1], settings: null })?.previousAudit?.summary.overallScore, 40);
   });
 
   void it('with a findings filter, compares no scores or issue counts with unfiltered history', () => {

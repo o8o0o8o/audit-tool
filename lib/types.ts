@@ -3,6 +3,7 @@
  * Shared interfaces used across all modules
  */
 
+import type { RunSettings } from './scoring/run-settings';
 import type { SiteHints } from './analyzers/site-checks/crawl-hints';
 import type { TagRuntimeInfo } from './analyzers/analytics/tag-runtime-analyzer';
 
@@ -1648,6 +1649,8 @@ export interface ReportSectionData {
   previousAudit?: AuditSnapshot | null;
   /** False when this audit and the previous one were scored by different scoring rules. */
   scoresComparable?: boolean;
+  /** Settings of the run this report shows (`lib/scoring/run-settings.ts`). */
+  runSettings?: RunSettings;
   /**
    * True when a findings filter (--checks, a role preset) rescored this report from part of the
    * findings: earlier audits counted every finding, so History compares no scores or issue counts.
@@ -1917,6 +1920,10 @@ export interface AuditSnapshot {
   quickWins: Array<{ issue: string; affectedPages: number; severity: SeverityLevel }>;
   /** url → contentHash, for the diff classifier's "site changed" signal. */
   pageHashes?: Record<string, string>;
+  /** Version of the scoring rules (`lib/scoring/scoring-version.ts`); absent on the oldest snapshots. */
+  scoringVersion?: number;
+  /** Settings the run used (`lib/scoring/run-settings.ts`); absent on snapshots saved before they were recorded. */
+  settings?: RunSettings;
 }
 
 export interface AuditHistory {

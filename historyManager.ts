@@ -22,9 +22,46 @@ import { sanitizeDomainName } from './validators';
 import { statAvg, statPercentile } from './lib/utils';
 import { slugifyFinding, isVolatileFinding } from './lib/utils/finding-id';
 import { SCORES_NOT_COMPARABLE_NOTE, SCORING_VERSION, scoresComparable } from './lib/scoring/scoring-version';
+import {
+  SETTINGS_UNKNOWN_NOTE,
+  compareRunSettings,
+  differentSettingsNote,
+  pageCapNote,
+  runSettingsOf,
+  settingsDifferences,
+  snapshotSettings,
+  type RunSettings,
+} from './lib/scoring/run-settings';
+import { CRAWL_SETTINGS } from './lib/constants';
 
-/** A comparison that also says whether the two audits' scores may be compared at all. */
-export type ScoredComparison = AuditComparison & { scoresComparable: boolean; scoresNote?: string };
+/**
+ * A snapshot saved before run settings were recorded (no `settings`) stored an issue's example
+ * count, capped at MAX_EXAMPLES_PER_ISSUE, as its page count: at the cap it is only a lower bound.
+ */
+function countIsLowerBound(snapshot: AuditSnapshot, count: number): boolean {
+  return !snapshot.settings && count >= CRAWL_SETTINGS.MAX_EXAMPLES_PER_ISSUE;
+}
+
+/**
+ * True when two counts cannot be told apart because one is an old capped lower bound that the
+ * other does not fall below: no "Reduced" / "Increased" line for them.
+ */
+function countsUnknownChange(oldLowerBound: boolean, oldCount: number, newLowerBound: boolean, newCount: number): boolean {
+  const cap = CRAWL_SETTINGS.MAX_EXAMPLES_PER_ISSUE;
+  return (oldLowerBound && newCount >= cap) || (newLowerBound && oldCount >= cap);
+}
+
+/**
+ * A comparison that also says whether the two audits may be compared at all: `scoresComparable`
+ * (same scoring rules and same settings) and `settingsComparable` (same run settings).
+ * `settingsNote` says when settings differ, or when one audit did not record them.
+ */
+export type ScoredComparison = AuditComparison & {
+  scoresComparable: boolean;
+  scoresNote?: string;
+  settingsComparable: boolean;
+  settingsNote?: string;
+};
 
 /**
  * Audit History Manager
@@ -180,15 +217,21 @@ class HistoryManager {
     }
   }
 
+  /**
+   * Saves the run's snapshot. One run has one snapshot: a run that is saved again (a restart
+   * with `--proceed` after the history was written) replaces its snapshot instead of adding one.
+   */
   addAuditSnapshot(auditData: Partial<AuditResults>, runTimestamp: string | null = null) {
     const history = this.loadHistory();
 
-    const snapshot = {
+    const snapshot: AuditSnapshot = {
       timestamp: new Date().toISOString(),
       date: new Date().toLocaleDateString(),
       runTimestamp: runTimestamp ?? null, // Link to run directory
       // Scores from different scoring rules are never subtracted (see compareAudits).
       scoringVersion: SCORING_VERSION,
+      // Runs with different settings are never compared (see compareAudits, generateTrendData).
+      settings: runSettingsOf(auditData),
       summary: {
         // No score (no page loaded) is stored as null, never 0: a 0 would chart as a collapse.
         overallScore: auditData.analysis?.summary?.overallScore ?? null,
@@ -215,10 +258,16 @@ class HistoryManager {
       pageHashes: this.#extractPageHashes(auditData),
     };
 
-    history.audits.push(snapshot);
+    const existing = runTimestamp ? history.audits.findIndex((a) => a.runTimestamp === runTimestamp) : -1;
+    if (existing >= 0) history.audits[existing] = snapshot;
+    else history.audits.push(snapshot);
     this.saveHistory(history);
 
-    console.log(`\n📊 Saved audit snapshot to history (${history.audits.length} audit(s) total)`);
+    console.log(
+      existing >= 0
+        ? `\n📊 Updated this run's snapshot in history (${history.audits.length} audit(s) total)`
+        : `\n📊 Saved audit snapshot to history (${history.audits.length} audit(s) total)`,
+    );
 
     return snapshot;
   }
@@ -228,9 +277,11 @@ class HistoryManager {
     const summary: Record<string, IssueSummary> = {};
 
     Object.entries(details).forEach(([issue, data]) => {
+      // `count` is the number of affected pages; the stored examples are capped
+      // (MAX_EXAMPLES_PER_ISSUE), so their length is only a fallback for old data.
       summary[issue] = {
         severity: data.severity,
-        count: data.examples?.length ?? 0,
+        count: data.count ?? data.examples?.length ?? 0,
       };
     });
 
@@ -315,8 +366,24 @@ class HistoryManager {
    * is 0 and `categoryDeltas` is empty. Issue counts and metrics are compared as usual. When either
    * audit had no overall score (no page loaded), `scoreChange` is null; a category measured in only
    * one of them has no delta.
+   *
+   * When the two runs used different settings (`lib/scoring/run-settings.ts`), nothing is
+   * compared: `settingsComparable` is false, `settingsNote` (also `scoresNote`) names the
+   * settings, every delta is 0 or absent and there are no fixed, new, improved or regressed
+   * issues. A snapshot saved before settings were recorded is compared, with `settingsNote`
+   * saying so.
    */
   compareAudits(oldAudit: AuditSnapshot, newAudit: AuditSnapshot): ScoredComparison {
+    const settings = compareRunSettings(oldAudit, newAudit);
+    if (settings.status === 'different') return HistoryManager.#differentSettings(oldAudit, newAudit, settings.differences);
+
+    // Compared, with a note when one audit recorded no settings or the page cap cut a crawl.
+    const settingsNote = [
+      settings.status === 'unknown' ? SETTINGS_UNKNOWN_NOTE : null,
+      pageCapNote(snapshotSettings(oldAudit), snapshotSettings(newAudit)),
+    ]
+      .filter(Boolean)
+      .join(' ');
     const comparable = scoresComparable(oldAudit, newAudit);
     const comparison: ScoredComparison = {
       timestamp: new Date().toISOString(),
@@ -324,6 +391,8 @@ class HistoryManager {
       newDate: newAudit.date,
       scoresComparable: comparable,
       ...(comparable ? {} : { scoresNote: SCORES_NOT_COMPARABLE_NOTE }),
+      settingsComparable: true,
+      ...(settingsNote ? { settingsNote } : {}),
       scoreChange: comparable ? overallScoreChange(oldAudit, newAudit) : 0,
       improvements: [],
       regressions: [],
@@ -392,9 +461,20 @@ class HistoryManager {
     const newIssues = new Set(Object.keys(newAudit.issues));
 
     oldIssues.forEach((issue) => {
+      const oldCount = oldAudit.issues[issue].count;
+      const newCount = newAudit.issues[issue]?.count ?? 0;
       if (!newIssues.has(issue)) {
         comparison.fixed.push(issue);
         comparison.improvements.push(`Fixed: ${issue}`);
+      } else if (
+        countsUnknownChange(
+          countIsLowerBound(oldAudit, oldCount),
+          oldCount,
+          countIsLowerBound(newAudit, newCount),
+          newCount,
+        )
+      ) {
+        // An old snapshot's capped count: whether the issue grew is not known.
       } else if (oldAudit.issues[issue].count > newAudit.issues[issue].count) {
         const reduction = oldAudit.issues[issue].count - newAudit.issues[issue].count;
         comparison.improvements.push(
@@ -423,13 +503,47 @@ class HistoryManager {
     return comparison;
   }
 
+  /** The comparison of two runs with different settings: the note, and no change of any kind. */
+  static #differentSettings(oldAudit: AuditSnapshot, newAudit: AuditSnapshot, differences: string[]): ScoredComparison {
+    const note = differentSettingsNote(differences);
+    return {
+      timestamp: new Date().toISOString(),
+      oldDate: oldAudit.date,
+      newDate: newAudit.date,
+      scoresComparable: false,
+      scoresNote: note,
+      settingsComparable: false,
+      settingsNote: note,
+      scoreChange: 0,
+      improvements: [],
+      regressions: [],
+      fixed: [],
+      newIssues: [],
+      deltaMetrics: { totalIssues: 0, critical: 0, high: 0, medium: 0, low: 0, passRate: 0 },
+      categoryDeltas: {},
+    };
+  }
+
   /**
    * Build the three-bucket diff classifier output.
    * @private
    */
   static #classifyDiff(oldAudit: AuditSnapshot, newAudit: AuditSnapshot) {
     // Group old + new issues by stable slug
-    const bySlug: Map<string, { slug: string; oldMsg?: string; newMsg?: string; oldCount: number; newCount: number; severity?: string }> = new Map();
+    const bySlug: Map<
+      string,
+      {
+        slug: string;
+        oldMsg?: string;
+        newMsg?: string;
+        oldCount: number;
+        newCount: number;
+        oldLowerBound?: boolean;
+        newLowerBound?: boolean;
+        severity?: string;
+      }
+    > = new Map();
+    const audits = { old: oldAudit, new: newAudit };
     const indexSide = (issues: Record<string, IssueSummary>, side: 'old' | 'new') => {
       for (const [msg, data] of Object.entries(issues ?? {})) {
         const slug = slugifyFinding(msg);
@@ -438,12 +552,15 @@ class HistoryManager {
         }
         const entry = bySlug.get(slug)!;
         // Sum counts across variants that collapse to the same slug
+        const lowerBound = countIsLowerBound(audits[side], data.count ?? 0);
         if (side === 'old') {
           entry.oldCount += data.count ?? 0;
           entry.oldMsg = entry.oldMsg ?? msg;
+          entry.oldLowerBound = entry.oldLowerBound === true || lowerBound;
         } else {
           entry.newCount += data.count ?? 0;
           entry.newMsg = entry.newMsg ?? msg;
+          entry.newLowerBound = entry.newLowerBound === true || lowerBound;
         }
         entry.severity = entry.severity ?? data.severity;
       }
@@ -465,6 +582,13 @@ class HistoryManager {
 
     for (const entry of bySlug.values()) {
       if (entry.oldCount === entry.newCount) continue; // unchanged → don't list
+      // Both present, but one count is an old capped lower bound the other does not fall below.
+      if (
+        entry.oldCount > 0 &&
+        entry.newCount > 0 &&
+        countsUnknownChange(entry.oldLowerBound === true, entry.oldCount, entry.newLowerBound === true, entry.newCount)
+      )
+        continue;
       const message = entry.newMsg ?? entry.oldMsg ?? entry.slug;
       const volatile = isVolatileFinding(message);
       const kind: AuditDiffEntry['kind'] =
@@ -541,13 +665,20 @@ class HistoryManager {
     return n > 0 ? out : undefined;
   }
 
-  /** Trend series over `audits` (default: the whole history), oldest first. */
-  generateTrendData(audits: AuditSnapshot[] = this.loadHistory().audits) {
+  /**
+   * Trend data of `audits` (default: the whole history, oldest first) that ran with the given
+   * settings — by default the last audit's — (a snapshot that recorded no settings is kept), so a
+   * trend never mixes a `--limit=50` run with a full one.
+   */
+  generateTrendData(settings?: Partial<RunSettings> | null, audits: AuditSnapshot[] = this.loadHistory().audits) {
     const history = { audits };
 
     if (history.audits.length === 0) {
       return null;
     }
+    const reference = settings ?? snapshotSettings(history.audits[history.audits.length - 1]);
+    history.audits = HistoryManager.sameSettingsAs(reference, history.audits);
+    if (history.audits.length === 0) return null;
 
     // Generate per-issue trends
     const issueTrends = this.generateIssueTrends(history.audits);
@@ -580,6 +711,29 @@ class HistoryManager {
         avgJsUnused: history.audits.map((a) => a.insights?.avgJsUnused ?? null),
       },
     };
+  }
+
+  /** The audits whose settings match the reference settings (unknown settings on either side match). */
+  static sameSettingsAs(reference: Partial<RunSettings> | null, audits: AuditSnapshot[]): AuditSnapshot[] {
+    return audits.filter((a) => settingsDifferences(reference, snapshotSettings(a)).length === 0);
+  }
+
+  /**
+   * The audit a run is compared with: the latest snapshot before this run's own (a run saved
+   * again on `--proceed` is never its own "previous") that ran with the same settings. Null when
+   * there is none. `runTimestamp` null = the run is not in the history; `settings` null = unknown.
+   */
+  static previousComparableAudit(
+    audits: AuditSnapshot[],
+    runTimestamp: string | null,
+    settings: Partial<RunSettings> | null,
+  ): AuditSnapshot | null {
+    const own = runTimestamp ? audits.findIndex((a) => a.runTimestamp === runTimestamp) : -1;
+    const before = own >= 0 ? audits.slice(0, own) : audits;
+    for (let i = before.length - 1; i >= 0; i--) {
+      if (settingsDifferences(snapshotSettings(before[i]), settings).length === 0) return before[i];
+    }
+    return null;
   }
 
   /**
@@ -626,6 +780,9 @@ class HistoryManager {
       } else if (latestCount === 0 && lastNonZero < counts.length - 1) {
         // Was present before but not in latest - issue is fixed
         trend = 'fixed';
+      } else if (countsUnknownChange(countIsLowerBound(audits[firstNonZero], counts[firstNonZero]), counts[firstNonZero], false, latestCount)) {
+        // The first count is an old snapshot's capped lower bound: the direction is not known.
+        trend = 'stable';
       } else {
         // Compare first occurrence value to latest value
         const firstVal = counts[firstNonZero];
@@ -641,7 +798,12 @@ class HistoryManager {
       }
 
       // Calculate change from first occurrence to latest
-      const firstCount = counts[firstNonZero] ?? 0;
+      // A capped lower bound gives no change figure (the change is not known).
+      const firstCount =
+        firstNonZero >= 0 &&
+        countsUnknownChange(countIsLowerBound(audits[firstNonZero], counts[firstNonZero]), counts[firstNonZero], false, latestCount)
+          ? latestCount
+          : (counts[firstNonZero] ?? 0);
       // latestCount already defined above
       const change = latestCount - firstCount;
       const changePercent = firstCount > 0 ? (((latestCount - firstCount) / firstCount) * 100).toFixed(0) : 0;
@@ -707,6 +869,8 @@ if (require.main === module) {
 
     const comparison = manager.compareAudits(oldAudit, newAudit);
     console.log(`\n📊 Comparison: ${comparison.oldDate} → ${comparison.newDate}\n`);
+    // Different settings: the note comes with the score line below (it is also `scoresNote`).
+    if (comparison.settingsComparable && comparison.settingsNote) console.log(`${comparison.settingsNote}\n`);
     console.log(
       !comparison.scoresComparable
         ? `Overall Score: ${shownScore(oldAudit.summary.overallScore)} → ${shownScore(newAudit.summary.overallScore)}\n${comparison.scoresNote}`
@@ -715,7 +879,9 @@ if (require.main === module) {
           : `Overall Score: ${shownScore(oldAudit.summary.overallScore)} → ${shownScore(newAudit.summary.overallScore)} (${comparison.scoreChange > 0 ? '+' : ''}${comparison.scoreChange})`,
     );
     console.log(
-      `Total Issues: ${oldAudit.summary.totalIssues} → ${newAudit.summary.totalIssues} (${comparison.deltaMetrics.totalIssues > 0 ? '+' : ''}${comparison.deltaMetrics.totalIssues})`,
+      comparison.settingsComparable
+        ? `Total Issues: ${oldAudit.summary.totalIssues} → ${newAudit.summary.totalIssues} (${comparison.deltaMetrics.totalIssues > 0 ? '+' : ''}${comparison.deltaMetrics.totalIssues})`
+        : `Total Issues: ${oldAudit.summary.totalIssues} → ${newAudit.summary.totalIssues}`,
     );
 
     if (comparison.improvements.length > 0) {

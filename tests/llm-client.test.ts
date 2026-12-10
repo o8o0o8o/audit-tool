@@ -153,7 +153,7 @@ void describe('llm client — shared client', () => {
   });
 });
 
-void describe('llm client — failed replies, retries and concurrency', () => {
+void describe('llm client — unusable replies, retries and concurrency', () => {
   const cacheDirs: string[] = [];
   const newCacheDir = () => {
     const d = fs.mkdtempSync(path.join(os.tmpdir(), 'llm-client-'));
@@ -184,6 +184,26 @@ void describe('llm client — failed replies, retries and concurrency', () => {
       fetchCalls.push({ url: '', headers: {}, body: {} });
       return new Response(JSON.stringify(r.body), { status: r.status, headers: r.headers });
     }) as typeof fetch;
+  }
+  /** Yields to the event loop until `cond` holds; fails the test after a bounded number of turns. */
+  async function waitUntil(cond: () => boolean): Promise<void> {
+    for (let i = 0; i < 1000 && !cond(); i++) await new Promise((r) => setImmediate(r));
+    assert.ok(cond(), 'condition never held');
+  }
+  /** A fetch that holds every answer until `open()` is called, counting calls in flight. */
+  function gatedFetch(first?: () => Response | undefined) {
+    const state = { active: 0, peak: 0, open: () => undefined as void };
+    const gate = new Promise<void>((resolve) => (state.open = resolve));
+    globalThis.fetch = (async () => {
+      const early = first?.();
+      if (early) return early;
+      state.active++;
+      state.peak = Math.max(state.peak, state.active);
+      await gate;
+      state.active--;
+      return new Response(JSON.stringify(ok('x').body), { status: 200 });
+    }) as typeof fetch;
+    return state;
   }
   const ok = (text: string, stop_reason = 'end_turn') => ({
     status: 200,
@@ -241,27 +261,18 @@ void describe('llm client — failed replies, retries and concurrency', () => {
         releaseSleep = resolve;
       });
     let calls = 0;
-    let active = 0;
-    let peak = 0;
-    globalThis.fetch = (async () => {
-      calls++;
-      // The first call is rate limited once; every other call answers after a moment.
-      if (calls === 1) return new Response('{}', { status: 429 });
-      active++;
-      peak = Math.max(peak, active);
-      await new Promise((r) => setTimeout(r, 5));
-      active--;
-      return new Response(JSON.stringify(ok('x').body), { status: 200 });
-    }) as typeof fetch;
+    // The first call is rate limited once; every other call waits for the gate.
+    const fetchState = gatedFetch(() => (++calls === 1 ? new Response('{}', { status: 429 }) : undefined));
     const first = callLlmText(request({ apiKey: 'k', user: 'first' }));
-    await new Promise((r) => setTimeout(r, 5));
-    assert.strictEqual(sleeping, 1);
+    await waitUntil(() => sleeping === 1);
     // With the first call asleep, a full set of other calls still runs.
-    const others = await Promise.all(
+    const others = Promise.all(
       Array.from({ length: LLM_MAX_CONCURRENT }, (_, i) => callLlmText(request({ apiKey: 'k', user: `o${i}` }))),
     );
-    assert.deepStrictEqual(others, Array(LLM_MAX_CONCURRENT).fill('x'));
-    assert.strictEqual(peak, LLM_MAX_CONCURRENT, 'the sleeping call held no slot');
+    await waitUntil(() => fetchState.active === LLM_MAX_CONCURRENT);
+    fetchState.open();
+    assert.deepStrictEqual(await others, Array(LLM_MAX_CONCURRENT).fill('x'));
+    assert.strictEqual(fetchState.peak, LLM_MAX_CONCURRENT, 'the sleeping call held no slot');
     releaseSleep();
     assert.strictEqual(await first, 'x');
   });
@@ -287,20 +298,14 @@ void describe('llm client — failed replies, retries and concurrency', () => {
   });
 
   void it(`runs at most ${LLM_MAX_CONCURRENT} calls at once across callers`, async () => {
-    let active = 0;
-    let peak = 0;
-    globalThis.fetch = (async () => {
-      active++;
-      peak = Math.max(peak, active);
-      await new Promise((r) => setTimeout(r, 5));
-      active--;
-      return new Response(JSON.stringify(ok('x').body), { status: 200 });
-    }) as typeof fetch;
-    const replies = await Promise.all(
+    const fetchState = gatedFetch();
+    const replies = Promise.all(
       Array.from({ length: 12 }, (_, i) => callLlmText(request({ apiKey: 'k', user: `u${i}` }))),
     );
-    assert.deepStrictEqual(replies, Array(12).fill('x'));
-    assert.strictEqual(peak, LLM_MAX_CONCURRENT);
+    await waitUntil(() => fetchState.active === LLM_MAX_CONCURRENT);
+    fetchState.open();
+    assert.deepStrictEqual(await replies, Array(12).fill('x'));
+    assert.strictEqual(fetchState.peak, LLM_MAX_CONCURRENT);
   });
 });
 

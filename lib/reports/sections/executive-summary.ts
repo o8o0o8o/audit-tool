@@ -12,7 +12,7 @@ import { extractSummary, extractPageInsights } from '../data-processor';
 import { getLetterGrade, estimateScoreAfterFixes, escapeHtml } from '../../utils';
 import { SCORING } from '../../constants';
 import { scoringRulesHtml } from '../../scoring/scoring-rules';
-import { computePageCounts } from '../../utils/page-counts';
+import { computePageCounts, getRealSitemapTotal } from '../../utils/page-counts';
 import { getIssueTableCounts, reportDetails } from './issues-detail';
 import type { PageInfo, ReportSectionData, CategoryScores, ComparisonData } from '../../types';
 
@@ -29,22 +29,8 @@ function getExecutiveSummary(data: ReportSectionData) {
   return getSingleExecutiveSummary(data);
 }
 
-/** A per-sitemap entry of `sitemaps` (not the merged `urls`, `total` or the `allUrls` list). */
-export function isSitemapEntry(sitemaps: Record<string, unknown>, key: string): boolean {
-  const v = sitemaps[key];
-  return key !== 'urls' && key !== 'total' && key !== 'allUrls' && !!v && typeof v === 'object' && !Array.isArray(v);
-}
-
-/** Real sitemap URL count: sums per-sitemap totals, since `sitemaps.total` can be `--limit`-truncated. */
-function getRealSitemapTotal(sitemaps: Record<string, unknown>): number {
-  const summed = Object.keys(sitemaps)
-    .filter((key) => isSitemapEntry(sitemaps, key))
-    .reduce(
-      (sum, key) => sum + ((((sitemaps[key] ?? {}) as Record<string, unknown>).total as number | undefined) ?? 0),
-      0,
-    );
-  return summed > 0 ? summed : ((sitemaps.total as number) ?? 0);
-}
+// Sitemap totals live with the page counts; re-exported for the report sections that import them here.
+export { isSitemapEntry, getRealSitemapTotal } from '../../utils/page-counts';
 
 /**
  * Pages crawled (`computePageCounts`: loaded pages, error responses included, no redirects or
@@ -467,20 +453,18 @@ function getDualCategoryBars(
   _originLabel: string,
   _compareLabel: string,
 ) {
-  // A category measured on only one side has no delta, and the other side reads "n/a", never 0.
-  const keys = CATEGORY_KEYS.filter((key) =>
-    key !== 'agentic'
-      ? originScores[key] !== undefined || compareScores[key] !== undefined
-      : originScores.agentic !== undefined && compareScores.agentic !== undefined,
-  );
+  // A category either side did not score (Performance with no measurement, Agentic turned off)
+  // gets no bars: a missing score is not a 0, and a delta against it would be made up.
+  const scored = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+  const keys = CATEGORY_KEYS.filter((key) => scored(originScores[key]) && scored(compareScores[key]));
   return keys
     .map((key) => {
       const name = CATEGORY_NAMES[key];
-      const originMeasured = typeof originScores[key] === 'number';
-      const compareMeasured = typeof compareScores[key] === 'number';
-      const originScore = originMeasured ? originScores[key]! : 0;
-      const compareScore = compareMeasured ? compareScores[key]! : 0;
-      const delta = originMeasured && compareMeasured ? compareScore - originScore : 0;
+      const originMeasured = scored(originScores[key]);
+      const compareMeasured = scored(compareScores[key]);
+      const originScore = originScores[key];
+      const compareScore = compareScores[key];
+      const delta = compareScore - originScore;
       const config = (CATEGORY_CONFIG as Record<string, { name: string; icon: string; color: string }>)[key] || {};
       const icon = config.icon || '';
       const description = CATEGORY_DESCRIPTIONS[key] || '';

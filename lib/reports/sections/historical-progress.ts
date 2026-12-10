@@ -8,6 +8,7 @@ import { truncateText } from '../../utils';
 import { extractAnalysis, extractSummary } from '../data-processor';
 import { getDeltaCssColor } from '../comparison-helpers';
 import { SCORES_NOT_COMPARABLE_NOTE } from '../../scoring/scoring-version';
+import { differentSettingsNote, runSettingsOf, settingsDifferences, snapshotSettings } from '../../scoring/run-settings';
 import type { ReportSectionData, TrendDataCompat, AuditSnapshot, IssueTrend } from '../../types';
 
 /** Shown instead of score and issue-count changes when a findings filter is active. */
@@ -43,8 +44,15 @@ function getHistoricalProgress(data: ReportSectionData) {
   // No earlier audit: no History section (and no tab) at all.
   if (!previousAudit || !trendData || auditCount < 2) return '';
 
+  // A previous audit that ran with other settings (--limit, --perf, --passive, …) is not
+  // compared at all: its differences come from the settings, not from the site.
+  const settingsDiffs = settingsDifferences(
+    snapshotSettings(previousAudit),
+    data.runSettings ?? runSettingsOf(data.jsonData),
+  );
+  const sameSettings = settingsDiffs.length === 0;
   // Scores from different scoring rules are never subtracted: the change may not be the site's.
-  const comparable = data.scoresComparable !== false;
+  const comparable = data.scoresComparable !== false && sameSettings;
   // A findings filter (--checks, a role preset) rescored this report from part of the findings;
   // earlier audits counted every finding, so neither scores nor issue counts are compared.
   const filtered = data.findingsFiltered === true;
@@ -60,13 +68,20 @@ function getHistoricalProgress(data: ReportSectionData) {
 
       <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 20px; margin-bottom: 30px;">
         ${showScoreChange && scoreDelta !== null ? getDeltaCard(`Score Change ${SCORE_RULES_LINK}`, scoreDelta, scoreDelta >= 0, 'Since last audit') : ''}
-        ${filtered ? '' : getDeltaCard('Issues Change', issuesDelta, issuesDelta <= 0, 'Since last audit', true)}
+        ${sameSettings && !filtered ? getDeltaCard('Issues Change', issuesDelta, issuesDelta <= 0, 'Since last audit', true) : ''}
         ${getInfoCard('Total Audits', auditCount, 'var(--color-info)', 'var(--color-link)', 'Tracked over time')}
         ${noScore ? '' : getInfoCard(`Current Score ${SCORE_RULES_LINK}`, currentScore ?? 'n/a', 'var(--purple-500)', 'var(--purple-600)', currentScore === null ? 'Not measured' : 'Out of 100')}
       </div>
 
-      ${filtered ? `<p style="text-align: center; color: var(--color-text-muted); margin-bottom: 25px;">${escapeHtml(FILTERED_HISTORY_NOTE)}</p>` : ''}
-      ${noScore || comparable || filtered ? '' : `<p style="text-align: center; color: var(--color-text-muted); margin-bottom: 25px;">${escapeHtml(SCORES_NOT_COMPARABLE_NOTE)}</p>`}
+      ${
+        !sameSettings
+          ? `<p style="text-align: center; color: var(--color-text-muted); margin-bottom: 25px;">${escapeHtml(`The previous audit: ${differentSettingsNote(settingsDiffs)}`)}</p>`
+          : filtered
+            ? `<p style="text-align: center; color: var(--color-text-muted); margin-bottom: 25px;">${escapeHtml(FILTERED_HISTORY_NOTE)}</p>`
+            : noScore || comparable
+              ? ''
+              : `<p style="text-align: center; color: var(--color-text-muted); margin-bottom: 25px;">${escapeHtml(SCORES_NOT_COMPARABLE_NOTE)}</p>`
+      }
       ${noScore || !comparable || filtered ? '' : getCategoryDeltaCards(jsonData, previousAudit)}
 
       ${

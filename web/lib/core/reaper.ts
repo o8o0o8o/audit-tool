@@ -1,4 +1,4 @@
-import { and, eq, lt, ne, notInArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, lt, ne, notInArray, sql } from 'drizzle-orm';
 import type { Db } from '../../db/client';
 import { auditAttempts, audits } from '../../db/schema';
 import type { Dispatcher } from '../platform/types';
@@ -30,6 +30,9 @@ const isUniqueViolation = (err: unknown) => {
   return e.code === '23505' || e.cause?.code === '23505';
 };
 
+/** States of a pipeline import before its publisher completes it (then `built`, and the loader's). */
+const IMPORT_UPLOADING = ['queued', 'dispatched', 'running', 'stalled'] as const;
+
 /** Audits run by a worker. A pipeline import is uploaded by the lead pipeline: never dispatched, no heartbeat. */
 const workerRun = ne(audits.source, 'pipeline');
 
@@ -41,8 +44,8 @@ const workerRun = ne(audits.source, 'pipeline');
  * - at most 2 redispatches, then `failed`;
  * - a stalled audit whose slot was taken (the same client started the same site and profile again
  *   while it was stalled) is `failed` as superseded instead of requeued;
- * - a pipeline import that is not completed within `importTimeoutMs` is `failed`. Imports are never
- *   stalled or requeued: requeueing one would send a worker to scan a prospect with options nobody chose.
+ * - a pipeline import that is not completed within `importTimeoutMs` is `failed`, in any state before
+ *   `built`. Imports are never stalled, requeued or redispatched: requeueing one would send a worker to scan a prospect with options nobody chose.
  * `built`/`loading` audits need no rule here: the loader takes every one that is not locked.
  */
 export async function reap(
@@ -106,6 +109,7 @@ export async function reap(
     .where(
       and(
         eq(audits.status, 'dispatched'),
+        workerRun,
         sql`${auditAttempts.registeredAt} is null`,
         lt(audits.progressAt, new Date(now.getTime() - lim.registerTimeoutMs)),
       ),
@@ -178,18 +182,22 @@ export async function reap(
   const stalled = await db
     .select({ id: audits.id, attempt: audits.currentAttempt })
     .from(audits)
-    .where(and(eq(audits.status, 'stalled'), out.stalled.length ? notInArray(audits.id, out.stalled) : undefined));
+    .where(
+      and(eq(audits.status, 'stalled'), workerRun, out.stalled.length ? notInArray(audits.id, out.stalled) : undefined),
+    );
   for (const r of stalled) await requeue(r.id, r.attempt, 'stalled', 'stalled');
 
   // Pipeline imports never completed: the publisher stopped. They fail; nothing is dispatched.
+  // Every state before `built` counts, including `queued`, `dispatched` and `stalled`, which older
+  // code could leave an import in; `built` and `loading` are completed imports the loader owns.
   const abandoned = await db
     .update(audits)
     .set({ status: 'failed', error: 'import not completed', phase: null, finishedAt: now })
     .where(
       and(
         eq(audits.source, 'pipeline'),
-        eq(audits.status, 'running'),
-        lt(audits.startedAt, new Date(now.getTime() - lim.importTimeoutMs)),
+        inArray(audits.status, [...IMPORT_UPLOADING]),
+        sql`coalesce(${audits.startedAt}, ${audits.createdAt}) < ${new Date(now.getTime() - lim.importTimeoutMs).toISOString()}::timestamptz`,
       ),
     )
     .returning({ id: audits.id });

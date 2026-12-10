@@ -214,10 +214,6 @@ export async function createApiKey(
   return { id: row!.id, key, webhookSecret };
 }
 
-export async function revokeApiKey(db: Db, id: string, now = new Date()): Promise<void> {
-  await db.update(apiClients).set({ revokedAt: now }).where(eq(apiClients.id, id));
-}
-
 /**
  * Bearer auth for MCP and REST. Refuses unknown and revoked keys; counts the call against the
  * client's `rate_limit_per_hour` through `rate_events`.

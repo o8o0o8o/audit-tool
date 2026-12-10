@@ -3,7 +3,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
-import { createTestDb, eq, SKIP_DB, type TestDb } from './db-harness';
+import { createTestDb, eq, SKIP_DB, sql, type TestDb } from './db-harness';
 import { FakeDispatcher, SECRET, tempStore, writeFixtureRun } from './helpers';
 import {
   actionLog,
@@ -33,7 +33,13 @@ import { internalPrincipal, type Principal } from '../../web/lib/core/principal'
 import { startPublicScan } from '../../web/lib/core/public';
 import { dispatchNext } from '../../web/lib/core/queue';
 import { reap } from '../../web/lib/core/reaper';
-import { addAlias, findOrCreateSite, findSiteByHost, resolveSites } from '../../web/lib/core/sites';
+import {
+  addAlias,
+  findOrCreateSite,
+  findSiteByHost,
+  listRedirectAliases,
+  resolveSites,
+} from '../../web/lib/core/sites';
 import { registerWorker, workerGuard, workerSession } from '../../web/lib/core/worker';
 import { LocalWorkerIdentity } from '../../web/lib/platform/local/identity';
 import { buildAuditModel } from '../../lib/model/build/build-audit-model';
@@ -340,5 +346,119 @@ void test(
     const blog = await scan('blog.together.example');
     assert.notEqual(blog.audit_id, a.audit_id, 'another host is not the apex report');
     await assert.rejects(scan('shop.together.example', { quickPerDomainPerDay: 2 }), /enough scans/);
+  },
+);
+
+void test(
+  'pipeline import left stalled, queued or dispatched by older code: not requeued, failed after the timeout; a built one is left to the loader',
+  { skip: SKIP_DB },
+  async () => {
+    const pipeline = await clientPrincipal('pipe-stuck', ['audits:publish']);
+    const t0 = new Date('2026-12-04T10:00:00Z');
+    const ids: Record<string, string> = {};
+    for (const status of ['stalled', 'queued', 'dispatched', 'built'] as const) {
+      const b = await beginImport(t.db, files.store, pipeline, { url: `stuck-${status}.example`, mode: 'quick' }, t0);
+      await t.db.update(audits).set({ status }).where(eq(audits.id, b.audit_id));
+      ids[status] = b.audit_id;
+    }
+    const fake = new FakeDispatcher();
+    const early = await reap(t.db, fake, { now: new Date(t0.getTime() + 60 * 60_000) });
+    for (const id of Object.values(ids)) {
+      assert.ok(!early.redispatched.includes(id) && !early.failed.includes(id));
+    }
+    assert.equal((await t.db.select().from(audits).where(eq(audits.id, ids.stalled!)))[0]!.status, 'stalled');
+
+    const late = await reap(t.db, fake, { now: new Date(t0.getTime() + 7 * 3600_000) });
+    for (const status of ['stalled', 'queued', 'dispatched']) {
+      assert.ok(late.failed.includes(ids[status]!), status);
+      assert.equal((await t.db.select().from(audits).where(eq(audits.id, ids[status]!)))[0]!.status, 'failed');
+    }
+    assert.equal((await t.db.select().from(audits).where(eq(audits.id, ids.built!)))[0]!.status, 'built');
+    assert.deepEqual(fake.requests, []);
+  },
+);
+
+void test("redirect aliases are listed for review with the host's own site", { skip: SKIP_DB }, async () => {
+  const target = await findOrCreateSite(t.db, 'alias-review-target.example');
+  const own = await findOrCreateSite(t.db, 'alias-review-own.example');
+  // Rows as older code could write them: an alias over a site of its own, and a plain one.
+  await t.db.insert(siteAliases).values([
+    { host: 'alias-review-own.example', siteId: target.id, reason: 'redirect' },
+    { host: 'alias-review-new.example', siteId: target.id, reason: 'redirect' },
+    { host: 'www.alias-review-target.example', siteId: target.id, reason: 'www' },
+  ]);
+  const rows = (await listRedirectAliases(t.db, internalPrincipal())).filter((r) => r.site_id === target.id);
+  assert.deepEqual(
+    rows.map((r) => [r.alias_host, r.site_host, r.own_site_id]),
+    [
+      ['alias-review-new.example', 'alias-review-target.example', null],
+      ['alias-review-own.example', 'alias-review-target.example', own.id],
+    ],
+  );
+  const client = await clientPrincipal('alias-reader', ['audits:read']);
+  await assert.rejects(listRedirectAliases(t.db, client), /internal only/);
+});
+
+void test(
+  'lead_summary_latest: the newest succeeded audit per site and scan type, same columns as lead_summary',
+  { skip: SKIP_DB },
+  async () => {
+    const columns = async (view: string) =>
+      (
+        await t.db.execute(
+          sql`select column_name, data_type from information_schema.columns
+            where table_schema = current_schema() and table_name = ${view} order by ordinal_position`,
+        )
+      ).rows;
+    assert.deepEqual(await columns('lead_summary_latest'), await columns('lead_summary'));
+
+    const base = new Date('2026-12-05T10:00:00Z').getTime();
+    const site = await findOrCreateSite(t.db, 'latest-view.example');
+    const other = await findOrCreateSite(t.db, 'latest-view-other.example');
+    const add = async (
+      siteId: string,
+      mode: 'full' | 'quick',
+      status: string,
+      hoursAgo: number | null,
+      source = 'internal',
+    ) => {
+      const id = randomUUID();
+      await t.db.insert(audits).values({
+        id,
+        siteId,
+        mode,
+        targetUrl: 'https://latest-view.example',
+        profile: 'standard',
+        profileHash: randomUUID(),
+        comparableKey: 'k',
+        status,
+        source,
+        finishedAt: hoursAgo === null ? null : new Date(base - hoursAgo * 3600_000),
+      });
+      return id;
+    };
+    await add(site.id, 'quick', 'succeeded', 30);
+    const quickNewest = await add(site.id, 'quick', 'succeeded', 5);
+    await add(site.id, 'quick', 'failed', 1);
+    await add(site.id, 'quick', 'succeeded', 0.5, 'public');
+    const fullOnly = await add(site.id, 'full', 'succeeded', 50);
+    const otherNewest = await add(other.id, 'quick', 'succeeded', 2);
+    await add(other.id, 'quick', 'succeeded', 3);
+
+    const rows = (
+      await t.db.execute(
+        sql`select audit_id, mode from lead_summary_latest where site_id in (${site.id}, ${other.id}) order by audit_id`,
+      )
+    ).rows as { audit_id: string; mode: string }[];
+    assert.deepEqual(rows.map((r) => r.audit_id).sort(), [quickNewest, fullOnly, otherNewest].sort());
+
+    // Row for row what 0011's definition gave.
+    const before = (
+      await t.db.execute(sql`select * from (
+        select distinct on (site_id, mode) * from lead_summary
+        order by site_id, mode, scanned_at desc nulls last, audit_id) x order by audit_id`)
+    ).rows;
+    const now = (await t.db.execute(sql`select * from lead_summary_latest order by audit_id`)).rows;
+    assert.deepEqual(now, before);
   },
 );

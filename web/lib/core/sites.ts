@@ -2,8 +2,9 @@ import { isIP } from 'node:net';
 import { asc, eq, sql } from 'drizzle-orm';
 import { parse } from 'tldts';
 import type { Db } from '../../db/client';
-import { siteAliases, sites } from '../../db/schema';
+import { audits, siteAliases, sites } from '../../db/schema';
 import { CoreError } from './errors';
+import { requireInternal, type Principal } from './principal';
 import { isPrivateAddress } from './webhooks';
 
 export interface NormalizedTarget {
@@ -133,4 +134,37 @@ export async function addAlias(
 export async function listAliases(db: Db, siteId: string): Promise<string[]> {
   const rows = await db.select({ host: siteAliases.host }).from(siteAliases).where(eq(siteAliases.siteId, siteId));
   return rows.map((r) => r.host);
+}
+
+export interface RedirectAliasRow {
+  alias_host: string;
+  /** The site the alias points at. */
+  site_id: string;
+  site_host: string;
+  /** The alias host's own site, when one exists: its own row wins every lookup. */
+  own_site_id: string | null;
+  /** Public scans of the site the alias points at. Public scans used to add redirect aliases. */
+  public_audits: number;
+}
+
+/**
+ * Redirect aliases for review (read only): before aliases became add-only, a homepage redirect,
+ * including one in a public scan, could make someone else's host an alias of the scanned site, or
+ * re-point an existing alias. Nothing is changed here; an admin deletes a bad row by hand.
+ */
+export async function listRedirectAliases(db: Db, principal: Principal): Promise<RedirectAliasRow[]> {
+  requireInternal(principal);
+  const res = await db
+    .select({
+      alias_host: siteAliases.host,
+      site_id: sites.id,
+      site_host: sites.host,
+      own_site_id: sql<string | null>`(select o.id from ${sites} o where o.host = ${siteAliases.host})`,
+      public_audits: sql<number>`(select count(*)::int from ${audits} pa where pa.site_id = ${sites.id} and pa.source = 'public')`,
+    })
+    .from(siteAliases)
+    .innerJoin(sites, eq(sites.id, siteAliases.siteId))
+    .where(eq(siteAliases.reason, 'redirect'))
+    .orderBy(asc(sites.host), asc(siteAliases.host));
+  return res;
 }

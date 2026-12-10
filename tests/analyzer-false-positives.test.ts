@@ -525,15 +525,20 @@ void describe('copyright year and JSON-LD @id references', () => {
 });
 
 void describe('WordPress plugins: plugins directory from the asset URLs', () => {
-  void it('finds plugins under Bedrock /app/plugins/ and reads their readme there', async () => {
-    const { plugins, pluginsPath } = extractWpPluginsWithPath([
-      'https://ex.com/app/themes/site/style.css?ver=1',
-      'https://ex.com/app/plugins/woocommerce/assets/js/a.js?ver=8.1.0',
-      'https://ex.com/app/plugins/helpful-pro/x.css',
-      'https://ex.com/wp/wp-includes/js/jquery/jquery.min.js',
-    ]);
-    assert.deepStrictEqual([...plugins.keys()], ['woocommerce', 'helpful-pro']);
-    assert.strictEqual(pluginsPath, '/app/plugins');
+  void it('finds plugins under Bedrock /app/plugins/ and reads each readme where it was seen', async () => {
+    const { plugins, pluginPaths } = extractWpPluginsWithPath(
+      [
+        'https://ex.com/app/themes/site/style.css?ver=1',
+        'https://ex.com/app/plugins/woocommerce/assets/js/a.js?ver=8.1.0',
+        'https://ex.com/app/plugins/helpful-pro/x.css',
+        'https://cdn.ex.com/wp-content/plugins/contact-form-7/s.css',
+        'https://ex.com/wp/wp-includes/js/jquery/jquery.min.js',
+      ],
+      'https://www.ex.com',
+    );
+    assert.deepStrictEqual([...plugins.keys()], ['woocommerce', 'helpful-pro', 'contact-form-7']);
+    assert.strictEqual(pluginPaths.get('woocommerce'), '/app/plugins');
+    assert.strictEqual(pluginPaths.get('contact-form-7'), '/wp-content/plugins');
     const asked: string[] = [];
     await WordPressPluginsAnalyzer.analyze(
       'https://ex.com',
@@ -543,14 +548,23 @@ void describe('WordPress plugins: plugins directory from the asset URLs', () => 
         return null;
       },
       '',
-      { pluginsPath },
+      { pluginPaths },
     );
     assert.ok(asked.includes('https://ex.com/app/plugins/woocommerce/readme.txt'));
+    assert.ok(asked.includes('https://ex.com/wp-content/plugins/contact-form-7/readme.txt'));
   });
 
-  void it('a /plugins/ path on a site with no sign of WordPress is not a WordPress plugin', () => {
-    const { plugins, pluginsPath } = extractWpPluginsWithPath(['https://ex.com/static/plugins/slider/slider.js']);
+  void it('a plugins/ folder inside a theme, on another site, or with no WordPress themes beside it is not a plugin', () => {
+    const { plugins } = extractWpPluginsWithPath(
+      [
+        'https://ex.com/wp-content/themes/acme/assets/plugins/slick/slick.js',
+        'https://cdn.jsdelivr.net/npm/x/wp-content/plugins/zoom/zoom.js',
+        'https://cdn.jsdelivr.net/gh/a/b/plugins/zoom/zoom.js',
+        'https://ex.com/static/plugins/slider/slider.js',
+        'https://ex.com/wp/wp-includes/js/wp-embed.js',
+      ],
+      'https://ex.com',
+    );
     assert.strictEqual(plugins.size, 0);
-    assert.strictEqual(pluginsPath, '/wp-content/plugins');
   });
 });

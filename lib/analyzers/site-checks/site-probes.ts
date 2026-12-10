@@ -308,10 +308,10 @@ export function siteProbeSteps(origin: string, pages: Record<string, PageInfo>, 
     [
       'WordPress plugins',
       () => {
-        const { plugins, pluginsPath } = extractWpPluginsWithPath(allAssets);
+        const { plugins, pluginPaths } = extractWpPluginsWithPath(allAssets, origin);
         return WordPressPluginsAnalyzer.analyze(origin, plugins, undefined, undefined, {
           readReadme: !passive,
-          pluginsPath,
+          pluginPaths,
         });
       },
     ],

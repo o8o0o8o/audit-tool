@@ -2255,13 +2255,6 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
     resources: [],
   },
 
-  // ─── High-error / segment ────────────────────────────────────────────────
-  'High error rate in': {
-    effort: '1 hour',
-    fix: 'A site segment has a disproportionately high error rate. Investigate logs and fix the top error.',
-    resources: [],
-  },
-
   // ─── Misc analyzers (non-`message:`-style emitters) ──────────────────────
   'Pages sit behind a long redirect chain': {
     effort: '30 minutes',

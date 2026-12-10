@@ -11,6 +11,7 @@ import { getExecutiveSummary } from '../lib/reports/sections/executive-summary';
 import { isPartialCrawl } from '../lib/crawler/page-cap';
 import { ErrorAggregator } from '../lib/utils/error-aggregator';
 import { siteLevelPageCount } from '../lib/seo-data';
+import { PageSegmentAnalyzer } from '../lib/analyzers/site-wide/page-segment-analyzer';
 import { isSitemapIncomplete, sitemapSize, sitemapUnreadNotice } from '../lib/utils/sitemap-facts';
 import type { AuditArtifacts } from '../lib/phase2/types';
 import type { PageInfo } from '../lib/types';
@@ -410,5 +411,27 @@ void describe('"Site-wide: N of M pages" counts only pages the finding can be ab
     agg.collapseSiteLevelFindings(siteLevelPageCount(33, pages, soft));
     const d = agg.getData().details['Missing Permissions-Policy header'];
     assert.match(d.examples[0], /^Site-wide: 24 of 24 crawled pages/);
+  });
+});
+
+void describe('page segments: no second report of the same error pages, no internal segment names', () => {
+  const pages: Record<string, PageInfo> = {};
+  for (let i = 0; i < 6; i++)
+    pages[`https://e.com/pages/x${i}`] = { status: 404, wordCount: 10 } as unknown as PageInfo;
+  for (let i = 0; i < 6; i++)
+    pages[`https://e.com/blog/post${i}`] = { status: 200, wordCount: 900 } as unknown as PageInfo;
+  for (let i = 0; i < 6; i++) pages[`https://e.com/misc${i}`] = { status: 200, wordCount: 20 } as unknown as PageInfo;
+
+  void it('makes no "High error rate in …" finding (the 4xx/5xx findings already list those pages)', () => {
+    const { issues } = PageSegmentAnalyzer.analyzeSegments(pages);
+    assert.ok(
+      !issues.some((i) => /High error rate/.test(i.message ?? '')),
+      JSON.stringify(issues.map((i) => i.message)),
+    );
+  });
+
+  void it('never names the "Other Pages" catch-all in a finding', () => {
+    const { issues } = PageSegmentAnalyzer.analyzeSegments(pages);
+    assert.ok(!issues.some((i) => /Other Pages/.test(`${i.message} ${i.detail}`)));
   });
 });

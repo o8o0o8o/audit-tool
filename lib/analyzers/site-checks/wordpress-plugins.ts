@@ -22,12 +22,14 @@ const PLUGIN_PATH = /^(.*?\/)plugins\/([a-z0-9][a-z0-9_-]*)\//i;
 const DEFAULT_PLUGINS_PATH = '/wp-content/plugins';
 
 /**
- * Plugin slugs with their `?ver=` version (or null) from the site's own asset URLs, first seen wins,
- * capped at 30 slugs, and the plugins directory each loads from. The directory is read from the URLs,
- * not assumed: `/wp-content/plugins/`, or another `<prefix>/plugins/` when the same prefix also serves
- * WordPress themes (Bedrock's `/app/plugins/` next to `/app/themes/`). A `plugins/` folder inside a
- * theme (`/wp-content/themes/acme/assets/plugins/slick/`) or on another site (a public CDN) is not a
- * WordPress plugin.
+ * Plugin slugs with their `?ver=` version (or null) from asset URLs, first seen wins, capped at 30
+ * slugs, and the plugins directory on the site each readme is read from. `/wp-content/plugins/<slug>/`
+ * counts on any host (an offload CDN such as example.b-cdn.net or a CloudFront bucket keeps the
+ * path); its readme is read from the site's `/wp-content/plugins/` (or the subfolder install's own
+ * `…/wp-content/plugins/` when the asset is on the site). Another `<prefix>/plugins/` counts only on
+ * the site's own URLs and when the same prefix also serves WordPress themes (Bedrock's
+ * `/app/plugins/` next to `/app/themes/`). A `plugins/` folder inside a theme
+ * (`/wp-content/themes/acme/assets/plugins/slick/`) is never a WordPress plugin.
  */
 export function extractWpPluginsWithPath(
   assetUrls: Iterable<string>,
@@ -43,32 +45,33 @@ export function extractWpPluginsWithPath(
   const parsed = [...assetUrls].flatMap((raw) => {
     try {
       const u = new URL(raw);
-      return orgDomain(u.hostname) === site ? [u] : [];
+      return [{ u, own: orgDomain(u.hostname) === site }];
     } catch {
       return [];
     }
   });
   const themePrefixes = new Set(
-    parsed.flatMap((u) => {
-      const m = /^(.*?\/)themes\/[^/]+\//i.exec(u.pathname);
+    parsed.flatMap(({ u, own }) => {
+      const m = own ? /^(.*?\/)themes\/[^/]+\//i.exec(u.pathname) : null;
       return m ? [m[1].toLowerCase()] : [];
     }),
   );
   const plugins = new Map<string, string | null>();
   const pluginPaths = new Map<string, string>();
-  for (const u of parsed) {
+  for (const { u, own } of parsed) {
     const m = PLUGIN_PATH.exec(u.pathname);
     if (!m) continue;
     const prefix = m[1];
     if (/\/themes\//i.test(prefix)) continue;
-    if (!/^\/(?:.*\/)?wp-content\/$/i.test(prefix) && !themePrefixes.has(prefix.toLowerCase())) continue;
+    const standard = /\/wp-content\/$/i.test(prefix);
+    if (!standard && !(own && themePrefixes.has(prefix.toLowerCase()))) continue;
     const slug = m[2].toLowerCase();
     let ver = u.searchParams.get('ver');
     if (ver && !/^\d+(?:\.\d+)*[\w.-]*$/.test(ver)) ver = null;
     if (!plugins.has(slug)) {
       if (plugins.size >= limit) continue;
       plugins.set(slug, ver);
-      pluginPaths.set(slug, `${prefix}plugins`);
+      pluginPaths.set(slug, own ? `${prefix}plugins` : DEFAULT_PLUGINS_PATH);
     } else if (!plugins.get(slug) && ver) plugins.set(slug, ver);
   }
   return { plugins, pluginPaths };

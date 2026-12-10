@@ -88,14 +88,22 @@ function maxAge(cacheControl: string | undefined): number | null {
 }
 
 /** Pure per-page checks (a)-(c). `pageUrl` is excluded from asset checks. */
+function insideTemplate(el: { parentNode?: unknown }): boolean {
+  for (let n = el.parentNode as { tagName?: string; parentNode?: unknown } | null; n; n = n.parentNode as typeof n) {
+    if (n.tagName?.toLowerCase() === 'template') return true;
+  }
+  return false;
+}
+
 /**
  * The `src` of every classic `<script>` element in the page's own document (not a module, not a
- * data block), resolved against the page URL. A module runs once however often it is listed; a
+ * data block, not inside a `<template>`), resolved against the page URL. A module runs once however often it is listed; a
  * classic script runs once per element.
  */
 export function classicScriptSrcs(parsedPage: ParsedPage, pageUrl: string): string[] {
   const out: string[] = [];
   for (const el of parsedPage.querySelectorAll('script[src]')) {
+    if (insideTemplate(el)) continue; // inert until cloned: not a script the page runs
     const type = (el.getAttribute('type') ?? '').trim().toLowerCase();
     if (type && type !== 'text/javascript' && type !== 'application/javascript') continue;
     try {

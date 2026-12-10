@@ -74,7 +74,8 @@ async function collectHints(chromePage: ChromePage): Promise<ComputedHints> {
       );
     };
     const unseenByKey = new Map<string, boolean>();
-    for (const el of Array.from(document.querySelectorAll('input, select, textarea')).slice(0, 2000)) {
+    const MAX_FIELDS = 2000;
+    for (const el of Array.from(document.querySelectorAll('input, select, textarea')).slice(0, MAX_FIELDS)) {
       const id = el.getAttribute('id');
       const key = id ? `#${id}` : `${describe(el)}|${el.getAttribute('name') ?? ''}`;
       const type = (el.getAttribute('type') ?? '').toLowerCase();
@@ -96,7 +97,7 @@ async function collectHints(chromePage: ChromePage): Promise<ComputedHints> {
     return {
       pointerSelectors: [...pointer].slice(0, 50),
       hoverOnlySelectors: [...hoverOnly].slice(0, 50),
-      unseenFields: unseenFields.slice(0, 1000),
+      unseenFields: unseenFields.slice(0, MAX_FIELDS),
     };
   });
 }

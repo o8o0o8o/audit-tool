@@ -252,11 +252,13 @@ void describe('Form inputs without a label: computed visibility', () => {
   });
 
   void it('collects hints for a page with thousands of fields well within the time limit', async () => {
+    // 1,500 swatch radios (all left out, none cut by a cap) and 500 text fields: 2,000 fields.
     const fields = Array.from(
-      { length: 1000 },
+      { length: 1500 },
       (_, i) =>
         `<div><div><input type="radio" class="sr" id="r${i}" name="g${i % 50}"><label for="r${i}" class="chip"></label>` +
-        `<input type="text" name="t${i}"></div></div>`,
+        (i < 500 ? `<input type="text" name="t${i}">` : '') +
+        `</div></div>`,
     ).join('');
     const big = `<!doctype html><html><head><style>.sr{position:absolute;width:1px;height:1px;clip:rect(0 0 0 0)}.chip{display:inline-block;width:20px;height:20px}</style></head><body>${fields}</body></html>`;
     const { ms, hints } = await withPage(big, async (page) => {
@@ -264,7 +266,7 @@ void describe('Form inputs without a label: computed visibility', () => {
       const h = await collectHints(page);
       return { ms: Date.now() - t, hints: h };
     });
-    assert.strictEqual(hints.unseenFields?.length, 1000);
+    assert.strictEqual(hints.unseenFields?.length, 1500);
     assert.ok(ms < AGENTIC_HINTS_TIMEOUT_MS / 3, `collectHints took ${ms} ms`);
   });
 });
@@ -500,6 +502,14 @@ void describe('Same JavaScript library loaded more than once', () => {
     assert.doesNotMatch(found[0].detail ?? '', /app\.js|t\.html/);
   });
 
+  void it('scripts inside a <template> are not counted', () => {
+    const page = parse(`<html><body>
+      <script src="/js/widget.js"></script>
+      <template><script src="/js/widget.js"></script></template>
+    </body></html>`) as unknown as ParsedPage;
+    assert.deepStrictEqual(classicScriptSrcs(page, 'https://ex.com/'), ['https://ex.com/js/widget.js']);
+  });
+
   void it('two files of one library in the page itself are reported', () => {
     const r = {
       'https://ex.com/js/jquery-3.6.0.min.js': { resourceType: 'script' },
@@ -627,11 +637,43 @@ void describe('WordPress plugins: plugins directory from the asset URLs', () => 
     assert.ok(asked.includes('https://ex.com/wp-content/plugins/contact-form-7/readme.txt'));
   });
 
+  void it('/wp-content/plugins/ on an offload CDN counts; its readme is read from the site', async () => {
+    const { plugins, pluginPaths } = extractWpPluginsWithPath(
+      [
+        'https://example.b-cdn.net/wp-content/plugins/elementor/assets/a.js?ver=3.20.1',
+        'https://d111111abcdef8.cloudfront.net/wp-content/plugins/wpforms/x.css',
+        'https://ex.com/blog/wp-content/plugins/akismet/a.js',
+      ],
+      'https://ex.com',
+    );
+    assert.deepStrictEqual(
+      [...plugins],
+      [
+        ['elementor', '3.20.1'],
+        ['wpforms', null],
+        ['akismet', null],
+      ],
+    );
+    assert.strictEqual(pluginPaths.get('elementor'), '/wp-content/plugins');
+    assert.strictEqual(pluginPaths.get('akismet'), '/blog/wp-content/plugins');
+    const asked: string[] = [];
+    await WordPressPluginsAnalyzer.analyze(
+      'https://ex.com',
+      plugins,
+      async (url) => {
+        asked.push(url);
+        return null;
+      },
+      '',
+      { pluginPaths },
+    );
+    assert.ok(asked.includes('https://ex.com/wp-content/plugins/elementor/readme.txt'));
+  });
+
   void it('a plugins/ folder inside a theme, on another site, or with no WordPress themes beside it is not a plugin', () => {
     const { plugins } = extractWpPluginsWithPath(
       [
         'https://ex.com/wp-content/themes/acme/assets/plugins/slick/slick.js',
-        'https://cdn.jsdelivr.net/npm/x/wp-content/plugins/zoom/zoom.js',
         'https://cdn.jsdelivr.net/gh/a/b/plugins/zoom/zoom.js',
         'https://ex.com/static/plugins/slider/slider.js',
         'https://ex.com/wp/wp-includes/js/wp-embed.js',

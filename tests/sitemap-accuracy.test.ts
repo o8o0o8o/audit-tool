@@ -14,6 +14,7 @@ import { IndexabilityValidator } from '../lib/analyzers/site-wide/indexability-v
 import {
   AuditOrchestrator,
   bucketSitemapStatuses,
+  countHeldBackClaims,
   pagesMissingFromSitemap,
 } from '../lib/orchestrators/audit-orchestrator';
 import { ProgressManager, type ProgressResults } from '../lib/orchestrators/progress-manager';
@@ -188,29 +189,50 @@ void describe('SitemapParser.parseSitemaps with a sitemap that cannot be read', 
     assert.ok(result.errors.some((e) => e.message === 'Failed to fetch nested sitemap'));
   });
 
-  void it('after two timeouts on a host, its further sitemaps get one short try and no browser', async () => {
+  const fourChildren = () => {
     const many =
       '<sitemapindex>' +
       ['a', 'b', 'c', 'd'].map((n) => `<sitemap><loc>https://e.com/${n}.xml</loc></sitemap>`).join('') +
       '</sitemapindex>';
     const calls: string[] = [];
+    const fetchPlain = async (url: string) => {
+      if (url.endsWith('index.xml')) return new Response(many, { status: 200 });
+      calls.push(url);
+      throw abortError();
+    };
+    return { calls, fetchPlain };
+  };
+  const timeoutError = () => Object.assign(new Error('page.goto: Timeout 30000ms exceeded'), { name: 'TimeoutError' });
+
+  void it('after two plain timeouts on a host, its further sitemaps get one short plain try', async () => {
+    const { calls, fetchPlain } = fourChildren();
     let browser = 0;
     const result = await SitemapParser.parseSitemaps('https://e.com', ['https://e.com/index.xml'], {
-      fetchPlain: async (url) => {
-        if (url.endsWith('index.xml')) return new Response(many, { status: 200 });
-        calls.push(url);
-        throw abortError();
-      },
+      fetchPlain,
       fetchBrowser: async () => {
         browser++;
-        throw new Error('no browser');
+        throw timeoutError();
       },
     });
     assert.strictEqual(calls.filter((u) => u.endsWith('/a.xml')).length, 2);
     assert.strictEqual(calls.filter((u) => u.endsWith('/c.xml')).length, 1);
     assert.strictEqual(calls.filter((u) => u.endsWith('/d.xml')).length, 1);
-    assert.strictEqual(browser, 2);
+    assert.strictEqual(browser, 2, 'the browser timed out twice there, so it is not tried again');
     assert.strictEqual(result.unread.length, 4);
+  });
+
+  void it('keeps the browser for a host whose browser loads did not time out (a bot-protected site)', async () => {
+    const { fetchPlain } = fourChildren();
+    const tried: string[] = [];
+    const result = await SitemapParser.parseSitemaps('https://e.com', ['https://e.com/index.xml'], {
+      fetchPlain,
+      fetchBrowser: async (url) => {
+        tried.push(url);
+        return { status: 200, text: URLSET };
+      },
+    });
+    assert.strictEqual(tried.length, 4);
+    assert.deepStrictEqual(result.unread, []);
   });
 
   void it('counts sitemaps not started within the time budget as not read', async () => {
@@ -722,6 +744,68 @@ void describe('other readers of sitemap membership and size', () => {
     } finally {
       unread.cleanup();
     }
+  });
+});
+
+void describe('review follow-ups', () => {
+  void it('held-back orphans count only when the crawl is not partial for another reason', () => {
+    const pages = { 'https://e.com/b': page({}) };
+    const membership = { 'https://e.com/a': true };
+    assert.deepStrictEqual(countHeldBackClaims(pages, membership, 18, { partialOtherwise: true }), {
+      notInSitemap: 1,
+      orphans: 0,
+    });
+    assert.deepStrictEqual(countHeldBackClaims(pages, membership, 3, {}), { notInSitemap: 1, orphans: 3 });
+    assert.deepStrictEqual(countHeldBackClaims(pages, membership, 3, { singlePage: true }), {
+      notInSitemap: 0,
+      orphans: 3,
+    });
+  });
+
+  void it('rewrites "N of M pages" and a link list whose only shown link goes', () => {
+    const agg = new ErrorAggregator();
+    agg.addError(
+      'A',
+      '3 of 10 pages have X. Pages: <a href="https://e.com/s">https://e.com/s</a> and 2 more.',
+      'low',
+      undefined,
+      3,
+    );
+    agg.suppressExamplesByUrl(new Set(['https://e.com/s']));
+    const d = agg.getData().details.A;
+    assert.strictEqual(d.count, 2);
+    assert.strictEqual(d.examples[0], '2 of 9 pages have X. Pages: 2 pages.');
+  });
+
+  void it('drops an empty "Pages: ." when the only listed page goes', () => {
+    const agg = new ErrorAggregator();
+    agg.addError('B', '2 page(s) have X. Pages: <a href="https://e.com/s">https://e.com/s</a>.', 'low', undefined, 2);
+    agg.suppressExamplesByUrl(new Set(['https://e.com/s']));
+    assert.strictEqual(agg.getData().details.B.examples[0], '1 page(s) have X.');
+  });
+
+  void it('a page named by a per-page example and a site-wide restatement is taken out once', () => {
+    const agg = new ErrorAggregator();
+    for (const p of ['a', 'b', 'c']) agg.addError('C', `missing on https://e.com/${p}`, 'low');
+    const list = ['a', 'b', 'c'].map((p) => `<li><a href="https://e.com/${p}">x</a></li>`).join('');
+    agg.addError('C', `3 page(s):<ul>${list}</ul>`, 'low', undefined, 3, true);
+    assert.strictEqual(agg.getData().details.C.count, 3);
+    agg.suppressExamplesByUrl(new Set(['https://e.com/a']));
+    assert.strictEqual(agg.getData().details.C.count, 2);
+  });
+
+  void it('sitemaps skipped for time are not sent back for a re-run', () => {
+    const only = sitemapUnreadNotice({ unread: [{ url: 'https://e.com/x.xml', reason: 'time-budget' }] });
+    assert.match(only, /x\.xml \(not read: time limit\)/);
+    assert.match(only, /They were skipped because reading the sitemaps reached the audit's 10-minute limit\./);
+    assert.doesNotMatch(only, /Re-run/);
+    const mixed = sitemapUnreadNotice({
+      unread: [
+        { url: 'https://e.com/x.xml', reason: 'time-budget' },
+        { url: 'https://e.com/y.xml', reason: 'timeout' },
+      ],
+    });
+    assert.match(mixed, /1 of them were skipped .* Re-run the audit to check the others\./);
   });
 });
 

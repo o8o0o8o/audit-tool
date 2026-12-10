@@ -893,6 +893,15 @@ class SEOData {
     // Run all site-wide validations
     // Bridge internal pageData to the orchestrator's expected shape
     const sitemapIncomplete = isSitemapIncomplete(this.#results.sitemaps);
+    // Lead scans load a fixed sample; a page cap or --limit leaves sitemap URLs out or stops
+    // with found URLs still queued; a resume of an unfinished crawl lost the links it had found.
+    // Kept apart from the unread sitemap, so the run notice blames it only for its own claims.
+    const partialOtherwise = isPartialCrawl({
+      lead: this.#lead,
+      sitemapUrlsHeld: this.#sitemapUrlsBeyondLimit.length,
+      urlsLeftUnloaded: this.#results.pageData.urlsLeftUnloaded ?? 0,
+      frontierLost: this.#results.pageData.frontierLost === true,
+    });
     const { defectivePageUrls, heldBackClaims } = await AuditOrchestrator.runSiteWideValidation(
       this.#results.pageData as Parameters<typeof AuditOrchestrator.runSiteWideValidation>[0],
       this.origin ?? '',
@@ -906,16 +915,9 @@ class SEOData {
         sitemapMembership: this.#results.sitemaps?.allUrls,
         sitemapIncomplete,
         singlePage: this.#page !== null,
-        // Lead scans load a fixed sample; a page cap or --limit leaves sitemap URLs out or stops
-        // with found URLs still queued; a resume of an unfinished crawl lost the links it had found;
-        // a sitemap that could not be read left its pages out.
-        sampledCrawl: isPartialCrawl({
-          lead: this.#lead,
-          sitemapUrlsHeld: this.#sitemapUrlsBeyondLimit.length,
-          urlsLeftUnloaded: this.#results.pageData.urlsLeftUnloaded ?? 0,
-          frontierLost: this.#results.pageData.frontierLost === true,
-          sitemapIncomplete,
-        }),
+        // A sitemap that could not be read left its pages out too.
+        sampledCrawl: partialOtherwise || sitemapIncomplete,
+        partialOtherwise,
       },
     );
 

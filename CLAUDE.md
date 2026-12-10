@@ -471,7 +471,7 @@ audit-results/
 - Missing in robots.txt
 - Sitemap image/video/news extension errors: `<image:image>` without `<image:loc>`, more than 1000 images per URL, video missing thumbnail/title/description/content-or-player or with a duration outside 1–28800 s, news missing name/language/publication date/title, media URLs that are not absolute, and extension tags without an `xmlns` declaration (LOW)
 - Sitemap image/video URLs that fail to load (main audit only; up to 50 URLs, 5 at a time; redirects followed; 401/403/429 counted as blocked, not failed)
-- A sitemap the audit could not read (timed out after a second, longer try and the browser fallback; network error; refused with 401/403/429 or a bot challenge) is not a finding: metadata records `sitemaps.unread`, both reports say so at the top, and no "not in sitemap" or orphan-page claims are made. A 5xx is a finding too; a 404 or an HTML page is only a finding
+- A sitemap the audit could not read (timed out, or got a 502/503/504, after a second, longer try and the browser fallback; network error; refused with 401/403/429 or a bot challenge; not started within the 10-minute limit for reading sitemaps, `SITEMAP_READ_BUDGET_MS`) is not a finding: metadata records `sitemaps.unread`, both reports say so at the top, and no "not in sitemap" or orphan-page claims are made. A 5xx is a finding too; a 404 or an HTML page is only a finding
 
 ### Pagination / Crawl-Budget Issues
 

@@ -87,12 +87,14 @@ export interface SitemapFetchDeps {
 /**
  * Limits on reading one run's sitemaps, shared by every fetch of `parseSitemaps`: a total time
  * budget (sitemaps not started before it runs out are counted as not read), and per host the
- * number of sitemaps that timed out — after two, that host gets one short try, no long retry
- * and no browser.
+ * sitemaps whose plain fetch timed out — after two, that host gets one short plain try and no
+ * long retry — and those whose browser load timed out — after two, no browser either (a
+ * bot-protected site still gets the browser while only plain fetches time out).
  */
 export interface SitemapReadBudget {
   deadline: number;
   timeoutsByHost: Map<string, number>;
+  browserTimeoutsByHost?: Map<string, number>;
 }
 
 /** Sitemaps of a host that timed out before its further sitemaps get only one short try. */
@@ -151,8 +153,10 @@ export async function fetchSitemapText(
   const fetchPlain = deps.fetchPlain ?? defaultFetchPlain;
   const fetchBrowser = deps.fetchBrowser ?? fetchTextViaBrowser;
   const host = hostOfUrl(url);
-  // A host whose sitemaps keep timing out gets one short try: no long retry, no browser.
+  // A host whose sitemaps keep timing out gets one short plain try, and no browser once the
+  // browser timed out there too.
   const shortTry = (budget?.timeoutsByHost.get(host) ?? 0) >= HOST_TIMEOUTS_BEFORE_SHORT_TRY;
+  const skipBrowser = (budget?.browserTimeoutsByHost?.get(host) ?? 0) >= HOST_TIMEOUTS_BEFORE_SHORT_TRY;
   let status: number | null = null;
   let headers: Headers | null = null;
   let text = '';
@@ -187,7 +191,15 @@ export async function fetchSitemapText(
   }
   // Plain fetch blocked, unanswered or not a sitemap — a real browser can clear a JS
   // bot-protection challenge and reach the actual XML.
-  const viaBrowser = shortTry ? null : await fetchBrowser(url, THRESHOLDS.MAX_SITEMAP_FETCH).catch(() => null);
+  const viaBrowser = skipBrowser
+    ? null
+    : await fetchBrowser(url, THRESHOLDS.MAX_SITEMAP_FETCH).catch((error: unknown) => {
+        if (budget && isTimeoutError(error)) {
+          budget.browserTimeoutsByHost ??= new Map();
+          budget.browserTimeoutsByHost.set(host, (budget.browserTimeoutsByHost.get(host) ?? 0) + 1);
+        }
+        return null;
+      });
   if (viaBrowser && looksLikeSitemap(viaBrowser.text)) return viaBrowser;
   if (status === null && viaBrowser) {
     // The plain fetch never got an answer; judge by the browser's.
@@ -195,9 +207,9 @@ export async function fetchSitemapText(
     headers = null;
     text = viaBrowser.text;
   }
+  if (isTimeoutError(thrown) && budget) budget.timeoutsByHost.set(host, (budget.timeoutsByHost.get(host) ?? 0) + 1);
   if (status === null) {
     const timedOut = isTimeoutError(thrown);
-    if (timedOut && budget) budget.timeoutsByHost.set(host, (budget.timeoutsByHost.get(host) ?? 0) + 1);
     return { status, text, failure: { reason: timedOut ? 'timeout' : 'network' } };
   }
   // A challenge page in place of the XML is a refusal whatever its status.
@@ -486,6 +498,7 @@ class SitemapParser {
     const budget: SitemapReadBudget = {
       deadline: now() + THRESHOLDS.SITEMAP_READ_BUDGET_MS,
       timeoutsByHost: new Map(),
+      browserTimeoutsByHost: new Map(),
     };
     // Past the time budget the remaining sitemaps are not fetched, only counted as not read.
     const outOfTime = (url: string) => {

@@ -1,3 +1,5 @@
+import { THRESHOLDS } from '../constants';
+
 /**
  * Facts about the run's sitemap that every report reads the same way: which sitemaps could not
  * be read on our side, and how many URLs the sitemap lists.
@@ -50,7 +52,7 @@ function reasonLabel(failure: SitemapReadFailure): string {
     case 'error':
       return 'could not be processed';
     case 'time-budget':
-      return 'not fetched: the time for reading sitemaps ran out';
+      return 'not read: time limit';
   }
 }
 
@@ -74,10 +76,18 @@ export function sitemapUnreadNotice(sitemaps: unknown): string {
     count(held?.orphans) ? `${count(held?.orphans)} page(s) as orphaned` : '',
   ].filter(Boolean);
   const heldNote = heldParts.length ? ` Left out for that reason: ${heldParts.join(' and ')}.` : '';
+  // Sitemaps skipped for time would hit the same limit again; only the failed ones are worth a re-run.
+  const skipped = unread.filter((f) => f.reason === 'time-budget').length;
+  const failed = unread.length - skipped;
+  const minutes = Math.round(THRESHOLDS.SITEMAP_READ_BUDGET_MS / 60000);
+  const skippedNote = skipped
+    ? ` ${skipped === unread.length ? 'They were' : `${skipped} of them were`} skipped because reading the sitemaps reached the audit's ${minutes}-minute limit.`
+    : '';
+  const rerun = failed ? ` Re-run the audit to check ${skipped ? 'the others' : 'them'}.` : '';
   return (
     `${what} could not be read during this audit: ${shown}${more}. ` +
-    `The pages they list are unknown to this run, so the report makes no "not in sitemap" or orphan-page claims.${heldNote} ` +
-    'Re-run the audit to check them.'
+    `The pages they list are unknown to this run, so the report makes no "not in sitemap" or orphan-page claims.${heldNote}` +
+    `${skippedNote}${rerun}`
   );
 }
 

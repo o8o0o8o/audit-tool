@@ -56,10 +56,12 @@ function examplePages(reach: SiteReach | undefined, index: number, example: stri
 
 /**
  * A multi-page example without the pages in `drop`: their list items (or bare links) are taken
- * out and its page count `from` becomes `to`, also in a "showing K of N" note.
+ * out and its page count `from` becomes `to` — in "N page(s)", "N of M pages" (M drops too) and
+ * a "showing K of N" note. A link list left with only "and N more" reads "N pages".
  */
 function exampleWithoutPages(example: string, drop: Set<string>, from: number, to: number): string {
   const cites = (fragment: string) => citedUrls(fragment, drop).size > 0;
+  const removedPages = from - to;
   let listedRemoved = 0;
   let text = example.replace(/<li\b[^>]*>[\s\S]*?<\/li>/gi, (item) => {
     if (!cites(item)) return item;
@@ -74,10 +76,18 @@ function exampleWithoutPages(example: string, drop: Set<string>, from: number, t
     });
     // The first link of a list leaves its separator behind: "pages: , <a…" → "pages: <a…".
     text = text.replace(/:\s*,\s*/g, ': ');
+    // The only link shown went: "Pages: and 13 more." → "Pages: 13 pages."; "Pages: ." goes.
+    text = text.replace(/:\s*and (\d+) more\b/g, ': $1 pages');
+    text = text.replace(/\s*\b[A-Z][\w ]*:\s*\.(?=\s|$)/g, '');
   }
   text = text.replace(/showing (\d+) of (\d+)/, (whole, shown: string, total: string) =>
     Number(total) === from ? `showing ${Math.max(0, Number(shown) - listedRemoved)} of ${to}` : whole,
   );
+  // "N of M pages": both drop (the defective pages are no longer counted on either side).
+  const ofTotal = new RegExp(`\\b${from} of (\\d+)(?= (?:crawled |analysed |indexable )?(?:page|URL))`);
+  if (ofTotal.test(text)) {
+    return text.replace(ofTotal, (_whole, total: string) => `${to} of ${Math.max(to, Number(total) - removedPages)}`);
+  }
   return text.replace(new RegExp(`\\b${from}(?= (?:indexable )?(?:page|URL))`), String(to));
 }
 
@@ -356,9 +366,10 @@ class ErrorAggregator {
    * site-wide example that stands for several pages (`siteReach.pages`) loses only
    * those pages: their list items go, its page count drops by them, and it is
    * removed only when no page is left. The finding's count drops by the pages
-   * taken out, floored at the surviving example count. A finding left with no
-   * examples is dropped (severity tally adjusted) unless its examples were
-   * truncated — then other occurrences remain that no example shows.
+   * taken out (a page named by several examples counts once), floored at one
+   * while any example is left. A finding left with no examples is dropped
+   * (severity tally adjusted) unless its examples were truncated — then other
+   * occurrences remain that no example shows.
    *
    * @returns the number of examples removed or rewritten across all findings.
    */
@@ -372,6 +383,8 @@ class ErrorAggregator {
       const kept: string[] = [];
       let removedPages = 0;
       let touched = 0;
+      // A page named by a per-page example and by a site-wide restatement is still one page.
+      const removedUrls = new Set<string>();
       for (const example of detail.examples) {
         const cited = citedUrls(example, urls);
         if (cited.size === 0) {
@@ -384,6 +397,7 @@ class ErrorAggregator {
         const left = stood > 1 ? stood - cited.size : 0;
         const taken = stood - Math.max(0, left);
         removedPages += taken;
+        for (const url of cited) removedUrls.add(url);
         if (left > 0) {
           const rewritten = exampleWithoutPages(example, cited, stood, left);
           kept.push(rewritten);
@@ -401,7 +415,12 @@ class ErrorAggregator {
       if (touched === 0) continue;
       touchedTotal += touched;
       detail.examples = kept;
-      detail.count = Math.max((detail.count ?? kept.length) - removedPages, kept.length);
+      // Kept examples can name the same pages (a per-page example and its site-wide
+      // restatement), so the floor is one page while any example is left, not one per example.
+      detail.count = Math.max(
+        (detail.count ?? kept.length) - Math.min(removedPages, removedUrls.size),
+        kept.length ? 1 : 0,
+      );
       if (kept.length === 0 && (detail.count === 0 || !detail.truncated)) this.#dropFinding(key, detail.severity);
     }
     return touchedTotal;

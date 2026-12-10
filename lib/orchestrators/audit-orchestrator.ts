@@ -255,6 +255,23 @@ export function bucketSitemapStatuses(
 }
 
 /**
+ * The "not in sitemap" and orphan claims an unread sitemap held back, for the run notice. Orphans
+ * count only when the crawl is not partial for another reason (page cap, quick scan, lost
+ * frontier): those would have been held back anyway.
+ */
+export function countHeldBackClaims(
+  pages: Record<string, PageInfo>,
+  sitemapMembership: Record<string, unknown>,
+  orphansFound: number,
+  options: { singlePage?: boolean; partialOtherwise?: boolean },
+): { notInSitemap: number; orphans: number } {
+  return {
+    notInSitemap: options.singlePage ? 0 : pagesMissingFromSitemap(pages, sitemapMembership).length,
+    orphans: options.partialOtherwise ? 0 : orphansFound,
+  };
+}
+
+/**
  * Discovered 200 HTML pages the sitemap does not list. A noindex page is meant to stay out of the
  * sitemap, and with no sitemap nothing can be missing from it. The caller skips the check when a
  * sitemap could not be read (`isSitemapIncomplete`): it may list these pages.
@@ -875,6 +892,8 @@ class AuditOrchestrator {
       sitemapIncomplete?: boolean;
       singlePage?: boolean;
       sampledCrawl?: boolean;
+      /** `partialOtherwise`: the crawl is partial even without an unread sitemap (cap, lead, lost frontier). */
+      partialOtherwise?: boolean;
     } = {},
   ) {
     // Load analysis config for analyzers that support configurable thresholds
@@ -1124,13 +1143,10 @@ class AuditOrchestrator {
     // ("Orphan page (no internal links point to it)").
     // A sitemap that could not be read may list any of these pages: no "not in sitemap" claim,
     // only a count of the claims held back for the run notice.
-    let heldBackClaims: { notInSitemap: number; orphans: number } | undefined;
-    if (options.sitemapIncomplete) {
-      heldBackClaims = {
-        notInSitemap: options.singlePage ? 0 : pagesMissingFromSitemap(pageData.pages, sitemapMembership).length,
-        orphans: orphansFound,
-      };
-    } else if (!options.singlePage) {
+    const heldBackClaims = options.sitemapIncomplete
+      ? countHeldBackClaims(pageData.pages, sitemapMembership, orphansFound, options)
+      : undefined;
+    if (!options.sitemapIncomplete && !options.singlePage) {
       AuditOrchestrator.#reportPagesMissingFromSitemap(pageData.pages, sitemapMembership, saveError);
     }
     await AuditOrchestrator.#reconcileSitemapStatusCodes(

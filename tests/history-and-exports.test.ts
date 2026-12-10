@@ -12,6 +12,9 @@ import { isLoadedHtmlPage, loadedPageMetric } from '../lib/utils/page-counts';
 import { runSettingsOf, settingsDifferences } from '../lib/scoring/run-settings';
 import { buildCheckpointMetadata, resolveResumeSettings, type ProgressResults } from '../lib/orchestrators/progress-manager';
 import { ReportDataProcessor } from '../lib/reports/data-processor';
+import { siteProbeRunSettings } from '../lib/seo-data';
+import { siteProbeSteps } from '../lib/analyzers/site-checks/site-probes';
+import { SCORING_VERSION } from '../lib/scoring/scoring-version';
 import { normalise, renderNoPresetHtml } from './fixtures/report-fixture/make-golden';
 import { getHistoricalProgress } from '../lib/reports/sections/historical-progress';
 import { getPerformanceStats } from '../lib/reports/sections/performance-stats';
@@ -320,6 +323,26 @@ void describe('history: run settings', () => {
       const h = ReportDataProcessor.loadHistory('example.com', { runTimestamp: 'r3', settings: runSettingsOf({}) });
       assert.equal(h?.previousAudit?.runTimestamp, 'r1');
       assert.deepEqual(h?.trendData?.labels, ['full-1', 'full-2']);
+      // Scores are compared between this run's own snapshot and the previous one, not the latest.
+      m.saveHistory({
+        domain: 'example.com',
+        audits: [
+          snapshot({ runTimestamp: 'r1', scoringVersion: SCORING_VERSION, settings: runSettingsOf({}) }),
+          snapshot({ runTimestamp: 'r2', scoringVersion: SCORING_VERSION, settings: runSettingsOf({}) }),
+          snapshot({ runTimestamp: 'r3', scoringVersion: SCORING_VERSION + 1, settings: runSettingsOf({}) }),
+        ],
+      });
+      const own = ReportDataProcessor.loadHistory('example.com', { runTimestamp: 'r2', settings: runSettingsOf({}) });
+      assert.equal(own?.previousAudit?.runTimestamp, 'r1');
+      assert.equal(own?.scoresComparable, true);
+      m.saveHistory({
+        domain: 'example.com',
+        audits: [
+          snapshot({ date: 'full-1', runTimestamp: 'r1', settings: runSettingsOf({}) }),
+          snapshot({ date: 'limited', runTimestamp: 'r2', settings: runSettingsOf({ limit: 50 }) }),
+          snapshot({ date: 'full-2', runTimestamp: 'r3', settings: runSettingsOf({}) }),
+        ],
+      });
       const limited = ReportDataProcessor.loadHistory('example.com', {
         runTimestamp: 'r2',
         settings: runSettingsOf({ limit: 50 }),
@@ -364,6 +387,32 @@ void describe('history: counts from before the page-count fix', () => {
 });
 
 void describe('resuming a run keeps its settings', () => {
+  void it('a resumed public run skips the JS-secrets scan and the takeover check', () => {
+    const saved = process.env.SEO_AUDIT_PROFILE;
+    delete process.env.SEO_AUDIT_PROFILE;
+    try {
+      // --proceed typed without --profile=public on a checkpoint of a public scan.
+      const resumed = resolveResumeSettings({ passive: false, publicProfile: false, limit: null }, { publicProfile: true });
+      const ctx = siteProbeRunSettings(resumed);
+      assert.equal(ctx.profile, 'public');
+      const steps = siteProbeSteps('https://example.com', {}, { ...ctx, skipBrowser: true }).map(([name]) => name);
+      assert.ok(!steps.includes('JS secrets'), steps.join(', '));
+      assert.ok(!steps.includes('subdomain takeover'), steps.join(', '));
+
+      // The resolved value wins over the environment either way.
+      process.env.SEO_AUDIT_PROFILE = 'public';
+      const standard = siteProbeSteps('https://example.com', {}, {
+        ...siteProbeRunSettings({ passive: false, publicProfile: false }),
+        skipBrowser: true,
+      }).map(([name]) => name);
+      assert.ok(standard.includes('JS secrets'));
+      assert.ok(standard.includes('subdomain takeover'));
+    } finally {
+      if (saved === undefined) delete process.env.SEO_AUDIT_PROFILE;
+      else process.env.SEO_AUDIT_PROFILE = saved;
+    }
+  });
+
   void it('passive and the public profile are never turned off; the checkpoint limit wins', () => {
     const r = resolveResumeSettings(
       { passive: false, publicProfile: false, limit: null },

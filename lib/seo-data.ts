@@ -23,7 +23,7 @@ import { SitemapParser } from './parsers/sitemap-parser';
 import { probeSitemapMedia } from './orchestrators/sitemap-media-probe';
 import { AEOAnalyzer } from './analyzers/seo/aeo-analyzer';
 import { SiteTextFilesAnalyzer } from './analyzers/seo/site-text-files-analyzer';
-import { runSiteProbes } from './analyzers/site-checks/site-probes';
+import { runSiteProbes, type SiteProbeContext } from './analyzers/site-checks/site-probes';
 import { RequestCounter } from './leads/request-counter';
 import { robotsBlockedPageFinding } from './orchestrators/single-page';
 
@@ -60,6 +60,18 @@ export function crawlPageBudget(
 ): number | null {
   if (lead) return limit || null;
   return fullAuditPageBudget(limit, cap);
+}
+
+/**
+ * The run settings the site probes get: the resolved `passive` and public profile (on `--proceed`
+ * the checkpoint's, see `resolveResumeSettings`), so the probes never decide from the
+ * environment or the command line alone.
+ */
+export function siteProbeRunSettings(settings: {
+  passive: boolean;
+  publicProfile: boolean;
+}): Pick<SiteProbeContext, 'passive' | 'profile'> {
+  return { passive: settings.passive, profile: settings.publicProfile ? 'public' : 'standard' };
 }
 
 export function resolveResumeAgentic(requested: boolean, pages: Record<string, unknown> | undefined): boolean {
@@ -167,7 +179,9 @@ class SEOData {
     this.#lead = options.lead ?? false;
     this.#page = options.page ?? null;
     this.#passive = options.passive ?? this.#lead;
-    this.#publicProfile = options.publicProfile ?? false;
+    // The SEO_AUDIT_PROFILE environment variable is only an input (callers that pass no option);
+    // the resolved value, checkpoint included on --proceed, is the one the site probes get.
+    this.#publicProfile = options.publicProfile ?? process.env.SEO_AUDIT_PROFILE === 'public';
     this.#resultsBase = options.resultsBase ?? DEFAULT_RESULTS_BASE;
 
     // Initialize incoming links tracking (Map<target, Set<source>>)
@@ -924,7 +938,7 @@ class SEOData {
             robotsUserAgents: this.#results.robots?.['user-agent'],
             sitemapUrls: this.#results.sitemaps?.urls ?? {},
             discoveredUrls: Object.keys(this.#results.pageData.incomingLinks ?? {}),
-            passive: this.#passive,
+            ...siteProbeRunSettings({ passive: this.#passive, publicProfile: this.#publicProfile }),
             onBrowserRequest: this.#requestCounter?.observeBrowser,
           },
         );

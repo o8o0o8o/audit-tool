@@ -864,9 +864,9 @@ class ComparisonAudit {
             <tr>
               <th>Path</th>
               <th>Status</th>
-              <th>LCP Delta</th>
-              <th>CLS Delta</th>
-              <th>TTFB Delta</th>
+              <th title="Compare site minus origin site">LCP (compare − origin)</th>
+              <th title="Compare site minus origin site">CLS (compare − origin)</th>
+              <th title="Compare site minus origin site">TTFB (compare − origin)</th>
               <th>Fixed</th>
               <th>New Issues</th>
               <th>Changes</th>

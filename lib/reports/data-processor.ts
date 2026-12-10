@@ -268,7 +268,11 @@ class ReportDataProcessor {
       // The latest earlier run with the same settings, never this run's own snapshot.
       const previousAudit = HistoryManager.previousComparableAudit(audits, current.runTimestamp, current.settings);
 
-      const comparable = scoresComparable(audits[audits.length - 1], previousAudit);
+      // This run's own snapshot (by runTimestamp), else the latest one.
+      const ownSnapshot =
+        (current.runTimestamp ? audits.find((a) => a.runTimestamp === current.runTimestamp) : undefined) ??
+        audits[audits.length - 1];
+      const comparable = scoresComparable(ownSnapshot, previousAudit);
 
       return { trendData, previousAudit, audits, scoresComparable: comparable };
     } catch (e: unknown) {

@@ -342,7 +342,9 @@ and the Phase 2 report. The CSV export is unaffected. Covered by
   (`HistoryManager.previousComparableAudit`), never the run's own snapshot;
   the trend keeps only the audits with the run's settings. A run resumed with
   `--proceed` keeps the checkpoint's `--passive`, `--profile=public` and
-  `--limit` (passive and the public profile are never turned off).
+  `--limit` (passive and the public profile are never turned off); the site
+  probes get these resolved values (`siteProbeRunSettings`), not the command
+  line or `SEO_AUDIT_PROFILE`.
 - **Issue counts are page counts.** History snapshots, `issues_breakdown.csv`
   and the HTML report's CSV export and "minimum pages" filter use the
   finding's `count`, not the length of its example list (capped at 100).

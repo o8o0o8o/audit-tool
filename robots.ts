@@ -1,6 +1,7 @@
 // Enable TypeScript imports via tsx
 import * as fs from 'fs';
 import { SCORING_VERSION, scoringVersionOf } from './lib/scoring/scoring-version';
+import { runSettingsOf } from './lib/scoring/run-settings';
 import * as path from 'path';
 import * as https from 'https';
 import * as http from 'http';
@@ -582,13 +583,16 @@ async function audit() {
       } else if (seo.data && seo.fileManager?.timestamp) {
         const manager = new HistoryManager(seo.domainName!);
 
-        // Get previous score before adding new snapshot
+        // Previous score before adding the new snapshot: the latest earlier run with the same
+        // settings, never this run's own snapshot (saved already if the run was restarted).
         try {
           const history = manager.loadHistory();
-          if (history?.audits && history.audits.length > 0) {
-            const lastAudit = history.audits[history.audits.length - 1];
-            seo.data.previousScore = previousScoreFrom(lastAudit);
-          }
+          const previous = HistoryManager.previousComparableAudit(
+            history?.audits ?? [],
+            seo.fileManager.timestamp,
+            runSettingsOf(seo.data),
+          );
+          if (previous) seo.data.previousScore = previousScoreFrom(previous);
         } catch (e: unknown) {
           console.debug('Could not load previous history:', (e as Error).message);
         }

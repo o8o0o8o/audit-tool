@@ -1,22 +1,23 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
-import zlib from 'node:zlib';
 import { HistoryManager } from '../historyManager';
 import { buildComparisonHtml } from '../generateComparison';
 import { generateIssuesCSV, generateSummaryCSV } from '../generateCSV';
 import { csvCell, csvCellSource, csvText } from '../lib/utils/csv';
 import { isLoadedHtmlPage, loadedPageMetric } from '../lib/utils/page-counts';
 import { runSettingsOf, settingsDifferences } from '../lib/scoring/run-settings';
-import { buildCheckpointMetadata, type ProgressResults } from '../lib/orchestrators/progress-manager';
+import { buildCheckpointMetadata, resolveResumeSettings, type ProgressResults } from '../lib/orchestrators/progress-manager';
+import { ReportDataProcessor } from '../lib/reports/data-processor';
+import { normalise, renderNoPresetHtml } from './fixtures/report-fixture/make-golden';
 import { getHistoricalProgress } from '../lib/reports/sections/historical-progress';
 import { getPerformanceStats } from '../lib/reports/sections/performance-stats';
 import { getExecutiveSummary } from '../lib/reports/sections/executive-summary';
 import { calculateChartData, getScripts } from '../lib/reports/sections/scripts';
-import { pageH1, pageMetrics } from '../lib/comparison/comparison-audit';
+import { pageH1, pageMetricDeltas, pageMetrics } from '../lib/comparison/comparison-audit';
 import type { AuditResults, AuditSnapshot, PageInfo, ReportSectionData } from '../lib/types';
 
 function tmpDir(): string {
@@ -246,31 +247,139 @@ void describe('history: run settings', () => {
   });
 
   void it('the HTML history shows no change since a previous audit with other settings', () => {
-    const dir = tmpDir();
-    try {
-      writeFileSync(path.join(dir, 'metadata.json.gz'), zlib.gzipSync(JSON.stringify({ passive: true })));
-      const data = {
-        jsonData: { analysis: { summary: { overallScore: 90, totalIssues: 3 } } },
-        pages: [],
-        pageData: { pages: {} },
-        trendData: { labels: ['a', 'b'], scores: [70, 90], issues: [10, 3] },
-        previousAudit: snapshot({ settings: runSettingsOf({}) }),
-        runDir: dir,
-      } as unknown as ReportSectionData;
-      const html = getHistoricalProgress(data);
-      assert.match(html, /The previous audit: Different settings \(--passive\)/);
-      assert.doesNotMatch(html, /Score Change/);
-      assert.doesNotMatch(html, /Issues Change/);
+    const data = {
+      jsonData: { analysis: { summary: { overallScore: 90, totalIssues: 3 } } },
+      pages: [],
+      pageData: { pages: {} },
+      trendData: { labels: ['a', 'b'], scores: [70, 90], issues: [10, 3] },
+      previousAudit: snapshot({ settings: runSettingsOf({}) }),
+      runSettings: runSettingsOf({ passive: true }),
+    } as unknown as ReportSectionData;
+    const html = getHistoricalProgress(data);
+    assert.match(html, /The previous audit: Different settings \(--passive\)/);
+    assert.doesNotMatch(html, /Score Change/);
+    assert.doesNotMatch(html, /Issues Change/);
 
-      // Same settings: the change cards are back.
-      writeFileSync(path.join(dir, 'metadata.json.gz'), zlib.gzipSync(JSON.stringify({})));
-      const same = getHistoricalProgress(data);
-      assert.match(same, /Score Change/);
-      assert.match(same, /Issues Change/);
-      assert.doesNotMatch(same, /Different settings/);
+    // Same settings: the change cards are back.
+    const same = getHistoricalProgress({ ...data, runSettings: runSettingsOf({}) });
+    assert.match(same, /Score Change/);
+    assert.match(same, /Issues Change/);
+    assert.doesNotMatch(same, /Different settings/);
+  });
+
+  void it('settings follow the flags, not the site size: the page cap is not compared', () => {
+    // A site that grew past the default cap: the second crawl was cut, the first was not.
+    const before = snapshot({ settings: runSettingsOf({}) });
+    const after = snapshot({ settings: runSettingsOf({ pageCap: { cap: 5000 } }) });
+    const cmp = new HistoryManager('example.com').compareAudits(before, after);
+    assert.equal(cmp.settingsComparable, true);
+    assert.match(cmp.settingsNote ?? '', /page cap \(5000 pages\) stopped the crawl of one of these audits/);
+    assert.equal(HistoryManager.sameSettingsAs(after.settings!, [before, after]).length, 2);
+  });
+
+  void it('a --limit the whole sitemap fits in counts as no limit', () => {
+    const sitemaps = { total: 2000, urls: {}, 'https://example.com/sitemap.xml': { total: 2000 } };
+    assert.equal(runSettingsOf({ limit: 100000, sitemaps }).limit, null);
+    assert.equal(runSettingsOf({ limit: 2000, sitemaps }).limit, null);
+    assert.equal(runSettingsOf({ limit: 50, sitemaps: { ...sitemaps, total: 50 } }).limit, 50);
+    // Sitemap size unknown: the limit stays.
+    assert.equal(runSettingsOf({ limit: 100000 }).limit, 100000);
+  });
+
+  void it('the previous audit is the latest earlier run with the same settings, never this run', () => {
+    const full = (runTimestamp: string) => snapshot({ runTimestamp, settings: runSettingsOf({}) });
+    const audits = [
+      full('r1'),
+      snapshot({ runTimestamp: 'r2', settings: runSettingsOf({ limit: 50 }) }),
+      full('r3'),
+      full('r4'),
+    ];
+    const pick = (ts: string | null, settings = runSettingsOf({})) =>
+      HistoryManager.previousComparableAudit(audits, ts, settings)?.runTimestamp ?? null;
+    assert.equal(pick('r4'), 'r3', 'a restarted run is not its own previous');
+    assert.equal(pick('r3'), 'r1', 'the --limit run in between is skipped');
+    assert.equal(pick('r5'), 'r4', 'a run not yet in the history compares with the latest');
+    assert.equal(pick('r1'), null);
+    assert.equal(pick('r4', runSettingsOf({ limit: 50 })), 'r2');
+  });
+
+  void it('the report history picks the previous audit and trend by this run’s settings', () => {
+    const dir = tmpDir();
+    const cwd = process.cwd();
+    try {
+      process.chdir(dir);
+      const m = new HistoryManager('example.com');
+      m.saveHistory({
+        domain: 'example.com',
+        audits: [
+          snapshot({ date: 'full-1', runTimestamp: 'r1', settings: runSettingsOf({}) }),
+          snapshot({ date: 'limited', runTimestamp: 'r2', settings: runSettingsOf({ limit: 50 }) }),
+          snapshot({ date: 'full-2', runTimestamp: 'r3', settings: runSettingsOf({}) }),
+        ],
+      });
+      const h = ReportDataProcessor.loadHistory('example.com', { runTimestamp: 'r3', settings: runSettingsOf({}) });
+      assert.equal(h?.previousAudit?.runTimestamp, 'r1');
+      assert.deepEqual(h?.trendData?.labels, ['full-1', 'full-2']);
+      const limited = ReportDataProcessor.loadHistory('example.com', {
+        runTimestamp: 'r2',
+        settings: runSettingsOf({ limit: 50 }),
+      });
+      assert.equal(limited?.previousAudit ?? null, null);
     } finally {
+      process.chdir(cwd);
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+void describe('history: counts from before the page-count fix', () => {
+  const cap = 100;
+  const legacy = (count: number) => snapshot({ issues: { 'Missing alt text': { severity: 'medium', count } } });
+  const current = (count: number) =>
+    snapshot({ settings: runSettingsOf({}), issues: { 'Missing alt text': { severity: 'medium', count } } });
+
+  void it('an old capped count is a lower bound: no "Increased" line', () => {
+    const cmp = new HistoryManager('example.com').compareAudits(legacy(cap), current(2400));
+    assert.deepEqual(cmp.regressions, []);
+    assert.deepEqual(cmp.improvements, []);
+    assert.deepEqual(cmp.classified?.real, []);
+  });
+
+  void it('a new count below the cap is still a real reduction', () => {
+    const cmp = new HistoryManager('example.com').compareAudits(legacy(cap), current(60));
+    assert.deepEqual(cmp.improvements, ['Missing alt text: Reduced from 100 to 60 pages (-40)']);
+  });
+
+  void it('an old count below the cap is exact', () => {
+    const cmp = new HistoryManager('example.com').compareAudits(legacy(40), current(60));
+    assert.equal(cmp.regressions.length, 1);
+  });
+
+  void it('issue trends give no direction or change from a capped old count', () => {
+    const trends = new HistoryManager('example.com').generateIssueTrends([legacy(cap), current(2400)]);
+    const t = trends?.['Missing alt text'];
+    assert.equal(t?.trend, 'stable');
+    assert.equal(t?.change, 0);
+  });
+});
+
+void describe('resuming a run keeps its settings', () => {
+  void it('passive and the public profile are never turned off; the checkpoint limit wins', () => {
+    const r = resolveResumeSettings(
+      { passive: false, publicProfile: false, limit: null },
+      { passive: true, publicProfile: true, limit: 50 },
+    );
+    assert.deepEqual({ passive: r.passive, publicProfile: r.publicProfile, limit: r.limit }, {
+      passive: true,
+      publicProfile: true,
+      limit: 50,
+    });
+    assert.equal(r.warnings.length, 3);
+    const same = resolveResumeSettings({ passive: true, publicProfile: false, limit: 50 }, { passive: true, limit: 50 });
+    assert.deepEqual(same.warnings, []);
+    // A checkpoint from before the settings were recorded keeps what the command line asks.
+    const legacy = resolveResumeSettings({ passive: true, publicProfile: false, limit: 20 }, {});
+    assert.deepEqual([legacy.passive, legacy.limit], [true, 20]);
   });
 });
 
@@ -448,6 +557,15 @@ void describe('two-site comparison', () => {
     assert.equal(pageH1({ url: 'x' } as PageInfo), '');
   });
 
+  void it('per-page deltas are compare minus origin, null when a side is missing', () => {
+    const origin = pageMetrics({ url: 'o', LCP: 2000, TTFB: 300 } as PageInfo);
+    const compare = pageMetrics({ url: 'c', LCP: 2500, CLS: 0.1 } as PageInfo);
+    const d = pageMetricDeltas(origin, compare);
+    assert.equal(d.LCP, 500);
+    assert.equal(d.TTFB, null);
+    assert.equal(d.CLS, null);
+  });
+
   void it('category bars skip a category one side did not score', () => {
     const summary = (categoryScores: Record<string, number>) => ({
       analysis: { summary: { overallScore: 70, totalIssues: 1, categoryScores } },
@@ -501,5 +619,29 @@ void describe('summary.csv', () => {
     assert.ok(rows.includes('Overall score,64'));
     assert.ok(!csv.includes('Overall SEO Score'));
     assert.ok(rows.includes('Total URLs in Sitemap,1000'));
+  });
+});
+
+void describe('report anchors with chosen sections', () => {
+  void it('the skip link points at the first rendered section and the score rules stay reachable', () => {
+    const html = renderNoPresetHtml({ sections: ['pages-table'] });
+    assert.match(html, /<a href="#pages-table" class="skip-link">/);
+    assert.ok(html.includes('href="#score-rules"'), 'the pages table links to the score rules');
+    assert.ok(html.includes('id="score-rules"'), 'and the block is in the report');
+    const noScore = renderNoPresetHtml({ sections: ['pages-table'], noScore: true });
+    assert.ok(!noScore.includes('id="score-rules"'));
+  });
+
+  void it('the full report keeps one score-rules block, in the executive summary', () => {
+    const html = renderNoPresetHtml();
+    assert.match(html, /<a href="#executive-summary" class="skip-link">/);
+    assert.equal(html.split('id="score-rules"').length - 1, 1);
+  });
+
+  void it('the golden comparison ignores the compiled CSV cell source', () => {
+    const a = `x /* csv-cell-source */\nfunction csvCell(v){return v}\n/* end csv-cell-source */ y`;
+    const b = `x /* csv-cell-source */\nfunction csvCell(value) {\n  return value;\n}\n/* end csv-cell-source */ y`;
+    assert.equal(normalise(a), normalise(b));
+    assert.equal(normalise(a), 'x <CSV_CELL_SOURCE> y');
   });
 });

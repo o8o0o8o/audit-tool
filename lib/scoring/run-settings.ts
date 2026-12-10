@@ -1,3 +1,5 @@
+import { isSitemapEntry } from '../utils/page-counts';
+
 /**
  * The run settings that change what an audit finds, stored with every history snapshot. Two
  * audits that ran with different settings are not compared: a `--passive` run skips the
@@ -6,7 +8,12 @@
  *
  * Read from the run's results (in memory) or its `metadata.json.gz`, which carry the same keys:
  * `crawlProfile.perf`, `passive`, `publicProfile`, `visual`, `agentic` (written only when off),
- * `limit` (only when set) and `pageCap` (only when the cap stopped the crawl).
+ * `limit` (only when set), `sitemaps` and `pageCap` (only when the cap stopped the crawl).
+ *
+ * Settings follow the flags, not the site: a `--limit` at or above the whole sitemap cut nothing
+ * and counts as no limit. The page cap is recorded but not compared: whether the default cap
+ * stops a crawl depends on the site's size, so a site growing past it would otherwise lose its
+ * history. A capped run is compared with a note instead (`pageCapNote`).
  *
  * Report-only choices (`--preset` sections, `--checks`, `--no-score`) are not settings here:
  * they filter the report, and the snapshot is taken from the unfiltered audit. A speed preset
@@ -23,20 +30,20 @@ export interface RunSettings {
   visual: boolean;
   /** Agentic browsing checks (on unless `--no-agentic`). */
   agentic: boolean;
-  /** `--limit`: sitemap pages allowed; null = no limit. */
+  /** `--limit`: sitemap pages allowed; null = no limit, or a limit the whole sitemap fit in. */
   limit: number | null;
-  /** The page cap that stopped the crawl (`--max-pages`); null = the cap did not cut the crawl. */
+  /** The page cap that stopped the crawl (`--max-pages`); null = the cap did not cut the crawl. Not compared. */
   pageCap: number | null;
 }
 
-const SETTING_LABELS: Record<keyof RunSettings, string> = {
+/** The settings two runs must share to be compared, with the flag that sets each. */
+const COMPARED_SETTINGS: Partial<Record<keyof RunSettings, string>> = {
   perf: '--perf',
   passive: '--passive',
   publicProfile: '--profile=public',
   visual: '--visual',
   agentic: 'agentic checks',
   limit: '--limit',
-  pageCap: 'page cap (--max-pages)',
 };
 
 const positiveOrNull = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null);
@@ -50,8 +57,15 @@ export function runSettingsOf(run: object | null | undefined): RunSettings {
     visual?: unknown;
     agentic?: unknown;
     limit?: unknown;
+    sitemaps?: Record<string, unknown> | null;
     pageCap?: { cap?: unknown } | null;
   };
+  const limit = positiveOrNull(r.limit);
+  // The whole sitemap (per-sitemap totals; `sitemaps.total` is what the limit kept). 0 = unknown.
+  const sitemaps = r.sitemaps ?? {};
+  const fullSitemap = Object.keys(sitemaps)
+    .filter((key) => isSitemapEntry(sitemaps, key))
+    .reduce((sum, key) => sum + (positiveOrNull((sitemaps[key] as { total?: unknown }).total) ?? 0), 0);
   const perf = r.crawlProfile && typeof r.crawlProfile === 'object' ? r.crawlProfile.perf === true : undefined;
   return {
     ...(perf === undefined ? {} : { perf }),
@@ -59,7 +73,7 @@ export function runSettingsOf(run: object | null | undefined): RunSettings {
     publicProfile: r.publicProfile === true,
     visual: r.visual === true,
     agentic: r.agentic !== false,
-    limit: positiveOrNull(r.limit),
+    limit: limit !== null && fullSitemap > 0 && limit >= fullSitemap ? null : limit,
     pageCap: positiveOrNull(r.pageCap?.cap),
   };
 }
@@ -80,11 +94,11 @@ export function settingsDifferences(
 ): string[] {
   if (!a || !b) return [];
   const out: string[] = [];
-  for (const key of Object.keys(SETTING_LABELS) as Array<keyof RunSettings>) {
+  for (const [key, label] of Object.entries(COMPARED_SETTINGS) as Array<[keyof RunSettings, string]>) {
     const x = a[key];
     const y = b[key];
     if (x === undefined || y === undefined) continue;
-    if (x !== y) out.push(SETTING_LABELS[key]);
+    if (x !== y) out.push(label);
   }
   return out;
 }
@@ -108,6 +122,13 @@ export function settingsComparable(a: object | null | undefined, b: object | nul
 
 export function differentSettingsNote(differences: string[]): string {
   return `Different settings (${differences.join(', ')}): these two audits did not run the same checks on the same pages, so no changes between them are shown.`;
+}
+
+/** A note when the page cap stopped the crawl of either run; null when it cut neither. */
+export function pageCapNote(a: Partial<RunSettings> | null | undefined, b: Partial<RunSettings> | null | undefined): string | null {
+  const caps = [a?.pageCap, b?.pageCap].filter((c): c is number => typeof c === 'number' && c > 0);
+  if (caps.length === 0) return null;
+  return `The page cap (${Math.max(...caps)} pages) stopped the crawl of ${caps.length === 2 ? 'both audits' : 'one of these audits'}, so a change in counts may come from the pages loaded.`;
 }
 
 export const SETTINGS_UNKNOWN_NOTE =

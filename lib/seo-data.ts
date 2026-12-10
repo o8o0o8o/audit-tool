@@ -14,7 +14,7 @@ import { sanitizeDomainName } from '../validators';
 import { FileManager } from './storage/file-manager';
 import { ScoreCalculator } from './scoring/score-calculator';
 import { ErrorAggregator, isDefectivePageOwnerFinding } from './utils/error-aggregator';
-import { ProgressManager, resolveResumeVisual } from './orchestrators/progress-manager';
+import { ProgressManager, resolveResumeSettings, resolveResumeVisual } from './orchestrators/progress-manager';
 import { AuditOrchestrator } from './orchestrators/audit-orchestrator';
 import { CrawlerEngine } from './crawler/crawler-engine';
 import { followHomeDomainMove } from './crawler/home-redirect';
@@ -428,6 +428,19 @@ class SEOData {
       this.#agentic = agentic;
       this.#results.agentic = agentic;
       if (this.#crawlerEngine) this.#crawlerEngine.agentic = agentic;
+      const settings = resolveResumeSettings(
+        { passive: this.#passive, publicProfile: this.#publicProfile, limit: this.#limit },
+        restored.results,
+      );
+      for (const w of settings.warnings) console.warn(`  ⚠️  ${w}`);
+      this.#passive = settings.passive;
+      this.#publicProfile = settings.publicProfile;
+      if (settings.limit !== this.#limit) {
+        this.#limit = settings.limit;
+        if (this.#crawlerEngine && !this.#page) {
+          this.#crawlerEngine.maxPages = crawlPageBudget(this.#limit, this.#lead, this.#pageCap);
+        }
+      }
       if (this.#passive) this.#results.passive = true;
       if (this.#publicProfile) this.#results.publicProfile = true;
       if (this.#limit) this.#results.limit = this.#limit;

@@ -296,7 +296,9 @@ explanation cannot drift from the maths:
 - HTML report: an expandable "How is this score calculated?" block
   (`#score-rules`) in the executive summary; historical-progress score cards,
   the score trend chart, category deltas and the per-page Security / Cache /
-  A11y / Content columns link to it with an ⓘ.
+  A11y / Content columns link to it with an ⓘ. When `--sections` leaves the
+  executive summary out, the block goes into the Crawl setup panel, and the
+  "Skip to content" link points at the first section shown.
 - Phase 2 report: the Methodology section carries a category/weight/method
   table and the overall blend.
 - `generateComparison.ts` embeds the same block.
@@ -321,20 +323,32 @@ and the Phase 2 report. The CSV export is unaffected. Covered by
   after it saved its history does not add a second point to the trend.
 - **Only runs with the same settings are compared.** Each snapshot stores the
   run settings that change what an audit finds (`lib/scoring/run-settings.ts`):
-  `--perf`, `--passive`, `--profile=public`, `--visual`, the agentic checks,
-  `--limit` and the page cap when it stopped the crawl. They are read from the
-  run's results, and from `metadata.json.gz` for the report (`agentic` is
-  written only when off, `limit` only when set). A speed preset counts through
-  what it sets (`quick` = `--limit=50`, `deep` = `--perf`); `--sections`,
-  `--checks` and `--no-score` only filter the report and are not settings.
-  When two snapshots differ, the comparison (`compareAudits`,
-  `generateComparison.ts`, the HTML History section) says "Different settings
-  (…)" and shows no score change, no deltas and no fixed / new issues; the
-  trend keeps only the audits with the latest audit's settings. A snapshot
-  saved before settings were recorded is still compared, with a note.
+  `--perf`, `--passive`, `--profile=public`, `--visual`, the agentic checks
+  and `--limit`. They are read from the run's results, and from
+  `metadata.json.gz` for the report (`agentic` is written only when off,
+  `limit` only when set). Settings follow the flags, not the site: a `--limit`
+  the whole sitemap fits in counts as no limit, and the page cap is recorded
+  but not compared (whether the default cap stops a crawl depends on the
+  site's size); a comparison where the cap cut a crawl carries a note. A speed
+  preset counts through what it sets (`quick` = `--limit=50`, `deep` =
+  `--perf`); `--sections`, `--checks` and `--no-score` only filter the report
+  and are not settings. When two snapshots differ, the comparison
+  (`compareAudits`, `generateComparison.ts`, the HTML History section) says
+  "Different settings (…)" and shows no score change, no deltas and no fixed /
+  new issues. A snapshot saved before settings were recorded is still
+  compared, with a note.
+- **The previous audit** of a run (HTML History, the CLI's "vs Previous") is
+  the latest earlier snapshot with the same settings
+  (`HistoryManager.previousComparableAudit`), never the run's own snapshot;
+  the trend keeps only the audits with the run's settings. A run resumed with
+  `--proceed` keeps the checkpoint's `--passive`, `--profile=public` and
+  `--limit` (passive and the public profile are never turned off).
 - **Issue counts are page counts.** History snapshots, `issues_breakdown.csv`
   and the HTML report's CSV export and "minimum pages" filter use the
   finding's `count`, not the length of its example list (capped at 100).
+  Snapshots saved before that (no `settings`) stored the capped length: a count
+  of 100 there is a lower bound, so it gives no "Increased" line, no trend
+  direction and no change figure unless the newer count is below 100.
 - **CSV cells** follow one rule (`lib/utils/csv.ts`) in `generateCSV.ts` and in
   the HTML report's download buttons, which embed the same functions: a text
   starting with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading
@@ -344,9 +358,11 @@ and the Phase 2 report. The CSV export is unaffected. Covered by
   word-count chart read loaded HTML pages only (status 200, no redirect stub,
   no file) and leave out a page without the value. In two-site comparisons a
   category, metric or insight missing on either side gets no bar and no delta.
-  The HTML report's two-site comparison and its summary CSV both give the
-  compare site minus the origin site; history comparisons give the newer audit
-  minus the older.
+  The HTML report's two-site comparison, its summary CSV and the `--compare`
+  comparison report (`lib/comparison/comparison-audit.ts`: scores, issue
+  counts, per-page metrics; "fixed" = on the origin page only) all give the
+  compare site minus the origin site, read as "origin → compare"; history
+  comparisons give the newer audit minus the older.
 - `summary.csv` labels the score "Overall score" and counts the whole sitemap
   (the per-sitemap totals, as the executive summary does), not the part
   `--limit` kept.

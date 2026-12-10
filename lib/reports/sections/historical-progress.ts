@@ -7,10 +7,8 @@ import { escapeHtml, getSeverityBadge } from '../html-utils';
 import { truncateText } from '../../utils';
 import { extractAnalysis, extractSummary } from '../data-processor';
 import { getDeltaCssColor } from '../comparison-helpers';
-import * as path from 'path';
 import { SCORES_NOT_COMPARABLE_NOTE } from '../../scoring/scoring-version';
 import { differentSettingsNote, runSettingsOf, settingsDifferences, snapshotSettings } from '../../scoring/run-settings';
-import { FileManager } from '../../storage/file-manager';
 import type { ReportSectionData, TrendDataCompat, AuditSnapshot, IssueTrend } from '../../types';
 
 const SCORE_RULES_LINK = '<a href="#score-rules" class="score-rules-link" title="How is this score calculated?">ⓘ</a>';
@@ -42,7 +40,10 @@ function getHistoricalProgress(data: ReportSectionData) {
 
   // A previous audit that ran with other settings (--limit, --perf, --passive, …) is not
   // compared at all: its differences come from the settings, not from the site.
-  const settingsDiffs = settingsDifferences(snapshotSettings(previousAudit), currentRunSettings(data));
+  const settingsDiffs = settingsDifferences(
+    snapshotSettings(previousAudit),
+    data.runSettings ?? runSettingsOf(data.jsonData),
+  );
   const sameSettings = settingsDiffs.length === 0;
   // Scores from different scoring rules are never subtracted: the change may not be the site's.
   const comparable = data.scoresComparable !== false && sameSettings;
@@ -95,22 +96,6 @@ function getHistoricalProgress(data: ReportSectionData) {
       ${getInsightTrends(trendData)}
     </div>
   `;
-}
-
-/**
- * Settings of the run this report shows, from its `metadata.json.gz` (the keys
- * `runSettingsOf` reads), else from the loaded audit data (single-file runs).
- */
-function currentRunSettings(data: ReportSectionData) {
-  if (data.runDir) {
-    try {
-      const metadata = FileManager.readJsonFile(path.join(data.runDir, 'metadata.json.gz')) as object | null;
-      if (metadata && typeof metadata === 'object') return runSettingsOf(metadata);
-    } catch {
-      // No metadata file (legacy single-file run): fall back to the loaded data.
-    }
-  }
-  return runSettingsOf(data.jsonData);
 }
 
 /**

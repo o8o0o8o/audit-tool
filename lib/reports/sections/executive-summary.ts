@@ -12,7 +12,7 @@ import { extractSummary, extractPageInsights } from '../data-processor';
 import { getLetterGrade, estimateScoreAfterFixes, escapeHtml } from '../../utils';
 import { SCORING } from '../../constants';
 import { scoringRulesHtml } from '../../scoring/scoring-rules';
-import { computePageCounts } from '../../utils/page-counts';
+import { computePageCounts, getRealSitemapTotal } from '../../utils/page-counts';
 import { getIssueTableCounts, reportDetails } from './issues-detail';
 import type { PageInfo, ReportSectionData, CategoryScores, ComparisonData } from '../../types';
 
@@ -29,22 +29,8 @@ function getExecutiveSummary(data: ReportSectionData) {
   return getSingleExecutiveSummary(data);
 }
 
-/** A per-sitemap entry of `sitemaps` (not the merged `urls`, `total` or the `allUrls` list). */
-export function isSitemapEntry(sitemaps: Record<string, unknown>, key: string): boolean {
-  const v = sitemaps[key];
-  return key !== 'urls' && key !== 'total' && key !== 'allUrls' && !!v && typeof v === 'object' && !Array.isArray(v);
-}
-
-/** Real sitemap URL count: sums per-sitemap totals, since `sitemaps.total` can be `--limit`-truncated. */
-export function getRealSitemapTotal(sitemaps: Record<string, unknown>): number {
-  const summed = Object.keys(sitemaps)
-    .filter((key) => isSitemapEntry(sitemaps, key))
-    .reduce(
-      (sum, key) => sum + ((((sitemaps[key] ?? {}) as Record<string, unknown>).total as number | undefined) ?? 0),
-      0,
-    );
-  return summed > 0 ? summed : ((sitemaps.total as number) ?? 0);
-}
+// Sitemap totals live with the page counts; re-exported for the report sections that import them here.
+export { isSitemapEntry, getRealSitemapTotal } from '../../utils/page-counts';
 
 /**
  * Pages crawled (`computePageCounts`: loaded pages, error responses included, no redirects or

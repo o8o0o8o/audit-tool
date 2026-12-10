@@ -7417,8 +7417,7 @@
       })();
 
       // CSV Export Functionality: the same cell rules as generateCSV.ts (lib/utils/csv.ts)
-      function csvCell(value){if(value===null||value===void 0)return"";let str=String(value);if(typeof value==="string"&&/^[=+\-@\t\r]/.test(str))str="'"+str;if(/[",\r\n]/.test(str))return'"'+str.replace(/"/g,'""')+'"';return str}
-function csvText(value){if(value===null||value===void 0)return"";return String(value).replace(/<[^>]*>/g,"").replace(/&(#x[0-9a-f]+|#[0-9]+|amp|lt|gt|quot|apos|nbsp);/gi,function(whole,ent){const e=ent.toLowerCase();if(e==="amp")return"&";if(e==="lt")return"<";if(e==="gt")return">";if(e==="quot")return'"';if(e==="apos")return"'";if(e==="nbsp")return" ";const code=e.charAt(1)==="x"?parseInt(e.slice(2),16):parseInt(e.slice(1),10);return code>0&&code<=1114111?String.fromCodePoint(code):whole}).replace(/\s+/g," ").trim()}
+      <CSV_CELL_SOURCE>
       function escapeCSV(value) {
           return csvCell(value);
       }

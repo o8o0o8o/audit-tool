@@ -2,8 +2,8 @@
  * CSV cells, the same rules for every export: `generateCSV.ts` on the server and the HTML
  * report's download buttons in the browser. The report embeds these two functions as source
  * (`csvCellSource()`), so their bodies must stay plain JavaScript with no imports, no helpers
- * outside the function and no named inner functions (`tests/csv-escape.test.ts` runs the
- * embedded copy on the same cases).
+ * outside the function and no named inner functions (`tests/history-and-exports.test.ts` runs
+ * the embedded copy on the same cases).
  */
 
 /**
@@ -43,7 +43,15 @@ export function csvText(value: unknown): string {
     .trim();
 }
 
-/** Source of `csvCell` and `csvText` for the report's inline script. */
+export const CSV_SOURCE_START = '/* csv-cell-source */';
+export const CSV_SOURCE_END = '/* end csv-cell-source */';
+
+/**
+ * Source of `csvCell` and `csvText` for the report's inline script, between two marker comments
+ * (the golden report test replaces what is between them, since the compiled text depends on the
+ * TypeScript runner's version).
+ */
 export function csvCellSource(): string {
-  return `${csvCell.toString()}\n${csvText.toString()}`;
+  return `${CSV_SOURCE_START}\n${csvCell.toString()}\n${csvText.toString()}\n${CSV_SOURCE_END}`;
 }
+

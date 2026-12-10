@@ -4,7 +4,7 @@ import * as path from 'path';
 import { ReportDataProcessor } from './lib/reports/data-processor';
 import { getLetterGrade } from './lib/utils';
 import { csvCell, csvText } from './lib/utils/csv';
-import { getRealSitemapTotal } from './lib/reports/sections/executive-summary';
+import { getRealSitemapTotal } from './lib/utils/page-counts';
 import type {
   PageInfo,
   AnalysisDetail,

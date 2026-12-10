@@ -56,6 +56,7 @@ interface MetadataData {
   visual?: boolean;
   passive?: boolean;
   publicProfile?: boolean;
+  limit?: number;
   leadScan?: unknown;
   singlePage?: unknown;
   homeRedirect?: HomeRedirect;
@@ -80,6 +81,31 @@ export function resolveResumeVisual(
     visual: checkpoint,
     warning: `--visual is ${requested ? 'on' : 'off'} but the resumed audit ran with it ${checkpoint ? 'on' : 'off'}; keeping ${checkpoint ? 'on' : 'off'} so every page is checked the same way.`,
   };
+}
+
+/**
+ * On `--proceed` the checkpoint's settings carry on, like `visual`, so the whole run is one audit
+ * with one set of settings. `passive` and `publicProfile` only ever add a restriction: on if
+ * either the checkpoint or the command line has them (a checkpoint from before they were
+ * recorded cannot turn them off). The checkpoint's `--limit` wins when it recorded one.
+ */
+export function resolveResumeSettings(
+  requested: { passive: boolean; publicProfile: boolean; limit: number | null },
+  checkpoint: { passive?: unknown; publicProfile?: unknown; limit?: unknown },
+): { passive: boolean; publicProfile: boolean; limit: number | null; warnings: string[] } {
+  const warnings: string[] = [];
+  const passive = requested.passive || checkpoint.passive === true;
+  if (passive !== requested.passive) warnings.push('the resumed audit ran with --passive; keeping it on.');
+  const publicProfile = requested.publicProfile || checkpoint.publicProfile === true;
+  if (publicProfile !== requested.publicProfile) {
+    warnings.push('the resumed audit ran with --profile=public; keeping it.');
+  }
+  const saved = typeof checkpoint.limit === 'number' && checkpoint.limit > 0 ? checkpoint.limit : null;
+  const limit = saved ?? requested.limit;
+  if (saved !== null && saved !== requested.limit) {
+    warnings.push(`--limit is ${requested.limit ?? 'not set'} but the resumed audit ran with --limit=${saved}; keeping ${saved}.`);
+  }
+  return { passive, publicProfile, limit, warnings };
 }
 
 /** The checkpoint `metadata.json` payload; records `visual` so `--proceed` resumes with the same setting. */
@@ -273,6 +299,10 @@ class ProgressManager {
       isMultiLang: metadataTyped.isMultiLang,
       timing: metadataTyped.timing,
       visual: checkpointVisual(metadataTyped),
+      // Run settings the resumed run keeps (`resolveResumeSettings`).
+      ...(metadataTyped.passive === true ? { passive: true } : {}),
+      ...(metadataTyped.publicProfile === true ? { publicProfile: true } : {}),
+      ...(typeof metadataTyped.limit === 'number' && metadataTyped.limit > 0 ? { limit: metadataTyped.limit } : {}),
       ...(metadataTyped.leadScan ? { leadScan: metadataTyped.leadScan } : {}),
       ...(metadataTyped.singlePage ? { singlePage: metadataTyped.singlePage } : {}),
       ...(metadataTyped.homeRedirect ? { homeRedirect: metadataTyped.homeRedirect } : {}),

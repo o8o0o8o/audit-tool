@@ -1639,6 +1639,8 @@ export interface ReportSectionData {
   previousAudit?: AuditSnapshot | null;
   /** False when this audit and the previous one were scored by different scoring rules. */
   scoresComparable?: boolean;
+  /** Settings of the run this report shows (`lib/scoring/run-settings.ts`). */
+  runSettings?: RunSettings;
   sitemaps?: Record<string, unknown>;
   robots?: Record<string, unknown>;
   isMultiLang?: boolean;

@@ -39,7 +39,7 @@ interface PageDelta {
   compareUrl: string;
   /** HTTP status of each side; null when the record has none. */
   status: { origin: number | null; compare: number | null };
-  /** origin − compare per metric; null when either side did not measure it. */
+  /** compare − origin per metric; null when either side did not measure it. */
   deltas: Record<string, number | null>;
   changes: Record<string, { origin: string; compare: string; changed: boolean }>;
   issues: { fixed: string[]; new: string[]; persistent: string[] };
@@ -73,6 +73,23 @@ export function pageMetrics(page: PageInfo): PageMetrics {
     FCP: finiteOrNull(page.FCP),
     pageSize: finiteOrNull(page.totalResponseSize),
     requestCount: finiteOrNull(page.totalNumberOfRequests),
+  };
+}
+
+/** Per-metric deltas, compare minus origin (positive = compare higher; for these metrics, worse); null when either side is missing. */
+export function pageMetricDeltas(origin: PageMetrics, compare: PageMetrics): Record<keyof PageMetrics, number | null> {
+  const delta = (key: keyof PageMetrics): number | null => {
+    const a = origin[key];
+    const b = compare[key];
+    return a === null || b === null ? null : b - a;
+  };
+  return {
+    LCP: delta('LCP'),
+    CLS: delta('CLS'),
+    TTFB: delta('TTFB'),
+    FCP: delta('FCP'),
+    pageSize: delta('pageSize'),
+    requestCount: delta('requestCount'),
   };
 }
 
@@ -390,6 +407,8 @@ class ComparisonAudit {
       low: s.lowCount ?? 0,
     });
 
+    // Every delta is compare minus origin, the "origin → compare" reading the report and the
+    // console show (and the direction of the HTML report's comparison).
     const diffScores = (a: ScoreSet, b: ScoreSet): ScoreSet => ({
       overall: a.overall - b.overall,
       seo: a.seo - b.seo,
@@ -428,8 +447,8 @@ class ComparisonAudit {
         originOnlyPages: matchStats.originOnlyCount,
         compareOnlyPages: matchStats.compareOnlyCount,
         matchPercentage: matchStats.matchPercentage,
-        scoreComparison: { origin: oScores, compare: cScores, delta: diffScores(oScores, cScores) },
-        issueComparison: { origin: oIssues, compare: cIssues, delta: diffIssues(oIssues, cIssues) },
+        scoreComparison: { origin: oScores, compare: cScores, delta: diffScores(cScores, oScores) },
+        issueComparison: { origin: oIssues, compare: cIssues, delta: diffIssues(cIssues, oIssues) },
       },
       pageComparisons,
       originOnly: this.#formatUnmatchedPages(matchResult.originOnly),
@@ -454,20 +473,7 @@ class ComparisonAudit {
     const originMetrics = pageMetrics(origin);
     const compareMetrics = pageMetrics(compare);
 
-    // Calculate metric deltas (positive = origin is higher; for these metrics, higher is worse)
-    const delta = (key: keyof PageMetrics): number | null => {
-      const a = originMetrics[key];
-      const b = compareMetrics[key];
-      return a === null || b === null ? null : a - b;
-    };
-    const deltas = {
-      LCP: delta('LCP'),
-      CLS: delta('CLS'),
-      TTFB: delta('TTFB'),
-      FCP: delta('FCP'),
-      pageSize: delta('pageSize'),
-      requestCount: delta('requestCount'),
-    };
+    const deltas = pageMetricDeltas(originMetrics, compareMetrics);
 
     // Check for content changes
     const changes = {
@@ -498,8 +504,8 @@ class ComparisonAudit {
     const compareIssues = new Set(compare.issues?.map((i: Issue) => i.message ?? String(i)) ?? []);
 
     const issues = {
-      fixed: [...compareIssues].filter((i) => !originIssues.has(i)), // In compare but not origin = fixed
-      new: [...originIssues].filter((i) => !compareIssues.has(i)), // In origin but not compare = new
+      fixed: [...originIssues].filter((i) => !compareIssues.has(i)), // In origin but not compare = fixed
+      new: [...compareIssues].filter((i) => !originIssues.has(i)), // In compare but not origin = new
       persistent: [...originIssues].filter((i) => compareIssues.has(i)), // In both
     };
 
@@ -965,13 +971,14 @@ class ComparisonAudit {
    * Get summary banner HTML
    */
   #getSummaryBanner(scoreDelta: number, improvements: number, regressions: number) {
+    // scoreDelta is compare minus origin.
     if (scoreDelta > 5) {
       return `<div class="summary-banner improved">
-        Origin scores ${scoreDelta} points higher overall with ${improvements} improved pages
+        ${escapeHtml(this.compareDomain)} scores ${scoreDelta} points higher overall than ${escapeHtml(this.originDomain)}, with ${improvements} improved pages
       </div>`;
     } else if (scoreDelta < -5) {
       return `<div class="summary-banner regressed">
-        Origin scores ${Math.abs(scoreDelta)} points lower overall with ${regressions} regressed pages
+        ${escapeHtml(this.compareDomain)} scores ${Math.abs(scoreDelta)} points lower overall than ${escapeHtml(this.originDomain)}, with ${regressions} regressed pages
       </div>`;
     } else {
       return `<div class="summary-banner mixed">

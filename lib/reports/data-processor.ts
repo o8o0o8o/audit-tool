@@ -6,6 +6,7 @@
 import { isConfidentLanguageMismatch } from '../utils/language-confidence';
 import * as fs from 'fs';
 import { scoresComparable } from '../scoring/scoring-version';
+import { runSettingsOf, type RunSettings } from '../scoring/run-settings';
 import * as path from 'path';
 import { FileManager } from '../storage/file-manager';
 import { HistoryManager } from '../../historyManager';
@@ -165,6 +166,8 @@ class ReportDataProcessor {
         : {}),
       // Present only when the page cap stopped the crawl.
       ...((metadata as { pageCap?: unknown }).pageCap ? { pageCap: (metadata as { pageCap?: unknown }).pageCap } : {}),
+      // The run's settings, for picking the audits its history compares with.
+      runSettings: runSettingsOf(metadata),
       repoAnalysis,
       pageData: {
         pages,
@@ -232,7 +235,10 @@ class ReportDataProcessor {
    * @param {string} domainName - Domain name
    * @returns {Object|null} History data with trendData and previousAudit, or null
    */
-  static loadHistory(domainName: string) {
+  static loadHistory(
+    domainName: string,
+    current: { runTimestamp: string | null; settings: RunSettings | null } = { runTimestamp: null, settings: null },
+  ) {
     try {
       const historyManager = new HistoryManager(domainName);
       const audits = historyManager.getAllAudits();
@@ -241,8 +247,9 @@ class ReportDataProcessor {
         return null;
       }
 
-      // Use HistoryManager's generateTrendData which includes issueTrends
-      const fullTrendData = historyManager.generateTrendData();
+      // Use HistoryManager's generateTrendData which includes issueTrends; only audits with this
+      // run's settings (a --limit=50 run is no point on a full audit's trend).
+      const fullTrendData = historyManager.generateTrendData(current.settings);
 
       // Map to expected field names for compatibility
       const trendData = fullTrendData
@@ -258,7 +265,8 @@ class ReportDataProcessor {
           }
         : null;
 
-      const previousAudit = audits.length >= 2 ? audits[audits.length - 2] : null;
+      // The latest earlier run with the same settings, never this run's own snapshot.
+      const previousAudit = HistoryManager.previousComparableAudit(audits, current.runTimestamp, current.settings);
 
       const comparable = scoresComparable(audits[audits.length - 1], previousAudit);
 
@@ -401,7 +409,12 @@ class ReportDataProcessor {
     // A single-page audit is not part of it either: one page's score is no point on the site's trend.
     const isLeadScan = Boolean((jsonData as { leadScan?: unknown }).leadScan);
     const isSinglePage = Boolean((jsonData as { singlePage?: unknown }).singlePage);
-    const historyData = isLeadScan || isSinglePage ? null : this.loadHistory(domainName);
+    // This run's settings and its history key (the run directory's name is the snapshot's runTimestamp).
+    const runSettings =
+      ((jsonData as { runSettings?: RunSettings }).runSettings as RunSettings | undefined) ?? runSettingsOf(jsonData);
+    const runTimestamp = path.basename(path.dirname(file)) || null;
+    const historyData =
+      isLeadScan || isSinglePage ? null : this.loadHistory(domainName, { runTimestamp, settings: runSettings });
 
     const pageData = (jsonData.pageData ?? {
       pages: {},
@@ -431,6 +444,7 @@ class ReportDataProcessor {
       trendData: historyData?.trendData ?? null,
       previousAudit: historyData?.previousAudit ?? null,
       scoresComparable: historyData?.scoresComparable ?? true,
+      runSettings,
       sitemaps: jsonData.sitemaps ?? {},
       robots: jsonData.robots ?? {},
       isMultiLang: jsonData.isMultiLang ?? false,

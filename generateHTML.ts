@@ -15,6 +15,7 @@ import { escapeHtml } from './lib/reports/html-utils';
 import { extractSummary } from './lib/reports/data-processor';
 import { statPercentile } from './lib/utils';
 import { renderPanel, severityChip, getPanelScript } from './lib/reports/sections/report-panel';
+import { scoringRulesHtml } from './lib/scoring/scoring-rules';
 import { renderReportHeader, renderStatTiles, pageCountStats } from './lib/reports/sections/report-header';
 import { collectUiFindings } from './lib/reports/sections/ui-issues';
 import { countDetectedTechnologies } from './lib/reports/sections/technology-stack';
@@ -393,6 +394,7 @@ function generateHTML(
     comparison: (reportData as Record<string, unknown>).comparison as ReportSectionData['comparison'],
     noScore: selection.noScore === true,
     runDir: path.dirname(file),
+    runSettings: (reportData as { runSettings?: ReportSectionData['runSettings'] }).runSettings,
   };
 
   const agenticAnalysis = (jsonData as { analysis?: { details?: Record<string, AnalysisDetail>; summary?: { categoryScores?: { agentic?: number } } } }).analysis;
@@ -520,7 +522,15 @@ function generateHTML(
     id: 'configuration',
     title: 'Crawl setup',
     meta: 'robots.txt, sitemaps, crawl coverage and timing',
-    body: `<div id="configuration">${getConfigInfo(sectionData)}</div>`,
+    // The score-rules block lives in the executive summary; without it (--sections), it goes here
+    // so the ⓘ links of the other sections still reach it.
+    body: `<div id="configuration">${getConfigInfo(sectionData)}</div>${
+      !selection.noScore &&
+      !rendered.some((r) => r.id === 'executive-summary') &&
+      rendered.some((r) => r.html.includes('href="#score-rules"'))
+        ? scoringRulesHtml()
+        : ''
+    }`,
   });
   // The default layout keeps the crawl setup just before the pages table; a preset puts it last.
   const lastIsPages = !chosen && rendered.at(-1)?.id === 'pages-table';
@@ -582,7 +592,7 @@ function generateHTML(
       <div class="reading-progress" id="readingProgress"></div>
 
       <!-- Skip to content for keyboard users -->
-      <a href="#executive-summary" class="skip-link">Skip to content</a>
+      <a href="#${tabs[0]?.[0] ?? 'configuration'}" class="skip-link">Skip to content</a>
 
       <div class="container">
           ${renderReportHeader({

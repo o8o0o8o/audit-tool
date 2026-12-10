@@ -794,6 +794,17 @@ void describe('review follow-ups', () => {
     assert.strictEqual(agg.getData().details.C.count, 2);
   });
 
+  void it('two per-page examples on one defective page still lower the count by one each', () => {
+    const agg = new ErrorAggregator();
+    agg.addError('Images without alt', 'https://e.com/soft — <img src="https://e.com/1.png">', 'low');
+    agg.addError('Images without alt', 'https://e.com/soft — <img src="https://e.com/2.png">', 'low');
+    agg.addError('Images without alt', 'https://e.com/real — <img src="https://e.com/3.png">', 'low');
+    agg.suppressExamplesByUrl(new Set(['https://e.com/soft']));
+    const d = agg.getData().details['Images without alt'];
+    assert.strictEqual(d.count, 1);
+    assert.strictEqual(d.examples.length, 1);
+  });
+
   void it('sitemaps skipped for time are not sent back for a re-run', () => {
     const only = sitemapUnreadNotice({ unread: [{ url: 'https://e.com/x.xml', reason: 'time-budget' }] });
     assert.match(only, /x\.xml \(not read: time limit\)/);

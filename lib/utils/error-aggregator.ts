@@ -366,7 +366,8 @@ class ErrorAggregator {
    * site-wide example that stands for several pages (`siteReach.pages`) loses only
    * those pages: their list items go, its page count drops by them, and it is
    * removed only when no page is left. The finding's count drops by the pages
-   * taken out (a page named by several examples counts once), floored at one
+   * taken out (a site-wide example's page that a removed per-page example of the
+   * finding already counted counts once), floored at one
    * while any example is left. A finding left with no examples is dropped
    * (severity tally adjusted) unless its examples were truncated — then other
    * occurrences remain that no example shows.
@@ -381,10 +382,12 @@ class ErrorAggregator {
       if (!Array.isArray(detail.examples) || detail.examples.length === 0) continue;
       const reach = detail.siteReach;
       const kept: string[] = [];
+      // Each removed per-page example is one page; a site-wide example's pages are counted after
+      // the loop, without those a removed per-page example of the finding already counted.
       let removedPages = 0;
       let touched = 0;
-      // A page named by a per-page example and by a site-wide restatement is still one page.
-      const removedUrls = new Set<string>();
+      const perPageUrls = new Set<string>();
+      const siteWideTaken: Array<{ taken: number; cited: Set<string> }> = [];
       for (const example of detail.examples) {
         const cited = citedUrls(example, urls);
         if (cited.size === 0) {
@@ -396,8 +399,11 @@ class ErrorAggregator {
         const stood = examplePages(reach, index, example);
         const left = stood > 1 ? stood - cited.size : 0;
         const taken = stood - Math.max(0, left);
-        removedPages += taken;
-        for (const url of cited) removedUrls.add(url);
+        if (index >= 0) siteWideTaken.push({ taken, cited });
+        else {
+          removedPages += 1;
+          for (const url of cited) perPageUrls.add(url);
+        }
         if (left > 0) {
           const rewritten = exampleWithoutPages(example, cited, stood, left);
           kept.push(rewritten);
@@ -413,14 +419,15 @@ class ErrorAggregator {
         if (reach && index >= 0) reach.count = Math.max(0, reach.count - taken);
       }
       if (touched === 0) continue;
+      for (const { taken, cited } of siteWideTaken) {
+        const repeated = [...cited].filter((url) => perPageUrls.has(url)).length;
+        removedPages += Math.max(0, taken - repeated);
+      }
       touchedTotal += touched;
       detail.examples = kept;
       // Kept examples can name the same pages (a per-page example and its site-wide
       // restatement), so the floor is one page while any example is left, not one per example.
-      detail.count = Math.max(
-        (detail.count ?? kept.length) - Math.min(removedPages, removedUrls.size),
-        kept.length ? 1 : 0,
-      );
+      detail.count = Math.max((detail.count ?? kept.length) - removedPages, kept.length ? 1 : 0);
       if (kept.length === 0 && (detail.count === 0 || !detail.truncated)) this.#dropFinding(key, detail.severity);
     }
     return touchedTotal;

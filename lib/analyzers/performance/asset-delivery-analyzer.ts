@@ -25,8 +25,10 @@ export interface AssetRequestInfo {
   status?: number;
   /** Lower-cased response header map (needed for check b and the CDN classifier). */
   headers?: Record<string, string>;
-  /** How many times this exact URL was requested on the page (needed for exact-duplicate detection). */
+  /** How many times this exact URL was requested on the page. */
   count?: number;
+  /** Requested only from iframes, never by the page itself. */
+  subframeOnly?: boolean;
 }
 
 const ASSET_TYPES = new Set(['script', 'stylesheet', 'image', 'font']);
@@ -125,12 +127,13 @@ export function assetDeliveryIssues(requests: Record<string, AssetRequestInfo>, 
     });
   }
 
-  // (c) duplicate libraries
+  // (c) duplicate libraries: one library from two or more different files in the page itself. The
+  // same URL requested again (by an iframe, or a second <script> served from cache) is one copy, and
+  // an iframe's scripts run in their own window, so they are left out.
   const dupes: string[] = [];
   const byLib = new Map<string, Set<string>>();
   for (const [u, r] of entries) {
-    if (r.resourceType !== 'script') continue;
-    if ((r.count ?? 1) > 1) dupes.push(`${escapeHtml(u)} requested ${r.count} times`);
+    if (r.resourceType !== 'script' || r.subframeOnly) continue;
     const lib = libraryFromUrl(u);
     if (lib) {
       const set = byLib.get(lib.lib) ?? new Set<string>();

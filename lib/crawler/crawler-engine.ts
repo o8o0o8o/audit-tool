@@ -517,11 +517,19 @@ class CrawlerEngine {
 
     // Define handlers so we can remove them later
     const requestHandler = async (request: PlaywrightRequest) => {
+      const prev = requests[request.url()];
+      let fromSubframe = false;
+      try {
+        fromSubframe = request.frame().parentFrame() !== null;
+      } catch {
+        // service worker request: no frame
+      }
       requests[request.url()] = {
         resourceType: request.resourceType(),
         method: request.method(),
         startTime: Date.now(),
-        count: (requests[request.url()]?.count ?? 0) + 1,
+        count: (prev?.count ?? 0) + 1,
+        subframeOnly: (prev ? prev.subframeOnly === true : true) && fromSubframe,
       };
       // GA4 batches several events in the POST body; keep it for the tag analyzer.
       if (/\/g\/collect\b/.test(request.url())) {

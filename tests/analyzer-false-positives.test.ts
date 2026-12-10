@@ -12,7 +12,14 @@ import { runAgenticChecks } from '../lib/analyzers/agentic/agentic-checks';
 import { MediaSEOAnalyzer } from '../lib/analyzers/seo/media-seo-analyzer';
 import { parse } from 'node-html-parser';
 import { JavaScriptRenderingAnalyzer } from '../lib/analyzers/seo/javascript-rendering-analyzer';
-import { allowsSharedCache, cdnHtmlCacheIssues, classifyCdnCache } from '../lib/analyzers/performance/asset-delivery-analyzer';
+import {
+  allowsSharedCache,
+  assetDeliveryIssues,
+  cdnHtmlCacheIssues,
+  classifyCdnCache,
+  DUPLICATE_LIBRARY_MESSAGE,
+  type AssetRequestInfo,
+} from '../lib/analyzers/performance/asset-delivery-analyzer';
 import { CachingAnalyzer } from '../lib/analyzers/performance/caching-analyzer';
 import { ThirdPartyAnalyzer } from '../lib/analyzers/performance/third-party-analyzer';
 import { EEATAnalyzer, mainContentText } from '../lib/analyzers/seo/eeat-analyzer';
@@ -297,5 +304,30 @@ void describe('Single Page Application without SSR', () => {
     const served = '<html><head><title>App</title></head><body><div id="root"></div></body></html>';
     const rendered = `<html><head><title>App</title></head><body><div id="root"><h1>Dashboard</h1><p>${words(400)}</p></div></body></html>`;
     assert.strictEqual(spa({ rawHtml: served, renderedHtml: rendered }), true);
+  });
+});
+
+void describe('Same JavaScript library loaded more than once', () => {
+  const dupes = (requests: Record<string, AssetRequestInfo>) =>
+    assetDeliveryIssues(requests, 'https://ex.com/').filter((i) => i.message === DUPLICATE_LIBRARY_MESSAGE);
+
+  void it('the same URL requested again (iframes, a cached second tag) is one copy', () => {
+    assert.strictEqual(dupes({ 'https://ex.com/js/jquery-3.6.0.min.js': { resourceType: 'script', count: 4 } }).length, 0);
+  });
+
+  void it('scripts requested only by iframes are left out', () => {
+    const r = {
+      'https://ex.com/js/jquery-3.6.0.min.js': { resourceType: 'script' },
+      'https://embed.vendor.test/jquery-1.12.4.min.js': { resourceType: 'script', subframeOnly: true },
+    };
+    assert.strictEqual(dupes(r).length, 0);
+  });
+
+  void it('two files of one library in the page itself are reported', () => {
+    const r = {
+      'https://ex.com/js/jquery-3.6.0.min.js': { resourceType: 'script' },
+      'https://code.jquery.com/jquery-1.12.4.min.js': { resourceType: 'script' },
+    };
+    assert.strictEqual(dupes(r).length, 1);
   });
 });

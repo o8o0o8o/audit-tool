@@ -11,8 +11,8 @@ import { generateHTML } from '../generateHTML';
 const PAGE = 'https://site.test/about';
 const rect = (y: number, height = 40) => ({ x: 10, y, width: 100, height });
 
-describe('visual highlights', () => {
-  it('boxes broken images, failed requests and media with network errors', () => {
+void describe('visual highlights', () => {
+  void it('boxes broken images, failed requests and media with network errors', () => {
     const imgs = [
       { src: 'https://site.test/a.png', complete: true, naturalWidth: 0, displayWidth: 100, displayHeight: 40, rect: rect(100) },
       { src: 'https://site.test/b.png', complete: true, naturalWidth: 0, displayWidth: 100, displayHeight: 40, rect: rect(300) },
@@ -36,7 +36,7 @@ describe('visual highlights', () => {
     );
   });
 
-  it('boxes only the text nodes holding the defect', () => {
+  void it('boxes only the text nodes holding the defect', () => {
     const out = buildTextHighlights(
       [
         { value: 'Price: {{ price }}', rect: rect(100) },
@@ -58,10 +58,10 @@ describe('visual highlights', () => {
   });
 });
 
-describe('planBands', () => {
+void describe('planBands', () => {
   const h = (kind: string, y: number) => ({ kind, rect: rect(y), label: kind });
 
-  it('merges nearby defects of one kind into a band and splits distant ones', () => {
+  void it('merges nearby defects of one kind into a band and splits distant ones', () => {
     const bands = planBands([h('A', 100), h('A', 300), h('A', 3000), h('B', 120)], 5000);
     assert.deepStrictEqual(
       bands.map((b) => [b.kind, b.y, b.items.length]),
@@ -74,7 +74,7 @@ describe('planBands', () => {
     for (const b of bands) assert.ok(b.height <= 900);
   });
 
-  it('respects the per-page band cap', () => {
+  void it('respects the per-page band cap', () => {
     const bands = planBands([h('A', 0), h('A', 2000), h('A', 4000)], 6000, 2);
     assert.strictEqual(bands.length, 2);
   });
@@ -128,8 +128,8 @@ const brokenPage = {
   ],
 };
 
-describe('HTML UI Issues section', () => {
-  it('renders each finding with the inlined screenshot and a positioned highlight box', () => {
+void describe('HTML UI Issues section', () => {
+  void it('renders each finding with the inlined screenshot and a positioned highlight box', () => {
     const html = renderHtml(brokenPage, true);
     assert.match(html, /id="ui-issues"/);
     assert.match(html, /UI Issues \(1\)/);
@@ -139,19 +139,19 @@ describe('HTML UI Issues section', () => {
     assert.match(html, /broken image/);
   });
 
-  it('lists a finding without a screenshot when the file is missing', () => {
+  void it('lists a finding without a screenshot when the file is missing', () => {
     const html = renderHtml(brokenPage, true, false);
     assert.match(html, /UI Issues \(1\)/);
     assert.match(html, /No screenshot/);
   });
 
-  it('shows the clean note when the check ran and found nothing', () => {
+  void it('shows the clean note when the check ran and found nothing', () => {
     const html = renderHtml({}, true);
     assert.match(html, /UI Issues \(0\)/);
     assert.match(html, /No UI issues found/);
   });
 
-  it('omits the section, nav link and tab when the check did not run', () => {
+  void it('omits the section, nav link and tab when the check did not run', () => {
     const html = renderHtml(brokenPage, false);
     assert.doesNotMatch(html, /id="ui-issues"/);
     assert.doesNotMatch(html, /#ui-issues|data-target="ui-issues"/);

@@ -222,4 +222,72 @@ void describe('lead scan page budget', () => {
     assert.equal(results.pageData.urlsLeftUnloaded, 1);
     assert.equal(results.pageData.pageLoadsStarted, 1);
   });
+
+  void it('a page that failed and is then stopped by the budget on retry counts as unloaded, not as failed', async (t) => {
+    t.mock.method(globalThis, 'fetch', () => Promise.reject(new Error('no network in this test')));
+    const documents: string[] = [];
+    const launch = chromium.launch.bind(chromium);
+    t.mock.method(chromium, 'launch', async (options?: LaunchOptions) => {
+      const browser = await launch(options);
+      const newContext = browser.newContext.bind(browser);
+      browser.newContext = async (contextOptions?: BrowserContextOptions) => {
+        const context = await newContext(contextOptions);
+        await context.route('**/*', (route) => {
+          if (route.request().resourceType() !== 'document') return route.fulfill({ status: 404, body: '' });
+          documents.push(route.request().url());
+          if (documents.length === 1) return route.abort('connectionrefused');
+          return route.fulfill({ status: 429, headers: { 'retry-after': '0.01' }, body: 'slow down' });
+        });
+        return context;
+      };
+      return browser;
+    });
+    const engine = new CrawlerEngine(
+      {
+        concurrency: 1,
+        saveHtml: false,
+        screenshots: false,
+        perf: false,
+        origin: ORIGIN,
+        networkConditions: NETWORK_CONDITIONS,
+        cpuConditions: CPU_CONDITIONS,
+        verbose: false,
+        cruxApiKey: null,
+        lead: true,
+        maxPages: 2,
+        config: {},
+      },
+      {
+        saveError: () => undefined,
+        saveData: () => undefined,
+        checkAttempts: () => undefined,
+        saveAttempt: () => undefined,
+      },
+    );
+    const results = {
+      pageData: {
+        pages: {},
+        processedPages: new Set<string>(),
+        totalWithoutError: 0,
+        totalWithError: 0,
+        byError: {},
+        attempts: {},
+      },
+    } as CrawlResults;
+    await engine.crawlPages({
+      pagesToCrawl: [`${ORIGIN}/`],
+      collectedURLs: new Set(),
+      uniquePages: new Set([`${ORIGIN}/`]),
+      crawlFrontierKeys: new Set(),
+      addMissing: false,
+      results,
+      incomingLinksTracking: new Map(),
+      sitemapUrls: {},
+    });
+    assert.equal(documents.length, 2, 'the failed load and one retry; the 429 back-off past the cap is not made');
+    assert.equal(results.pageData.totalWithError, 0);
+    const listed = Object.values(results.pageData.byError).filter(Array.isArray).flat();
+    assert.deepEqual(listed, [], 'no error category still lists the page');
+    assert.equal(results.pageData.urlsLeftUnloaded, 1);
+  });
 });

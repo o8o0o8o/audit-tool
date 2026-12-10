@@ -124,41 +124,98 @@ export function sameFact(before: Highlight, after: Highlight): boolean {
  */
 export const STORED_DATA_TYPES: ReadonlySet<string> = new Set(['poor-vitals', 'end-of-life']);
 
+/** The Core Web Vital a real-user speed fact is about, read from the gate's fixed wording. */
+export function vitalsMetric(fact: string): 'LCP' | 'INP' | 'CLS' | null {
+  if (/main content takes/.test(fact)) return 'LCP';
+  if (/to respond to a tap/.test(fact)) return 'INP';
+  if (/layout shift score/.test(fact)) return 'CLS';
+  return null;
+}
+
+/**
+ * Does a fact of the new run confirm an approved one? Word for word for every type but real-user
+ * speed: CrUX moves daily, and what was approved is "poor for real phone visitors" on that metric,
+ * not the decimal. The gate passes a speed fact only while the value is well inside Google's poor
+ * band, so the same metric among the new run's facts confirms it (and is sent with today's figure).
+ */
+export function confirmsFact(before: Highlight, after: Highlight): boolean {
+  if (before.type === 'poor-vitals') {
+    const metric = vitalsMetric(before.fact);
+    return after.type === 'poor-vitals' && metric !== null && vitalsMetric(after.fact) === metric;
+  }
+  return sameFact(before, after);
+}
+
+/** Drop reasons that say the gate could not look, not that the fact went away: never evidence. */
+const NOT_CHECKED = new Set(['blocked', 'control-failed', 'no-second-method-available']);
+
 export interface RecheckVerdict {
-  /** Every fact the approved teaser shows holds again, and the new run could carry a teaser on its own. */
+  /**
+   * `confirmed`: every shown fact holds again and the new run could carry a teaser on its own.
+   * `changed`: a fact was observed changed or gone (or the run is no longer teaser-ready, or needs a
+   * disclosure): the row goes back to review. `not-checked`: something could not be looked at
+   * (blocked, a failed control, a source that did not answer): nothing is concluded.
+   */
+  outcome: 'confirmed' | 'changed' | 'not-checked';
   pass: boolean;
   /** Facts of the approved teaser the new run did not confirm. */
   unconfirmed: Highlight[];
-  /** Why it failed, in words for the console. */
+  /** The shown facts as they are sent: the approved ones, a speed fact with today's figure. */
+  send: Highlight[];
+  /** Why it did not pass, in words for the console. */
   reasons: string[];
 }
 
 /**
  * The same-day re-check before sending. The teaser the reviewer approved is what gets sent, so it is
- * the approved run's shown facts that must hold: each one confirmed word for word by the new run
- * (`sameFact`), from fresh data (`refreshed` names the stored-data types fetched again), the new
- * run teaser-ready, and no security exposure to disclose.
+ * the approved run's shown facts that must hold: each confirmed by the new run (`confirmsFact`),
+ * from fresh data (`refreshed` names the stored-data types fetched again), the new run teaser-ready,
+ * and no security exposure to disclose. Only an observed change sends the row back to review; a
+ * fact that could not be checked leaves the outcome open.
  */
 export function recheckVerdict(
   shown: Highlight[],
-  after: Pick<LeadFile, 'highlights' | 'teaserReady' | 'disclosure'> | null,
+  after: Pick<LeadFile, 'highlights' | 'teaserReady' | 'disclosure' | 'control' | 'candidatesDropped'> | null,
   refreshed: ReadonlySet<string> = new Set(),
 ): RecheckVerdict {
-  if (!after) return { pass: false, unconfirmed: shown, reasons: ['the gate could not run'] };
-  const reasons: string[] = [];
-  const unconfirmed = shown.filter((h) => {
+  const notChecked: string[] = [];
+  const changed: string[] = [];
+  const unconfirmed: Highlight[] = [];
+  const send: Highlight[] = [];
+  if (!after) {
+    return { outcome: 'not-checked', pass: false, unconfirmed: shown, send: [], reasons: ['the gate could not run'] };
+  }
+  const siteUnreadable = after.control.blocked || after.control.statusUnreliable;
+  for (const h of shown) {
     if (STORED_DATA_TYPES.has(h.type) && !refreshed.has(h.type)) {
-      reasons.push(`not confirmed (its data could not be fetched again): ${h.fact}`);
-      return true;
+      unconfirmed.push(h);
+      notChecked.push(`its data could not be fetched again: ${h.fact}`);
+      continue;
     }
-    if (after.highlights.some((a) => sameFact(h, a))) return false;
+    const match = after.highlights.find((a) => confirmsFact(h, a));
+    if (match) {
+      send.push(h.type === 'poor-vitals' ? match : h);
+      continue;
+    }
+    unconfirmed.push(h);
+    const drop = after.candidatesDropped.find(
+      (d) => (d.rootCause === h.rootCause || d.type === h.type) && NOT_CHECKED.has(d.reason),
+    );
+    if (drop || siteUnreadable) {
+      notChecked.push(
+        `could not be checked (${drop ? drop.reason : (after.control.note ?? 'the control failed')}): ${h.fact}`,
+      );
+      continue;
+    }
     const reworded = after.highlights.find((a) => a.type === h.type && a.url === h.url);
-    reasons.push(reworded ? `changed: ${h.fact} → ${reworded.fact}` : `not confirmed: ${h.fact}`);
-    return true;
-  });
-  if (!after.teaserReady) reasons.push('the new run is not teaser-ready');
-  if (after.disclosure.length) reasons.push('a security exposure must be disclosed first');
-  return { pass: reasons.length === 0, unconfirmed, reasons };
+    changed.push(reworded ? `changed: ${h.fact} → ${reworded.fact}` : `no longer found: ${h.fact}`);
+  }
+  if (!changed.length && !notChecked.length) {
+    if (!after.teaserReady) changed.push('the new run is not teaser-ready');
+    if (after.disclosure.length) changed.push('a security exposure must be disclosed first');
+  }
+  const outcome = changed.length ? 'changed' : notChecked.length ? 'not-checked' : 'confirmed';
+  return { outcome, pass: outcome === 'confirmed', unconfirmed, send, reasons: [...changed, ...notChecked] };
 }
 
 const extensionFor = (o: Observation) =>

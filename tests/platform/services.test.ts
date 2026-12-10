@@ -14,6 +14,7 @@ import { makeReportToken, reportTokenAudit, REPORT_HEADERS, findArtifactByPath }
 import { maskSecretsInRun, readMaskRecord } from '../../lib/platform-worker/mask-secrets';
 import { CoreError } from '../../web/lib/core/errors';
 import { getProspect, listProspects, patchProspect, rowFromRecord, upsertProspect } from '../../web/lib/core/prospects';
+import { appendGateRun } from '../../web/lib/core/imports';
 import { requestPdf } from '../../web/lib/core/jobs';
 import { findOrCreateSite } from '../../web/lib/core/sites';
 import { siteProbeSteps } from '../../lib/analyzers/site-checks/site-probes';
@@ -190,6 +191,22 @@ void test('prospects: rows keep CSV columns; do_not_contact flagged and never ch
     code('forbidden'),
   );
   void prospects;
+});
+
+void test('gate runs: none is appended to an audit whose domain is do_not_contact', { skip: SKIP_DB }, async () => {
+  const k = await createApiKey(t.db, { name: 'pub', scopes: ['audits:publish', 'prospects:write'] });
+  const p = await authenticateApiKey(t.db, `Bearer ${k.key}`);
+  const id = await finishedAudit(k.id);
+  const [audit] = await t.db.select({ url: audits.targetUrl }).from(audits).where(eq(audits.id, id));
+  const host = new URL(audit!.url).host;
+  const run = { checkedAt: '2026-12-01T10:00:00.000Z', teaserReady: false, highlights: [] };
+  assert.equal((await appendGateRun(t.db, p, id, run)).duplicate, false);
+  // Marked while a rerank was running: the next gate run is refused.
+  await upsertProspect(t.db, p, { company: 'Gate', website: host, stage: 'do_not_contact' });
+  await assert.rejects(
+    appendGateRun(t.db, p, id, { ...run, checkedAt: '2026-12-02T10:00:00.000Z' }),
+    code('do_not_contact'),
+  );
 });
 
 void test(

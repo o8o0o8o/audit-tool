@@ -130,6 +130,7 @@ import type { FingerprintResult, StackProfile } from '../lib/leads/types';
 import type { RunMetadata } from '../lib/leads/run-data';
 import type { Highlight } from '../lib/leads/truth-gate';
 import { CrUXAPI } from '../lib/crawler/crux-api';
+import { loadConfig } from '../lib/config-loader';
 import { readLatestRun, runAuditProcess } from '../lib/leads/run-audit';
 import { DEFAULT_WEIGHTS_PATH, formatReasons, loadWeights, rank, type Ranked } from '../lib/leads/score';
 import {
@@ -995,65 +996,110 @@ async function recheck() {
   const approved = approvedLeadOf(record);
   const shown = teaserHighlights(approved);
   console.log(`${domain}: checking the ${shown.length} approved point(s) again…`);
-  const { refresh, refreshed } = await refreshStoredFacts(website, shown);
+  const { refresh, refreshed, failures } = await refreshStoredFacts(website, shown);
+  // A source that did not answer is not evidence that a fact went away: nothing is concluded.
+  if (failures.length) return cannotRecheck(domain, failures);
   const after = await gateOne(record, approved.runDir, gateBrowserEnabled(), refresh);
   const verdict = recheckVerdict(shown, after, refreshed);
+  if (verdict.outcome === 'not-checked' || !after) return cannotRecheck(domain, verdict.reasons);
   const now = new Date();
-  // The approved wording, dated with today's check: every fact it shows was confirmed again, word for word.
-  if (after && verdict.pass && (await writeTeaser({ ...approved, checkedAt: after.checkedAt }))) {
-    if (!mustUpdate([{ website, values: { rechecked_at: now.toISOString() } }])) return;
+  if (verdict.pass) {
+    // The approved wording, dated with today's check; a speed fact carries today's figure.
+    const sent = new Map(shown.map((h, i) => [h, verdict.send[i] ?? h]));
+    const updated = approved.highlights.some((h) => sent.has(h) && sent.get(h) !== h);
+    const lead: LeadFile = {
+      ...approved,
+      checkedAt: after.checkedAt,
+      highlights: approved.highlights.map((h) => sent.get(h) ?? h),
+    };
+    if (!(await writeTeaser(lead))) return cannotRecheck(domain, ['the teaser could not be rebuilt']);
+    const values: Record<string, string> = { rechecked_at: now.toISOString() };
+    // The text now sent (today's speed figure) becomes the approved run that later re-checks and
+    // `teaser --only` read.
+    if (updated)
+      Object.assign(
+        values,
+        approvedRunValues({ ...lead, runStamp: `${after.runStamp ?? gateRunStamp(after.checkedAt)}-sent` }),
+      );
+    if (!mustUpdate([{ website, values }])) return;
     console.log(
       `\n${domain}: all ${shown.length} point(s) still hold. The teaser carries today's date; send it today, then run \`mark ${domain} sent\`.`,
     );
     return;
   }
-  // The fresh gate result decides where the row goes next, and its teaser (if any) goes to review.
+  // A fact was observed changed or gone: the fresh gate result decides where the row goes next,
+  // and its teaser (if any) goes to review.
   updateCompanies(csvPath, [
     {
       website,
       values: {
-        ...stageValues(after ? (after.teaserReady ? 'teaser_ready' : 'no_teaser') : 'scanned', now),
+        ...stageValues(after.teaserReady ? 'teaser_ready' : 'no_teaser', now),
         rechecked_at: '',
         approved_run: '',
         approved_run_dir: '',
       },
     },
   ]);
-  if (after?.teaserReady && !after.disclosure.length) await writeTeaser(after);
-  console.log(
-    `\n${domain}: ${verdict.reasons.join('; ') || 'the teaser could not be rebuilt'}. Do not send. The row needs a new review.`,
+  if (after.teaserReady && !after.disclosure.length) await writeTeaser(after);
+  console.log(`\n${domain}: ${verdict.reasons.join('; ')}. Do not send. The row needs a new review.`);
+  process.exitCode = 1;
+}
+
+/** The re-check could not look: say why, exit non-zero, and leave the row approved and as it was. */
+function cannotRecheck(domain: string, reasons: string[]): void {
+  console.error(
+    `\n${domain}: cannot recheck: ${reasons.join('; ')}. The row stays approved and was not changed; do not send today, try again later.`,
   );
   process.exitCode = 1;
+}
+
+/** The CrUX key the lead scan uses: CRUX_API_KEY, else the audit config's `apiKeys.crux`. */
+function cruxApiKey(): string | null {
+  if (process.env.CRUX_API_KEY) return process.env.CRUX_API_KEY;
+  const config = loadConfig() as { apiKeys?: { crux?: string | null } };
+  return config.apiKeys?.crux ?? null;
 }
 
 /**
  * Facts the gate reads from stored data (real-user figures from the scan, versions from the
  * fingerprint) prove nothing when the same data is read again: a re-check fetches them anew.
- * CrUX goes to Google; the fingerprint is the homepage and robots.txt, like stage 1.
+ * CrUX goes to Google; the fingerprint is the homepage and robots.txt, like stage 1. When a source
+ * cannot be read, `failures` says why and the re-check stops without a verdict.
  */
 async function refreshStoredFacts(
   website: string,
   shown: Highlight[],
-): Promise<{ refresh: GateRefresh; refreshed: Set<string> }> {
+): Promise<{ refresh: GateRefresh; refreshed: Set<string>; failures: string[] }> {
   const refresh: GateRefresh = {};
   const refreshed = new Set<string>();
+  const failures: string[] = [];
   const vitals = shown.find((h) => h.type === 'poor-vitals');
   if (vitals) {
+    const key = cruxApiKey();
     const origin = new URL(vitals.url).searchParams.get('url') ?? originOf(website);
-    const crux = await CrUXAPI.fetchOriginCrUX(origin, null, 'PHONE').catch(() => null);
+    const crux = key ? await CrUXAPI.fetchOriginCrUX(origin, key, 'PHONE').catch(() => null) : null;
     if (crux) {
       refresh.cruxData = crux as RunMetadata['cruxData'];
       refreshed.add('poor-vitals');
-    } else console.log('    real-user data could not be fetched again (no CRUX_API_KEY, or no answer)');
+    } else {
+      failures.push(
+        key
+          ? 'the Chrome UX Report gave no real-user data for the site'
+          : 'no CrUX API key (CRUX_API_KEY or apiKeys.crux in the audit config) to fetch real-user data again',
+      );
+    }
   }
   if (shown.some((h) => h.type === 'end-of-life')) {
     const fp = await fingerprintSite(website).catch(() => null);
     if (fp && !fp.unreadableReason) {
       refresh.stack = fp.profile;
       refreshed.add('end-of-life');
-    } else console.log('    the homepage could not be read again for the software versions');
+    } else
+      failures.push(
+        `the homepage could not be read for the software versions (${fp?.unreadableReason ?? 'no answer'})`,
+      );
   }
-  return { refresh, refreshed };
+  return { refresh, refreshed, failures };
 }
 
 function mark() {

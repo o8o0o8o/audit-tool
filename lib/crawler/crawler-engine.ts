@@ -1487,6 +1487,8 @@ class CrawlerEngine {
       if (!page) {
         await chromePage.close();
         if (budgetRefused) {
+          // Left unloaded, not failed: a failure recorded by an earlier attempt of this URL is taken back.
+          reconcileRetrySuccess(results, url);
           results.pageData.urlsLeftUnloaded = (results.pageData.urlsLeftUnloaded ?? 0) + 1;
           return { failed: false, leftUnloaded: true };
         }

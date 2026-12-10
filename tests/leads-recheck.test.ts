@@ -6,8 +6,10 @@ import * as path from 'node:path';
 import {
   keepGateRun,
   readGateRun,
+  confirmsFact,
   recheckVerdict,
   sameFact,
+  vitalsMetric,
   writeLeadFile,
   type LeadFile,
 } from '../lib/leads/lead-file';
@@ -52,12 +54,30 @@ const EOL = h(
   'https://endoflife.date/drupal',
 );
 
+const CONTROL_OK: LeadFile['control'] = {
+  homepage: 200,
+  randomMissing: 404,
+  blocked: false,
+  statusUnreliable: false,
+  note: null,
+};
+
 const after = (highlights: Highlight[], extra: Partial<LeadFile> = {}) => ({
   highlights,
   teaserReady: true,
   disclosure: [] as LeadFile['disclosure'],
+  control: CONTROL_OK,
+  candidatesDropped: [] as LeadFile['candidatesDropped'],
   ...extra,
 });
+
+const speed = (seconds: number) =>
+  h(
+    'poor-vitals',
+    'real-user-performance',
+    `For real visitors on phones the main content takes ${seconds.toFixed(1)} s to appear at the 75th percentile (Google rates anything above 4.0 s as poor)`,
+    'https://pagespeed.web.dev/analysis?url=https%3A%2F%2Fexample.com&form_factor=mobile',
+  );
 
 void describe('same-day re-check of an approved teaser', () => {
   const FRESH = new Set(['end-of-life', 'poor-vitals']);
@@ -82,24 +102,92 @@ void describe('same-day re-check of an approved teaser', () => {
     assert.match(v.reasons[0], /^changed: .*all 23 pages.* → .*20 of 23 pages/);
   });
 
-  void it('facts read from stored data pass only when that data was fetched again', () => {
-    const vitals = h(
-      'poor-vitals',
-      'real-user-performance',
-      'For real visitors on phones the main content takes 5.2 s to appear at the 75th percentile (Google rates anything above 4.0 s as poor)',
-      'https://pagespeed.web.dev/analysis?url=https%3A%2F%2Fexample.com&form_factor=mobile',
-    );
-    const shown = [NAV, vitals, EOL];
-    const same = after([NAV, vitals, EOL]);
+  void it('facts read from stored data are not checked unless that data was fetched again', () => {
+    const shown = [NAV, speed(5.2), EOL];
+    const same = after([NAV, speed(5.2), EOL]);
     const stale = recheckVerdict(shown, same);
-    assert.equal(stale.pass, false);
+    assert.equal(stale.outcome, 'not-checked');
     assert.deepEqual(
       stale.unconfirmed.map((x) => x.type),
       ['poor-vitals', 'end-of-life'],
     );
     assert.match(stale.reasons[0], /could not be fetched again/);
-    assert.equal(recheckVerdict(shown, same, new Set(['poor-vitals'])).pass, false);
+    assert.equal(recheckVerdict(shown, same, new Set(['poor-vitals'])).outcome, 'not-checked');
     assert.equal(recheckVerdict(shown, same, FRESH).pass, true);
+  });
+
+  void it("a speed fact that is still poor with another figure is confirmed and sent with today's figure", () => {
+    const shown = [NAV, speed(5.2), EOL];
+    const v = recheckVerdict(shown, after([NAV, speed(4.9), EOL]), FRESH);
+    assert.equal(v.outcome, 'confirmed');
+    assert.match(v.send[1]!.fact, /takes 4\.9 s/);
+    assert.equal(v.send[0], NAV, 'other facts are sent as approved');
+    assert.equal(vitalsMetric(speed(4.9).fact), 'LCP');
+  });
+
+  void it('a speed fact that is no longer poor sends the row back to review', () => {
+    const shown = [NAV, speed(5.2), EOL];
+    const v = recheckVerdict(
+      shown,
+      after([NAV, EOL], {
+        candidatesDropped: [
+          {
+            type: 'poor-vitals',
+            reason: 'not-well-inside-poor-band',
+            rootCause: 'real-user-performance',
+            detail: 'LCP p75 3100 (PHONE)',
+          },
+        ],
+      }),
+      FRESH,
+    );
+    assert.equal(v.outcome, 'changed');
+    assert.match(v.reasons[0], /no longer found: .*5\.2 s/);
+    // Another metric does not stand in for the approved one.
+    const inp = h(
+      'poor-vitals',
+      'real-user-performance',
+      'For real visitors on phones the site takes 640 ms to respond to a tap at the 75th percentile (Google rates anything above 500 ms as poor)',
+      speed(5.2).url,
+    );
+    assert.equal(confirmsFact(speed(5.2), inp), false);
+  });
+
+  void it('a fact the gate could not look at is not evidence: no verdict, the row stays approved', () => {
+    const shown = [NAV, IMG, EOL];
+    const blockedDrop = recheckVerdict(
+      shown,
+      after([IMG, EOL], {
+        teaserReady: false,
+        candidatesDropped: [
+          { type: 'dead-nav-link', reason: 'blocked', rootCause: 'dead-navigation-links', detail: 'GET saw 403' },
+        ],
+      }),
+      FRESH,
+    );
+    assert.equal(blockedDrop.outcome, 'not-checked');
+    assert.match(blockedDrop.reasons[0], /could not be checked \(blocked\)/);
+    const controlFailed = recheckVerdict(
+      shown,
+      after([EOL], {
+        teaserReady: false,
+        control: { ...CONTROL_OK, blocked: true, note: 'homepage answered 403' },
+      }),
+      FRESH,
+    );
+    assert.equal(controlFailed.outcome, 'not-checked');
+    assert.equal(recheckVerdict(shown, null, FRESH).outcome, 'not-checked');
+    // Observed: the second method saw the link working again.
+    const fixed = recheckVerdict(
+      shown,
+      after([IMG, EOL], {
+        candidatesDropped: [
+          { type: 'dead-nav-link', reason: 'second-method-disagrees', rootCause: 'dead-navigation-links' },
+        ],
+      }),
+      FRESH,
+    );
+    assert.equal(fixed.outcome, 'changed');
   });
 
   void it('a generic root cause with another link, image or version is not a confirmation', () => {

@@ -5,12 +5,13 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { gzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isPartialCrawl, seedLinkFrontier, stopAtPageBudget, unloadedLinkFrontier } from '../lib/crawler/page-cap';
 import { AuditOrchestrator } from '../lib/orchestrators/audit-orchestrator';
-import { ProgressManager, type ProgressResults } from '../lib/orchestrators/progress-manager';
+import { LINK_FRONTIER_FILE, ProgressManager, type ProgressResults } from '../lib/orchestrators/progress-manager';
 import { FileManager } from '../lib/storage/file-manager';
 import type { PageInfo } from '../lib/types';
 import { normalizeUrlForComparison } from '../lib/utils';
@@ -31,6 +32,7 @@ function fakeCrawler(results: () => Results, budget: number) {
       const collectedURLs = opts.collectedURLs as Set<string>;
       const keys = opts.crawlFrontierKeys as Set<string>;
       const pageData = results().pageData as Results['pageData'] & { processedPages: Set<string> };
+      (pageData as { linkSources?: Map<string, string> }).linkSources ??= new Map();
       for (let i = 0; i < pagesToCrawl.length; i++) {
         const url = pagesToCrawl[i];
         if (pageData.processedPages.has(url)) continue;
@@ -42,6 +44,7 @@ function fakeCrawler(results: () => Results, budget: number) {
           if (keys.has(key)) continue;
           keys.add(key);
           collectedURLs.add(link);
+          (pageData as { linkSources?: Map<string, string> }).linkSources?.set(link, url);
           if (opts.addMissing) pagesToCrawl.push(link);
         }
       }
@@ -140,5 +143,62 @@ void describe('continued crawl: link frontier', () => {
     assert.deepEqual([...collected], [`${o}/c`]);
     assert.deepEqual(unloadedLinkFrontier(new Set([`${o}/b`, `${o}/c`]), [`${o}/b`]), [`${o}/c`]);
     assert.equal(unloadedLinkFrontier(undefined, []), undefined);
+  });
+
+  void it('is kept in its own file with the page each link was found on, not in the manifest', async () => {
+    const fm = new FileManager('x.com', mkdtempSync(join(tmpdir(), 'link-frontier-')), 'run');
+    const first = {
+      robots: {},
+      sitemaps: { urls: { [`${o}/`]: { loc: `${o}/` } }, total: 1 },
+      timing: {},
+      pageData: {
+        pages: {} as Record<string, PageInfo>,
+        processedPages: new Set<string>(),
+        totalWithoutError: 0,
+        totalWithError: 0,
+        byError: {},
+        attempts: {},
+      },
+      analysis: { overall: [], details: {}, bySeverity: {}, summary: {} },
+    } as unknown as Results;
+    await crawl(fm, first, 1);
+    const manifest = FileManager.readJsonFile(join(fm.runDir, 'manifest.json.gz')) as {
+      progress: Record<string, unknown>;
+      files: Record<string, unknown>;
+    };
+    assert.equal('linkFrontier' in manifest.progress, false);
+    assert.equal(manifest.files.linkFrontier, LINK_FRONTIER_FILE);
+    assert.deepEqual(FileManager.readJsonFile(join(fm.runDir, LINK_FRONTIER_FILE)), {
+      urls: [`${o}/b`, `${o}/c`],
+      foundOn: { [`${o}/b`]: `${o}/`, [`${o}/c`]: `${o}/` },
+    });
+    const { results: restored } = await new ProgressManager(fm).loadProgress('x.com', fm.runDir);
+    assert.deepEqual(restored.pageData.linkFrontier, [`${o}/b`, `${o}/c`]);
+    assert.equal(restored.pageData.linkSources?.get(`${o}/b`), `${o}/`, 'found-on survives the restart');
+  });
+
+  void it('an older checkpoint with progress.linkFrontier in the manifest still resumes with it', async () => {
+    const fm = new FileManager('x.com', mkdtempSync(join(tmpdir(), 'link-frontier-')), 'run');
+    const results = {
+      robots: {},
+      sitemaps: { urls: {}, total: 0 },
+      timing: {},
+      pageData: {
+        pages: {},
+        processedPages: new Set<string>(),
+        totalWithoutError: 0,
+        totalWithError: 0,
+        byError: {},
+        attempts: {},
+      },
+      analysis: { overall: [], details: {}, bySeverity: {}, summary: {} },
+    };
+    new ProgressManager(fm).saveProgress(results as unknown as ProgressResults);
+    const file = join(fm.runDir, 'manifest.json.gz');
+    const manifest = FileManager.readJsonFile(file) as { progress: Record<string, unknown> };
+    manifest.progress.linkFrontier = [`${o}/old`];
+    writeFileSync(file, gzipSync(JSON.stringify(manifest)));
+    const { results: restored } = await new ProgressManager(fm).loadProgress('x.com', fm.runDir);
+    assert.deepEqual(restored.pageData.linkFrontier, [`${o}/old`]);
   });
 });

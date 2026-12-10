@@ -9,7 +9,7 @@ import * as path from 'path';
 import { ErrorAggregator, type SerializedAnalysis } from '../utils/error-aggregator';
 import type { PageInfo, CrawlProfile } from '../types';
 import { formatBytes } from '../utils';
-import type { FileManager } from '../storage/file-manager';
+import { FileManager } from '../storage/file-manager';
 import {
   PAGE_FIELDS_FILE,
   applyPageFields,
@@ -31,7 +31,7 @@ interface BatchInfo {
 /** How far the crawl got (`CrawlResults.pageData`); a `--proceed` run cannot work it out again. */
 interface CrawlState {
   urlsLeftUnloaded?: number;
-  /** Links found and not loaded yet (`unloadedLinkFrontier`); seeds a resumed run's discovery. */
+  /** Older checkpoints kept the links found and not loaded yet here; now `LINK_FRONTIER_FILE`. */
   linkFrontier?: string[];
   crawlFinished?: boolean;
   frontierLost?: boolean;
@@ -56,6 +56,8 @@ interface ManifestData {
     crawlAnalysis?: string;
     /** Page fields set after the crawl, by URL (`PAGE_FIELDS_FILE`). */
     pageFields?: string;
+    /** Links found and not loaded yet, with the page each was found on (`LINK_FRONTIER_FILE`). */
+    linkFrontier?: string;
     incomingLinks: string;
     pageBatches: Array<{ file: string; count: number; urls?: string[] }>;
   };
@@ -83,6 +85,58 @@ interface MetadataData {
  * findings are computed again over all pages instead of added a second time.
  */
 export const CRAWL_ANALYSIS_FILE = 'analysis-crawl.json.gz';
+
+/**
+ * The links found and not loaded yet, and the page each was found on: `{ urls, foundOn }`. Kept in
+ * its own file (named in the manifest as `files.linkFrontier`), not in the manifest, which is
+ * rewritten at every save and copied into the platform's run data; it can hold tens of thousands
+ * of URLs. A resumed run seeds its discovery pass with it.
+ */
+export const LINK_FRONTIER_FILE = 'link-frontier.json.gz';
+
+export interface LinkFrontierData {
+  urls: string[];
+  foundOn: Record<string, string>;
+}
+
+/** What a checkpoint keeps of the link frontier; undefined when the run keeps none (lead, single page). */
+export function linkFrontierFile(pageData: ProgressResults['pageData']): LinkFrontierData | undefined {
+  const urls = unloadedLinkFrontier(pageData.linkFrontier, pageData.processedPages);
+  if (!urls) return undefined;
+  const foundOn: Record<string, string> = {};
+  const sources = pageData.linkSources;
+  if (sources) {
+    for (const url of urls) {
+      const source = sources.get(url);
+      if (source) foundOn[url] = source;
+    }
+  }
+  return { urls, foundOn };
+}
+
+/** The frontier of a checkpoint: its own file, or the manifest's `progress.linkFrontier` (older runs). */
+export function restoredLinkFrontier(
+  runDir: string,
+  manifest: ManifestData,
+): { linkFrontier?: string[]; linkSources?: Map<string, string> } {
+  const name = manifest.files?.linkFrontier;
+  if (typeof name === 'string') {
+    try {
+      const data = FileManager.readJsonFile(path.join(runDir, name)) as Partial<LinkFrontierData>;
+      if (Array.isArray(data?.urls)) {
+        const foundOn = Object.entries(data.foundOn ?? {}).filter(
+          (e): e is [string, string] => typeof e[1] === 'string',
+        );
+        return { linkFrontier: data.urls, ...(foundOn.length ? { linkSources: new Map(foundOn) } : {}) };
+      }
+    } catch (error: unknown) {
+      console.warn(`    ⚠️  Could not read ${name}: ${(error as Error).message}`);
+    }
+    return {};
+  }
+  const legacy = manifest.progress?.linkFrontier;
+  return Array.isArray(legacy) ? { linkFrontier: legacy } : {};
+}
 
 /** The checkpoint's `visual` setting; a legacy checkpoint without the field never ran the visual analyzers. */
 export function checkpointVisual(metadata: { visual?: unknown } | null | undefined): boolean {
@@ -193,6 +247,8 @@ export interface ProgressResults {
   crash?: CrashRecord;
   pageData: Omit<CrawlState, 'linkFrontier'> & {
     linkFrontier?: Set<string> | string[];
+    /** Page each discovered link was first found on (`PageInfo.discoveredOn`). */
+    linkSources?: Map<string, string>;
     pages: Record<string, PageInfo>;
     processedPages: Set<string> | string[];
     totalWithoutError: number;
@@ -368,9 +424,7 @@ class ProgressManager {
         attempts: manifestData.progress.attempts,
         incomingLinks: incomingLinksData.incomingLinks,
         urlsLeftUnloaded: manifestData.progress.urlsLeftUnloaded,
-        ...(Array.isArray(manifestData.progress.linkFrontier)
-          ? { linkFrontier: manifestData.progress.linkFrontier }
-          : {}),
+        ...restoredLinkFrontier(this.fileManager.runDir, manifestData),
         crawlFinished: manifestData.progress.crawlFinished,
         frontierLost: manifestData.progress.frontierLost,
       },
@@ -703,24 +757,16 @@ class ProgressManager {
     // Write metadata
     this.fileManager.writeMetadata(buildCheckpointMetadata(results));
 
-    // Write analysis
-    const analysisData = {
-      overall: Array.from(results.analysis.overall),
-      details: results.analysis.details,
-      bySeverity: results.analysis.bySeverity,
-      summary: results.analysis.summary,
-    };
-    this.fileManager.writeAnalysis(analysisData);
-    const crawlAnalysisPath = path.join(this.fileManager.runDir, CRAWL_ANALYSIS_FILE);
+    // Files the manifest names besides the fixed ones: written before it, removed after it no
+    // longer names them, so a checkpoint never points at a missing file.
+    const runDir = this.fileManager.runDir;
+    const crawlAnalysisPath = path.join(runDir, CRAWL_ANALYSIS_FILE);
     if (results.crawlAnalysis) this.fileManager.writeJsonFile(crawlAnalysisPath, results.crawlAnalysis);
-    if (hasPageFields)
-      this.fileManager.writeJsonFile(path.join(this.fileManager.runDir, PAGE_FIELDS_FILE), this.#pageFields);
+    if (hasPageFields) this.fileManager.writeJsonFile(path.join(runDir, PAGE_FIELDS_FILE), this.#pageFields);
+    const frontier = linkFrontierFile(results.pageData);
+    const frontierPath = path.join(runDir, LINK_FRONTIER_FILE);
+    if (frontier) this.fileManager.writeJsonFile(frontierPath, frontier);
 
-    // Write incoming links
-    const incomingLinks = results.pageData.incomingLinks ?? {};
-    this.fileManager.writeIncomingLinks(incomingLinks);
-
-    // Build and write manifest
     const manifest = {
       version: 2,
       format: 'multi-file',
@@ -734,7 +780,6 @@ class ProgressManager {
         byError: results.pageData.byError,
         attempts: results.pageData.attempts,
         urlsLeftUnloaded: results.pageData.urlsLeftUnloaded,
-        linkFrontier: unloadedLinkFrontier(results.pageData.linkFrontier, results.pageData.processedPages),
         crawlFinished: results.pageData.crawlFinished,
         frontierLost: results.pageData.frontierLost,
       },
@@ -744,6 +789,7 @@ class ProgressManager {
         analysis: 'analysis.json.gz',
         ...(results.crawlAnalysis ? { crawlAnalysis: CRAWL_ANALYSIS_FILE } : {}),
         ...(hasPageFields ? { pageFields: PAGE_FIELDS_FILE } : {}),
+        ...(frontier ? { linkFrontier: LINK_FRONTIER_FILE } : {}),
         incomingLinks: 'incoming-links.json.gz',
         pageBatches: this.#writtenBatches.map((b) => ({
           file: b.file,
@@ -755,12 +801,29 @@ class ProgressManager {
       // Index of per-page evidence captured for representative pages.
       // Built by walking <runDir>/evidence/<safe-filename>/ and reading the
       // self-describing _meta.json each directory contains.
-      evidence: ProgressManager.#indexEvidenceDir(path.join(this.fileManager.runDir, 'evidence')),
+      evidence: ProgressManager.#indexEvidenceDir(path.join(runDir, 'evidence')),
     };
 
+    // During the site-wide pass, analysis.json.gz gets site-wide findings: the manifest names the
+    // crawl-only copy before that, or a crash in between resumes from findings it cannot separate.
+    if (results.crawlAnalysis) this.fileManager.writeManifest(manifest);
+
+    // Write analysis
+    const analysisData = {
+      overall: Array.from(results.analysis.overall),
+      details: results.analysis.details,
+      bySeverity: results.analysis.bySeverity,
+      summary: results.analysis.summary,
+    };
+    this.fileManager.writeAnalysis(analysisData);
+
+    // Write incoming links
+    const incomingLinks = results.pageData.incomingLinks ?? {};
+    this.fileManager.writeIncomingLinks(incomingLinks);
+
     this.fileManager.writeManifest(manifest);
-    // Removed only once the manifest no longer names it, so a checkpoint never points at a missing file.
     if (!results.crawlAnalysis) fs.rmSync(crawlAnalysisPath, { force: true });
+    if (!frontier) fs.rmSync(frontierPath, { force: true });
     ProgressManager.#touchCheckpointMarker();
 
     const totalBatches = this.#writtenBatches.length;

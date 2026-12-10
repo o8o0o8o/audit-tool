@@ -28,6 +28,9 @@ import { runSiteProbes } from './analyzers/site-checks/site-probes';
 import { RequestCounter } from './leads/request-counter';
 import { robotsBlockedPageFinding } from './orchestrators/single-page';
 
+/** The site probes the audit runs after the crawl; an object so tests can replace `run`. */
+export const siteProbeRunner = { run: runSiteProbes };
+
 /** Where full audits are written. Lead scans use their own base folder (`LEAD_MODE.resultsBase`). */
 export const DEFAULT_RESULTS_BASE = 'audit-results';
 import { parse } from 'node-html-parser';
@@ -452,6 +455,10 @@ class SEOData {
       this.#agentic = agentic;
       this.#results.agentic = agentic;
       if (this.#crawlerEngine) this.#crawlerEngine.agentic = agentic;
+      // The checkpoint's settings are a floor: a run started passive (or as a public scan) stays
+      // so when resumed without the flag, so its probes and its metadata agree.
+      this.#passive ||= restored.results.passive === true;
+      this.#publicProfile ||= restored.results.publicProfile === true;
       if (this.#passive) this.#results.passive = true;
       if (this.#publicProfile) this.#results.publicProfile = true;
       if (this.#page) this.#results.singlePage ??= { url: this.#page };
@@ -930,8 +937,10 @@ class SEOData {
       console.log('Single page: domain & exposure checks skipped.');
     } else {
       console.log('Running domain & exposure checks...');
+      // A resumed run's restored table is the earlier pass's; it must not outlive a failed probe run.
+      delete this.#results.siteChecks;
       try {
-        this.#results.siteChecks = await runSiteProbes(
+        this.#results.siteChecks = await siteProbeRunner.run(
           this.origin ?? '',
           this.#results.pageData.pages,
           this.saveError.bind(this),

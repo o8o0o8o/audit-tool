@@ -961,7 +961,9 @@ class CrawlerEngine {
       const uniqueTitles = new Map<string, string>();
       const uniqueDescriptions = new Map<string, string>();
       const failedPages: string[] = [];
-      const discoveredLinksSource = new Map<string, string>();
+      // Kept across passes and checkpoints, so a page found in one pass (or before a restart) and
+      // loaded later still records the page it was found on.
+      const discoveredLinksSource = (results.pageData.linkSources ??= new Map<string, string>());
       const paginationSeriesCounts = new Map<string, number>();
       PaginationAnalyzer.resetProbeState(); // reset per-audit JS-"next" probe budget
       InteractionProbe.resetProbeState();
@@ -1304,6 +1306,7 @@ class CrawlerEngine {
           let cruxFound = 0;
           // Fetch in small batches to respect rate limits
           for (let i = 0; i < successUrls.length; i += CRAWL_SETTINGS.CRUX_BATCH_SIZE) {
+            if (abortRequested || forceQuit) break; // Ctrl+C during the lookups: stop and save
             const urlBatch = successUrls.slice(i, i + CRAWL_SETTINGS.CRUX_BATCH_SIZE);
             const cruxResults = await Promise.allSettled(
               urlBatch.map((url) => CrUXAPI.fetchCrUXForUrl(url, cruxApiKey)),

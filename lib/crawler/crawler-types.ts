@@ -196,6 +196,8 @@ export interface CrawlResults {
     truncatedPaginationSeries?: Record<string, number>;
     /** Queued URLs a full audit did not load because of its page budget or `--limit`, across resumes. */
     urlsLeftUnloaded?: number;
+    /** Page each discovered link was first found on; feeds `PageInfo.discoveredOn`. */
+    linkSources?: Map<string, string>;
     /**
      * Both crawl passes of a full audit ran to the end. Cleared when a page is loaded, so a checkpoint
      * saved mid-crawl does not read as finished; a resume that only skips loaded pages keeps it.

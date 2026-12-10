@@ -41,6 +41,17 @@ const TRIES = 4;
 const CALL_TIMEOUT_MS = 60_000;
 /** One file read back from the app (snapshot object, continued audit's file): may be tens of MB. */
 const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
+/** One file sent to storage (or to the app's upload route). */
+const UPLOAD_TIMEOUT_MS = 10 * 60_000;
+/** Statuses that end an attempt. */
+const FINAL_STATUSES = new Set(['built', 'succeeded', 'failed', 'cancelled', 'done']);
+
+interface RequestTarget {
+  url: string;
+  init: RequestInit;
+  /** A storage address, not the app: a 409 or 4xx there says nothing about the attempt. */
+  storage?: boolean;
+}
 
 export class AppClient {
   session: string | null = null;
@@ -52,25 +63,34 @@ export class AppClient {
   ) {}
 
   /**
-   * Sends one request to the app and reads its answer with `read`, with up to `TRIES` tries, each
-   * bounded by `timeoutMs` (reading the body included). A network error, a timeout, a body cut off
-   * or a 5xx is tried again after a growing wait; a 409 (`StaleAttempt`) or another 4xx is not.
+   * Sends one request and reads its answer with `read`, with up to `TRIES` tries, each bounded by
+   * `timeoutMs` (reading the body included). `target` may be a function, asked again on every try
+   * (a storage address valid for one upload). A network error, a timeout, a body cut off or a 5xx
+   * is tried again after a growing wait. From the app, a 409 is `StaleAttempt` and another 4xx ends
+   * the tries (the error carries `status`); with `onConflictAfterRetry`, a 409 that answers a try
+   * after a failed one means the failed one went through, and gives its result instead. From
+   * storage (`storage: true`) every failed answer is tried again.
    */
   private async request<T>(
     label: string,
-    url: string,
-    init: RequestInit,
+    target: RequestTarget | (() => Promise<RequestTarget>),
     timeoutMs: number,
     read: (res: Response) => Promise<T>,
+    opts: { onConflictAfterRetry?: () => T } = {},
   ): Promise<T> {
     let lastErr: unknown;
     for (let i = 0; i < TRIES; i++) {
       try {
+        const { url, init, storage } = typeof target === 'function' ? await target() : target;
         const res = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
-        if (res.status === 409) throw new StaleAttempt(await res.text());
         if (!res.ok) {
-          const err = new Error(`${label} → ${res.status} ${(await res.text()).slice(0, 300)}`);
-          if (res.status < 500) throw Object.assign(err, { fatal: true });
+          const text = (await res.text()).slice(0, 300);
+          if (res.status === 409 && !storage) {
+            if (i > 0 && opts.onConflictAfterRetry) return opts.onConflictAfterRetry();
+            throw new StaleAttempt(text);
+          }
+          const err = Object.assign(new Error(`${label} → ${res.status} ${text}`), { status: res.status });
+          if (res.status < 500 && !storage) throw Object.assign(err, { fatal: true });
           throw err;
         }
         return await read(res);
@@ -83,20 +103,29 @@ export class AppClient {
     throw lastErr;
   }
 
-  private call<T>(method: string, path: string, body?: unknown, auth = this.session): Promise<T> {
+  private call<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    auth = this.session,
+    opts: { onConflictAfterRetry?: () => T } = {},
+  ): Promise<T> {
     return this.request(
       `${method} ${path}`,
-      `${this.appUrl}${path}`,
       {
-        method,
-        headers: { 'content-type': 'application/json', ...(auth ? { authorization: `Bearer ${auth}` } : {}) },
-        body: body === undefined ? undefined : JSON.stringify(body),
+        url: `${this.appUrl}${path}`,
+        init: {
+          method,
+          headers: { 'content-type': 'application/json', ...(auth ? { authorization: `Bearer ${auth}` } : {}) },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        },
       },
       CALL_TIMEOUT_MS,
       async (res) => {
         const text = await res.text();
         return (text ? JSON.parse(text) : null) as T;
       },
+      opts,
     );
   }
 
@@ -104,8 +133,7 @@ export class AppClient {
   private download(label: string, path: string): Promise<Uint8Array> {
     return this.request(
       label,
-      `${this.appUrl}${path}`,
-      { headers: { authorization: `Bearer ${this.session}` } },
+      { url: `${this.appUrl}${path}`, init: { headers: { authorization: `Bearer ${this.session}` } } },
       DOWNLOAD_TIMEOUT_MS,
       async (res) => new Uint8Array(await res.arrayBuffer()),
     );
@@ -135,7 +163,12 @@ export class AppClient {
     tool_version?: string;
     model_version?: string;
     artifacts?: ArtifactRecord[];
-  }) => this.call<{ status: string }>('POST', '/api/worker/status', s);
+  }) =>
+    this.call<{ status: string }>('POST', '/api/worker/status', s, this.session, {
+      // A final status is the attempt's last word: a 409 after a try that failed on the way back
+      // means that try was recorded and ended the attempt.
+      onConflictAfterRetry: FINAL_STATUSES.has(s.status) ? () => ({ status: s.status }) : undefined,
+    });
   guard = (host: string) => this.call<{ allowed: boolean; reason?: string }>('POST', '/api/worker/guard', { host });
   uploadGrant = (area: 'audit' | 'checkpoint') => this.call<UploadGrant>('POST', '/api/worker/upload-token', { area });
   snapshot = () => this.call<{ attempt: number; manifest: SnapshotManifest } | null>('GET', '/api/worker/snapshot');
@@ -167,32 +200,32 @@ export class AppClient {
     contentType?: string,
   ): Promise<void> {
     const type = contentType ?? 'application/octet-stream';
-    for (let i = 0; i < 4; i++) {
+    const target = async (): Promise<RequestTarget> => {
+      if (grant.current.presign) {
+        const t = await this.call<{ method: string; url: string; headers: Record<string, string> }>(
+          'POST',
+          new URL(grant.current.url).pathname,
+          { area: grant.area, key, content_type: type },
+        );
+        return { url: t.url, init: { method: t.method, headers: t.headers, body: Buffer.from(body) }, storage: true };
+      }
+      return {
+        url: grant.current.url,
+        init: {
+          method: 'POST',
+          headers: { ...grant.current.headers, 'x-file-key': key, 'content-type': type },
+          body: Buffer.from(body),
+        },
+      };
+    };
+    for (let i = 0; i < TRIES; i++) {
       try {
-        let res: Response;
-        if (grant.current.presign) {
-          const target = await this.call<{ method: string; url: string; headers: Record<string, string> }>(
-            'POST',
-            new URL(grant.current.url).pathname,
-            { area: grant.area, key, content_type: type },
-          );
-          res = await fetch(target.url, { method: target.method, headers: target.headers, body: Buffer.from(body) });
-        } else {
-          res = await fetch(grant.current.url, {
-            method: 'POST',
-            headers: { ...grant.current.headers, 'x-file-key': key, 'content-type': type },
-            body: Buffer.from(body),
-          });
-          if (res.status === 401) {
-            grant.current = await this.uploadGrant(grant.area);
-            continue;
-          }
-        }
-        if (!res.ok) throw new Error(`upload ${key}: ${res.status} ${(await res.text()).slice(0, 200)}`);
+        await this.request(`upload ${key}`, target, UPLOAD_TIMEOUT_MS, async () => undefined);
         return;
       } catch (err) {
-        if (err instanceof StaleAttempt || (err as { fatal?: boolean }).fatal || i === 3) throw err;
-        await new Promise((r) => setTimeout(r, 1000 * 2 ** i));
+        // The grant expired: ask for a new one and send again.
+        if ((err as { status?: number }).status !== 401 || grant.current.presign) throw err;
+        grant.current = await this.uploadGrant(grant.area);
       }
     }
     throw new Error(`upload ${key}: the upload grant was refused`);

@@ -71,3 +71,64 @@ void describe('worker restore downloads', () => {
     assert.equal(refused.length, 1);
   });
 });
+
+void describe('worker final status and uploads', () => {
+  void it('a 409 after a failed try of a final status means the first try went through', async (t) => {
+    const calls = fakeFetch(t, [netError, new Response('over', { status: 409 })]);
+    assert.deepEqual(await client().status({ status: 'built' }), { status: 'built' });
+    assert.equal(calls.length, 2);
+  });
+
+  void it('a 409 on the first try, or for a status that is not final, is a stale attempt', async (t) => {
+    fakeFetch(t, [new Response('over', { status: 409 })]);
+    await assert.rejects(client().status({ status: 'failed' }), StaleAttempt);
+    t.mock.restoreAll();
+    fakeFetch(t, [netError, new Response('over', { status: 409 })]);
+    await assert.rejects(client().status({ status: 'running' }), StaleAttempt);
+  });
+
+  void it('a presigned upload asks for a new address on every try and retries a storage failure', async (t) => {
+    let n = 0;
+    const seen: Array<{ url: string; signal: boolean }> = [];
+    t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      seen.push({ url, signal: !!init?.signal });
+      if (url === `${APP}/api/worker/upload-url`)
+        return Response.json({ method: 'PUT', url: `https://blob.example/${++n}`, headers: {} });
+      return url.endsWith('/1') ? new Response('expired', { status: 403 }) : new Response('ok');
+    });
+    const grant = {
+      current: { prefix: 'p/', url: `${APP}/api/worker/upload-url`, headers: {}, presign: true },
+      area: 'audit' as const,
+    };
+    await client().upload(grant, 'p/file', new Uint8Array([1]));
+    assert.deepEqual(
+      seen.map((s) => s.url),
+      [
+        `${APP}/api/worker/upload-url`,
+        'https://blob.example/1',
+        `${APP}/api/worker/upload-url`,
+        'https://blob.example/2',
+      ],
+    );
+    assert.ok(
+      seen.every((s) => s.signal),
+      'every request has a timeout',
+    );
+  });
+
+  void it('an upload to the app refreshes an expired grant', async (t) => {
+    const calls = fakeFetch(t, [
+      new Response('expired', { status: 401 }),
+      Response.json({ prefix: 'p/', url: `${APP}/api/worker/upload`, headers: { 'x-token': '2' } }),
+      new Response('ok'),
+    ]);
+    const grant = {
+      current: { prefix: 'p/', url: `${APP}/api/worker/upload`, headers: { 'x-token': '1' } },
+      area: 'audit' as const,
+    };
+    await client().upload(grant, 'p/file', new Uint8Array([1]));
+    assert.equal(calls.length, 3);
+    assert.deepEqual(grant.current.headers, { 'x-token': '2' });
+  });
+});

@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { SEOData } from '../lib/seo-data';
+import { SEOData, siteProbeRunner } from '../lib/seo-data';
 import { AuditOrchestrator } from '../lib/orchestrators/audit-orchestrator';
 import { CRAWL_ANALYSIS_FILE } from '../lib/orchestrators/progress-manager';
 import { FileManager } from '../lib/storage/file-manager';
@@ -21,7 +21,15 @@ type Ctx = Parameters<typeof AuditOrchestrator.analyzePages>[0];
 type Detail = { count: number; examples: string[]; severity: string };
 type Analysis = { overall: string[]; details: Record<string, Detail>; summary: Record<string, number> };
 
-function setup(t: TestContext, opts: { crashAfter?: number } = {}) {
+interface SetupOptions {
+  crashAfter?: number;
+  /** A full audit (site probes run, mocked) instead of a single-page one. */
+  full?: boolean;
+  /** Site probe calls (0-based) that throw. */
+  probesFailOn?: number[];
+}
+
+function setup(t: TestContext, opts: SetupOptions = {}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'resume-site-wide-'));
   const sitemap = path.join(base, 'sitemap.xml');
   fs.writeFileSync(sitemap, `<urlset>${URLS.map((u) => `<url><loc>${u}</loc></url>`).join('')}</urlset>`);
@@ -58,12 +66,28 @@ function setup(t: TestContext, opts: { crashAfter?: number } = {}) {
       return { defectivePageUrls: [] };
     },
   );
-  const run = async (proceed: boolean) => {
-    const seo = new SEOData(null, proceed, false, false, 1, sitemap, { resultsBase: base, page: URLS[0] });
+  // Site probes (full audits): one finding without a page count, and a check table.
+  const probeCalls: Array<{ passive?: boolean }> = [];
+  t.mock.method(
+    siteProbeRunner,
+    'run',
+    async (_o: string, _p: unknown, saveError: Ctx['saveError'], probeOpts: { passive?: boolean }) => {
+      const call = probeCalls.push({ passive: probeOpts.passive }) - 1;
+      if (opts.probesFailOn?.includes(call)) throw new Error('probes failed');
+      saveError('No DMARC record', 'resume.example has no DMARC record', 'medium');
+      return { checks: [{ id: 'dmarc', label: 'DMARC', status: 'fail' }] };
+    },
+  );
+  const run = async (proceed: boolean, flags: { passive?: boolean } = {}) => {
+    const seo = new SEOData(null, proceed, false, false, 1, sitemap, {
+      resultsBase: base,
+      ...(opts.full ? {} : { page: URLS[0] }),
+      ...flags,
+    });
     await seo.audit();
     return seo.fileManager.resultsDir;
   };
-  return { run, base };
+  return { run, base, probeCalls };
 }
 
 function analysisOf(runDir: string): Analysis {
@@ -128,5 +152,67 @@ void describe('crash during the crawl', () => {
     assert.ok(!resumed.overall.some((title) => title.startsWith('Audit failed')));
     assert.equal(resumed.details['Missing meta description']?.count, 3);
     assert.equal(resumed.details['No CAA record']?.count, 1);
+  });
+});
+
+void describe('resumed full audit (site probes mocked)', () => {
+  void it('keeps every count, probe findings included, over two resumes', async (t) => {
+    const { run, probeCalls } = setup(t, { full: true });
+    const runDir = await run(false);
+    const first = analysisOf(runDir);
+    assert.deepEqual(counts(first), {
+      'Missing meta description': 3,
+      'Some URLs are not listed in sitemap': 1,
+      'No CAA record': 1,
+      'Pages without analytics': 3,
+      'No DMARC record': 1,
+    });
+    await run(true);
+    await run(true);
+    assert.deepEqual(counts(analysisOf(runDir)), counts(first));
+    assert.equal(probeCalls.length, 3);
+  });
+
+  void it('a resume whose probes fail keeps no stale check table from the earlier pass', async (t) => {
+    const { run } = setup(t, { full: true, probesFailOn: [1] });
+    const runDir = await run(false);
+    assert.ok(metadataOf(runDir).siteChecks, 'the first run has the table');
+    await run(true);
+    assert.equal(metadataOf(runDir).siteChecks, null);
+    assert.equal(analysisOf(runDir).details['No DMARC record'], undefined, 'and no finding of it');
+  });
+
+  void it('a passive run resumed without the flag stays passive: probes and metadata agree', async (t) => {
+    const { run, probeCalls } = setup(t, { full: true });
+    const runDir = await run(false, { passive: true });
+    await run(true);
+    assert.deepEqual(
+      probeCalls.map((c) => c.passive),
+      [true, true],
+    );
+    assert.equal(metadataOf(runDir).passive, true);
+  });
+});
+
+void describe('checkpoint save during the site-wide pass', () => {
+  void it('names the crawl-only copy before analysis.json.gz is written', async (t) => {
+    const { run } = setup(t);
+    const runDir = await run(false);
+    // The resume saves once after its crawl, then once in the site-wide pass: fail the analysis
+    // write of that second save, as a crash between the files would.
+    const real = FileManager.prototype.writeAnalysis;
+    let writes = 0;
+    const write = t.mock.method(FileManager.prototype, 'writeAnalysis', function (this: FileManager, data: unknown) {
+      if (++writes === 2) throw new Error('killed');
+      return real.call(this, data);
+    });
+    await assert.rejects(run(true), /killed/);
+    write.mock.restore();
+    const manifest = FileManager.readJsonFile(path.join(runDir, 'manifest.json.gz')) as {
+      files: { crawlAnalysis?: string };
+    };
+    assert.equal(manifest.files.crawlAnalysis, CRAWL_ANALYSIS_FILE);
+    await run(true);
+    assert.equal(analysisOf(runDir).details['No CAA record']?.count, 1);
   });
 });

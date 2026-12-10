@@ -366,9 +366,12 @@ function goneCheckDrop(status: number | null | undefined): DroppedCandidate['rea
   return REFUSED(status) ? 'blocked' : 'second-method-disagrees';
 }
 
-/** Why a browser visit that should have loaded the page did not: a refusal, or no page at all. */
-const visitDrop = (status: number | null | undefined): DroppedCandidate['reason'] =>
-  REFUSED(status) ? 'blocked' : 'no-answer';
+/**
+ * Why a browser visit that should have loaded the page did not: a refusal is `blocked`, no response
+ * or a server error is `no-answer`, and an answer that shows the page gone or moved (404, 410,
+ * another status) disagrees: the page the fact is about is not there any more.
+ */
+const visitDrop = goneCheckDrop;
 
 const pathOf = (url: string) => {
   try {

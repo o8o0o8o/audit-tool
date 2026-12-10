@@ -48,7 +48,10 @@
  *                 One highlight refused → rejected. --factual: the fact itself is wrong; the finding
  *                 type is suspended until `resume-type <type>`.
  *   recheck <domain>                   Re-run the gate on the day of sending; a fact that no longer
- *                 holds sends the row back for review.
+ *                 holds sends the row back for review. When nothing could be checked the row stays
+ *                 approved and the command exits non-zero.
+ *                 --abandon=teaser_ready|rejected --reason="…"   give up on an approved teaser that
+ *                 cannot be rechecked: back to review, or set aside (nothing is asked of the site)
  *   mark <domain> <stage>              Record an outcome: sent, replied, no_reply, call_booked,
  *                 full_audit, do_not_contact. `sent` needs a recheck made the same day.
  *   precision     Approval rate per finding type, from docs/gtm/review-log.csv.
@@ -135,7 +138,11 @@ import { loadConfig } from '../lib/config-loader';
 import { readLatestRun, runAuditProcess } from '../lib/leads/run-audit';
 import { DEFAULT_WEIGHTS_PATH, formatReasons, loadWeights, rank, type Ranked } from '../lib/leads/score';
 import {
+  ABANDON_TARGETS,
+  GATE_MOVES_STAGES,
   MAX_SCAN_RETRIES,
+  abandonValues,
+  inconclusiveGateValues,
   SELECTABLE_STAGES,
   canMove,
   isStage,
@@ -661,6 +668,13 @@ function readStack(domain: string): FingerprintResult | null {
   }
 }
 
+function warnDisclosure(lead: LeadFile): void {
+  if (!lead.disclosure.length) return;
+  console.log(
+    `      ⚠️  Security exposure found (${lead.disclosure.map((d) => d.check).join(', ')}): disclose it before any outreach. Row marked disclosed=pending.`,
+  );
+}
+
 /** Data a re-check fetched again, used in place of what the scan and the fingerprint stored. */
 interface GateRefresh {
   cruxData?: RunMetadata['cruxData'];
@@ -729,9 +743,19 @@ async function gateOne(
 
   const stage = stageOf(record);
   if (inconclusive) {
-    // Kept on disk (with its evidence) and marked, but it moves no row, changes no column and is not
-    // published as the prospect's latest lead summary.
-    console.log(`    gate: inconclusive — ${inconclusive}; the row is left as it was.`);
+    // Kept on disk (with its evidence) and marked, but it moves no fact into the row and is not
+    // published as the prospect's latest lead summary. A batch gate counts the attempt (a site that
+    // keeps refusing us becomes unreadable); a re-check reports its own outcome and counts nothing.
+    // A disclosure comes from the scan data, not from this run, so it is recorded either way.
+    const values = refresh.inconclusive
+      ? lead.disclosure.length && !record.disclosed?.trim()
+        ? { disclosed: 'pending' }
+        : {}
+      : inconclusiveGateValues(record, inconclusive, { disclosure: lead.disclosure.length > 0 });
+    if (Object.keys(values).length) updateCompanies(csvPath, [{ website, values }]);
+    const moved = 'stage' in values ? ` → ${String((values as Record<string, string>).stage)}` : '';
+    console.log(`    gate: inconclusive — ${inconclusive}${moved}`);
+    warnDisclosure(lead);
     console.log(`      ${file}`);
     return lead;
   }
@@ -740,11 +764,11 @@ async function gateOne(
     run_dir: runDir,
     gate_at: lead.checkedAt,
     gate_causes: lead.causes.join('; '),
+    gate_attempts: '',
+    gate_note: '',
   };
   // Only rows in the scan part of the lifecycle move; a row already approved or sent keeps its stage.
-  if (
-    ['scanned', 'no_teaser', 'teaser_ready', 'selected', 'failed', 'fingerprinted', 'parked', 'new'].includes(stage)
-  ) {
+  if (GATE_MOVES_STAGES.includes(stage)) {
     Object.assign(values, stageValues(next, new Date()));
   }
   if (lead.disclosure.length && !record.disclosed?.trim()) values.disclosed = 'pending';
@@ -770,11 +794,7 @@ async function gateOne(
       console.log(`        ${c.rootCause} ${what}`.slice(0, 400));
     }
   }
-  if (lead.disclosure.length) {
-    console.log(
-      `      ⚠️  Security exposure found (${lead.disclosure.map((d) => d.check).join(', ')}): disclose it before any outreach. Row marked disclosed=pending.`,
-    );
-  }
+  warnDisclosure(lead);
   console.log(`      ${file}`);
   if (teaserLocked(stage)) {
     // The teaser a reviewer approved is the one that is sent: a later run never rewrites it.
@@ -1003,6 +1023,7 @@ async function recheck() {
     console.error(`${domain} is ${stageOf(record)}; only an approved teaser is rechecked.`);
     process.exit(1);
   }
+  if (argv.some((a) => a === '--abandon' || a.startsWith('--abandon='))) return abandonRecheck(record);
   if (await guarded(website)) {
     process.exitCode = 1;
     return;
@@ -1077,6 +1098,26 @@ async function recheck() {
   if (after.teaserReady && !after.disclosure.length) await writeTeaser(after);
   console.log(`\n${domain}: ${verdict.reasons.join('; ')}. Do not send. The row needs a new review.`);
   process.exitCode = 1;
+}
+
+/**
+ * `recheck <domain> --abandon=teaser_ready|rejected --reason="…"`: an approved teaser that cannot be
+ * rechecked (the site keeps refusing us, a source stays down) is moved by the operator back to review
+ * or set aside. Nothing is asked of the site; the reason is kept on the row and printed.
+ */
+function abandonRecheck(record: CompanyRecord): void {
+  const domain = domainOf(record[KEY_COLUMN]);
+  const to = option('abandon') ?? '';
+  const reason = option('reason')?.trim();
+  if (!(ABANDON_TARGETS as readonly string[]).includes(to) || !reason) {
+    console.error(`Usage: recheck <domain> --abandon=<${ABANDON_TARGETS.join('|')}> --reason="…"`);
+    process.exit(1);
+  }
+  const target = to as (typeof ABANDON_TARGETS)[number];
+  if (!mustUpdate([{ website: record[KEY_COLUMN], values: abandonValues(target, reason) }])) return;
+  console.log(
+    `${domain}: approved → ${target} (${reason}). The approved teaser is withdrawn${target === 'teaser_ready' ? '; it is back in review' : ''}.`,
+  );
 }
 
 /** The re-check could not look: say why, exit non-zero, and leave the row approved and as it was. */

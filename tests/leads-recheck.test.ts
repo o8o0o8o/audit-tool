@@ -17,7 +17,14 @@ import {
 } from '../lib/leads/lead-file';
 import { publishGateRun } from '../lib/leads/publish';
 import type { ApiProspectStore } from '../lib/leads/prospect-store';
-import { TEASER_LOCKED_STAGES, teaserLocked } from '../lib/leads/stages';
+import {
+  MAX_INCONCLUSIVE_GATES,
+  TEASER_LOCKED_STAGES,
+  abandonValues,
+  canMove,
+  inconclusiveGateValues,
+  teaserLocked,
+} from '../lib/leads/stages';
 import { teaserHighlights } from '../lib/leads/teaser';
 import type { Highlight } from '../lib/leads/truth-gate';
 
@@ -281,5 +288,65 @@ void describe('same-day re-check of an approved teaser', () => {
         'written through a temp file, none left',
       );
     }
+  });
+});
+
+void describe('gate runs that could not read the site', () => {
+  const now = new Date('2026-12-10T10:00:00.000Z');
+
+  void it('are counted, and after two a scanned row is set aside as unreadable', () => {
+    const row = { website: 'x.example', stage: 'scanned' };
+    const first = inconclusiveGateValues(row, 'the site could not be read (403)', { disclosure: false, now });
+    assert.deepEqual(first, { gate_attempts: '1', gate_note: 'the site could not be read (403)' });
+    const second = inconclusiveGateValues({ ...row, ...first }, 'again', { disclosure: false, now });
+    assert.equal(MAX_INCONCLUSIVE_GATES, 2);
+    assert.equal(second.gate_attempts, '2');
+    assert.equal(second.stage, 'unreadable');
+    assert.equal(canMove('scanned', 'unreadable'), true);
+    // An approved or teaser_ready row is never moved by it.
+    assert.equal(
+      inconclusiveGateValues({ ...row, stage: 'approved', gate_attempts: '5' }, 'x', { disclosure: false, now }).stage,
+      undefined,
+    );
+    assert.equal(
+      inconclusiveGateValues({ ...row, stage: 'teaser_ready', gate_attempts: '5' }, 'x', { disclosure: false, now })
+        .stage,
+      undefined,
+    );
+  });
+
+  void it('still record a disclosure the scan data shows', () => {
+    const values = inconclusiveGateValues({ website: 'x.example', stage: 'scanned' }, 'blocked', {
+      disclosure: true,
+      now,
+    });
+    assert.equal(values.disclosed, 'pending');
+    const already = inconclusiveGateValues(
+      { website: 'x.example', stage: 'scanned', disclosed: '2026-12-01' },
+      'blocked',
+      {
+        disclosure: true,
+        now,
+      },
+    );
+    assert.equal(already.disclosed, undefined);
+  });
+});
+
+void describe('abandoning an approved teaser that cannot be rechecked', () => {
+  void it('moves it back to review or sets it aside, clearing the approved run and keeping the reason', () => {
+    const values = abandonValues('teaser_ready', 'site blocks us since a week', new Date('2026-12-10T10:00:00.000Z'));
+    assert.deepEqual(values, {
+      stage: 'teaser_ready',
+      stage_at: '2026-12-10T10:00:00.000Z',
+      approved_run: '',
+      approved_run_dir: '',
+      rechecked_at: '',
+      abandoned_at: '2026-12-10T10:00:00.000Z',
+      abandon_reason: 'site blocks us since a week',
+    });
+    assert.equal(canMove('approved', 'teaser_ready'), true);
+    assert.equal(canMove('approved', 'rejected'), true);
+    assert.equal(canMove('sent', 'teaser_ready'), false, 'a sent teaser is not taken back');
   });
 });

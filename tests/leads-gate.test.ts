@@ -807,6 +807,11 @@ void describe('truth gate: tracking cookies before consent, unnamed controls', (
       'second-method-disagrees',
     );
     assert.equal(await reasonFor({ ...base, status: 403, banner: null }), 'blocked');
+    // The page is gone: an answer, not silence, so a re-check concludes the fact no longer holds.
+    assert.equal(await reasonFor({ ...base, status: 404, banner: null }), 'second-method-disagrees');
+    assert.equal(await reasonFor({ ...base, status: 503, banner: null }), 'no-answer');
+    assert.equal(await reasonFor({ ...base, status: null, banner: null }), 'no-answer');
+    assert.equal(await reasonFor(null), 'no-answer');
     const noBrowser = await runGate(data, null, io({}, clicking({})), { today: TODAY });
     assert.equal(
       noBrowser.candidatesDropped.find((d) => d.type === 'tracking-before-consent')?.reason,

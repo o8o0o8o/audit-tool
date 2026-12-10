@@ -548,7 +548,7 @@ function getCrawlerBlockedBanner(jsonData: Record<string, unknown>): string {
   `;
 }
 
-/** Run notice: a sitemap could not be read on our side, so "not in sitemap" claims were left out. */
+/** Run notice: a sitemap could not be read (timeout, network, refused, 5xx, out of time), so "not in sitemap" and orphan claims were left out. */
 function getSitemapUnreadBanner(jsonData: Record<string, unknown>): string {
   const notice = sitemapUnreadNotice(jsonData.sitemaps);
   if (!notice) return '';

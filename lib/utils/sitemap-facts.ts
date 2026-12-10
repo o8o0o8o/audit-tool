@@ -67,9 +67,16 @@ export function sitemapUnreadNotice(sitemaps: unknown): string {
     .join('; ');
   const more = unread.length > 5 ? ` and ${unread.length - 5} more` : '';
   const what = unread.length === 1 ? 'One sitemap' : `${unread.length} sitemaps`;
+  const held = (sitemaps as { heldBack?: { notInSitemap?: unknown; orphans?: unknown } } | null | undefined)?.heldBack;
+  const count = (n: unknown) => (typeof n === 'number' && n > 0 ? n : 0);
+  const heldParts = [
+    count(held?.notInSitemap) ? `${count(held?.notInSitemap)} page(s) as missing from the sitemap` : '',
+    count(held?.orphans) ? `${count(held?.orphans)} page(s) as orphaned` : '',
+  ].filter(Boolean);
+  const heldNote = heldParts.length ? ` Left out for that reason: ${heldParts.join(' and ')}.` : '';
   return (
     `${what} could not be read during this audit: ${shown}${more}. ` +
-    'The pages they list are unknown to this run, so the report makes no "not in sitemap" or orphan-page claims. ' +
+    `The pages they list are unknown to this run, so the report makes no "not in sitemap" or orphan-page claims.${heldNote} ` +
     'Re-run the audit to check them.'
   );
 }
@@ -86,10 +93,11 @@ export interface SitemapSize {
 
 const positive = (n: unknown): number | null => (typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : null);
 
-/** A per-sitemap entry of `sitemaps` (not the merged `urls`, `total`, the `allUrls` or `unread` lists). */
+/** A per-sitemap entry of `sitemaps` (not the merged `urls`, `total`, `heldBack`, the `allUrls` or `unread` lists). */
 export function isSitemapEntry(sitemaps: Record<string, unknown>, key: string): boolean {
   const v = sitemaps[key];
-  return key !== 'urls' && key !== 'total' && key !== 'allUrls' && !!v && typeof v === 'object' && !Array.isArray(v);
+  if (key === 'urls' || key === 'total' || key === 'allUrls' || key === 'heldBack') return false;
+  return !!v && typeof v === 'object' && !Array.isArray(v);
 }
 
 /**

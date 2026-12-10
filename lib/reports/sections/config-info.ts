@@ -7,7 +7,7 @@ import { stripIssueSeverity } from '../../utils';
 import { escapeHtml, makeUrlClickable } from '../html-utils';
 import { computePageCounts, pageCountsLine, sitemapUrlsLoaded } from '../../utils/page-counts';
 import { extractAnalysis, extractBySeverity } from '../data-processor';
-import { isSitemapEntry, sitemapSize } from '../../utils/sitemap-facts';
+import { isSitemapEntry, sitemapSize, unreadSitemaps } from '../../utils/sitemap-facts';
 import type { PageInfo, ReportSectionData } from '../../types';
 
 /**
@@ -132,6 +132,14 @@ function getSitemapsCard(jsonData: Record<string, unknown>) {
   `
       : '<p style="color: var(--color-error);">✗ No sitemaps found</p>';
 
+  const unread = unreadSitemaps(sitemaps);
+  const unreadNote = unread.length
+    ? `<p style="color: var(--color-warning); margin-top: 8px;">⚠ Not read during this audit: ${unread
+        .slice(0, 3)
+        .map((f) => escapeHtml(f.url))
+        .join(', ')}${unread.length > 3 ? ` and ${unread.length - 3} more` : ''}</p>`
+    : '';
+
   const errorsNote = hasSitemapErrors
     ? '<p style="color: var(--color-warning); margin-top: 8px;">⚠ Issues detected (see analysis below)</p>'
     : '';
@@ -141,7 +149,7 @@ function getSitemapsCard(jsonData: Record<string, unknown>) {
       <h3>Sitemaps</h3>
       <p><span class="label">Total Sitemaps:</span> ${individualSitemaps.length}</p>
       <p><span class="label">Total URLs:</span> ${totalUrls.toLocaleString()}</p>${pageCapNote(jsonData.pageCap)}
-      ${sitemapsList}
+      ${sitemapsList}${unreadNote}
       ${errorsNote}
     </div>
   `;
@@ -250,11 +258,13 @@ function getCoverageCard(
   const leftOut = Math.max(0, sitemapTotal - selected);
   const failed = Math.max(0, selected - sitemapLoaded);
 
+  // A sitemap that could not be read lists URLs this card cannot count.
+  const unread = unreadSitemaps(sitemapData).length;
   if (notLoaded === 0) {
     return `
-      <div class="info-card success">
+      <div class="info-card ${unread ? 'warning' : 'success'}">
         <h3>Crawl Coverage</h3>
-        <p style="color: var(--color-success);">${sitemapTotal > 0 ? 'Every sitemap URL loaded as a page' : 'No sitemap URLs to check'}</p>
+        <p style="color: var(--color-success);">${sitemapTotal > 0 ? (unread ? 'Every sitemap URL that was read loaded as a page' : 'Every sitemap URL loaded as a page') : 'No sitemap URLs to check'}</p>
         <p><span class="label">Sitemap URLs:</span> ${sitemapTotal.toLocaleString()}</p>
         <p><span class="label">Pages:</span> ${escapeHtml(pageCountsLine(counts))}</p>
       </div>

@@ -949,7 +949,7 @@ export function buildCrawlerBlockedBanner(artifacts: Pick<AuditArtifacts, 'manif
   ].join('\n');
 }
 
-/** Run notice when a sitemap could not be read on our side (timeout, network, refused). */
+/** Run notice when a sitemap could not be read (timeout, network, refused, 5xx, out of time): `sitemapUnreadNotice`. */
 export function buildSitemapUnreadBanner(artifacts: Pick<AuditArtifacts, 'metadata'>): string {
   const notice = sitemapUnreadNotice(artifacts.metadata.sitemaps);
   if (!notice) return '';

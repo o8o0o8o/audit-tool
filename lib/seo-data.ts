@@ -893,7 +893,7 @@ class SEOData {
     // Run all site-wide validations
     // Bridge internal pageData to the orchestrator's expected shape
     const sitemapIncomplete = isSitemapIncomplete(this.#results.sitemaps);
-    const { defectivePageUrls } = await AuditOrchestrator.runSiteWideValidation(
+    const { defectivePageUrls, heldBackClaims } = await AuditOrchestrator.runSiteWideValidation(
       this.#results.pageData as Parameters<typeof AuditOrchestrator.runSiteWideValidation>[0],
       this.origin ?? '',
       this.#results.isMultiLang,
@@ -918,6 +918,10 @@ class SEOData {
         }),
       },
     );
+
+    // How many "not in sitemap" / orphan claims an unread sitemap held back (`sitemapUnreadNotice`).
+    if (heldBackClaims) this.#results.sitemaps.heldBack = heldBackClaims;
+    else delete this.#results.sitemaps.heldBack;
 
     // Site-level Domain & Exposure checks: email/DNS, exposed files, missing-page
     // status, dangling CNAMEs. After the crawl so a WAF block can't affect it.

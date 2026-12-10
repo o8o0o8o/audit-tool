@@ -1,7 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { parse } from 'node-html-parser';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { buildAuditModel, buildRowParts } from '../lib/model/build/build-audit-model';
@@ -10,7 +11,13 @@ import { writeFixtureRun } from './platform/helpers';
 import { THRESHOLDS } from '../lib/constants';
 import { fetchSitemapText, SitemapParser } from '../lib/parsers/sitemap-parser';
 import { IndexabilityValidator } from '../lib/analyzers/site-wide/indexability-validator';
-import { bucketSitemapStatuses, pagesMissingFromSitemap } from '../lib/orchestrators/audit-orchestrator';
+import {
+  AuditOrchestrator,
+  bucketSitemapStatuses,
+  pagesMissingFromSitemap,
+} from '../lib/orchestrators/audit-orchestrator';
+import { ProgressManager, type ProgressResults } from '../lib/orchestrators/progress-manager';
+import { FileManager } from '../lib/storage/file-manager';
 import { buildReportMarkdown, buildSitemapUnreadBanner, loadSiteFacts } from '../lib/phase2/phase2-runner';
 import { getConfigInfo } from '../lib/reports/sections';
 import { getExecutiveSummary } from '../lib/reports/sections/executive-summary';
@@ -18,7 +25,7 @@ import { isPartialCrawl } from '../lib/crawler/page-cap';
 import { ErrorAggregator } from '../lib/utils/error-aggregator';
 import { siteLevelPageCount } from '../lib/seo-data';
 import { PageSegmentAnalyzer } from '../lib/analyzers/site-wide/page-segment-analyzer';
-import { isSitemapIncomplete, sitemapSize, sitemapUnreadNotice } from '../lib/utils/sitemap-facts';
+import { isSitemapEntry, isSitemapIncomplete, sitemapSize, sitemapUnreadNotice } from '../lib/utils/sitemap-facts';
 import type { AuditArtifacts } from '../lib/phase2/types';
 import type { PageInfo } from '../lib/types';
 
@@ -715,5 +722,87 @@ void describe('other readers of sitemap membership and size', () => {
     } finally {
       unread.cleanup();
     }
+  });
+});
+
+void describe('unread sitemaps in the reports and across a resume', () => {
+  const unread = [{ url: 'https://e.com/post-sitemap.xml', reason: 'timeout' }];
+
+  void it('the notice says how many claims were held back', () => {
+    const notice = sitemapUnreadNotice({ unread, heldBack: { notInSitemap: 3, orphans: 2 } });
+    assert.match(
+      notice,
+      /Left out for that reason: 3 page\(s\) as missing from the sitemap and 2 page\(s\) as orphaned\./,
+    );
+    assert.doesNotMatch(sitemapUnreadNotice({ unread, heldBack: { notInSitemap: 0, orphans: 0 } }), /Left out/);
+    assert.strictEqual(isSitemapEntry({ heldBack: { notInSitemap: 1 } }, 'heldBack'), false);
+  });
+
+  void it('the HTML cards name the unread sitemap and do not claim every sitemap URL loaded', () => {
+    const urls = { 'https://e.com/a': {} };
+    const records = { 'https://e.com/a': { url: 'https://e.com/a', status: 200 } as unknown as PageInfo };
+    const html = getConfigInfo({
+      jsonData: { sitemaps: { total: 1, urls, unread, 'https://e.com/page-sitemap.xml': { total: 1 } } },
+      pages: Object.values(records),
+      pageData: { pages: records, byError: {} } as unknown as Parameters<typeof getConfigInfo>[0]['pageData'],
+    });
+    assert.doesNotMatch(html, /Every sitemap URL loaded as a page/);
+    assert.match(html, /Every sitemap URL that was read loaded as a page/);
+    assert.match(html, /Not read during this audit: https:\/\/e\.com\/post-sitemap\.xml/);
+  });
+
+  void it('a resumed run (--proceed) restores sitemaps.unread from the checkpoint', async () => {
+    const fm = new FileManager('e.com', mkdtempSync(path.join(tmpdir(), 'sitemap-unread-')), 'run');
+    const results = {
+      robots: {},
+      sitemaps: { urls: { 'https://e.com/a': {} }, total: 1, unread, heldBack: { notInSitemap: 2, orphans: 0 } },
+      timing: {},
+      pageData: {
+        pages: { 'https://e.com/a': { url: 'https://e.com/a', status: 200 } as PageInfo },
+        processedPages: new Set(['https://e.com/a']),
+        totalWithoutError: 1,
+        totalWithError: 0,
+        byError: {},
+        attempts: {},
+      },
+      analysis: { overall: [], details: {}, bySeverity: {}, summary: {} },
+    };
+    await new ProgressManager(fm).saveProgress(results as unknown as ProgressResults);
+    const { results: restored } = await new ProgressManager(fm).loadProgress('e.com', fm.runDir);
+    assert.deepStrictEqual((restored.sitemaps as { unread?: unknown }).unread, unread);
+    assert.strictEqual(isSitemapIncomplete(restored.sitemaps), true);
+  });
+
+  void it('a single-page run whose page is not in the sitemaps that were read: inSitemap unknown, no finding', async () => {
+    const findings: string[] = [];
+    const results = {
+      sitemaps: { urls: { 'https://e.com/b': {} }, total: 1, unread },
+      pageData: {
+        pages: {} as Record<string, PageInfo>,
+        processedPages: new Set<string>(),
+        totalWithoutError: 0,
+        totalWithError: 0,
+        byError: {},
+        attempts: {},
+      },
+    } as unknown as Parameters<typeof AuditOrchestrator.analyzePages>[0]['results'];
+    await AuditOrchestrator.analyzePages({
+      results,
+      crawlerEngine: {
+        crawlPages: async (opts: Record<string, unknown>) => {
+          for (const url of opts.pagesToCrawl as string[])
+            results.pageData.pages[url] = { url, status: 200 } as PageInfo;
+          return { alternatesErrors: [], isMultiLang: false, failedPages: [] };
+        },
+        finalizeIncomingLinks: () => {},
+      },
+      incomingLinksTracking: new Map(),
+      saveError: (message: string) => findings.push(message),
+      resultsDir: mkdtempSync(path.join(tmpdir(), 'single-unread-')),
+      origin: 'https://e.com',
+      singlePage: 'https://e.com/a',
+    });
+    assert.strictEqual(results.singlePage?.inSitemap, null);
+    assert.ok(!findings.includes('Some URLs are not listed in sitemap'));
   });
 });

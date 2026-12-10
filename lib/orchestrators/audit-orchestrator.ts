@@ -884,6 +884,8 @@ class AuditOrchestrator {
     // soft-404 pages into the defective-page set the caller suppresses from
     // every other finding's affected list.
     let brokenPaginationUrls: string[] = [];
+    // Orphan pages LinkDepthAnalyzer found but did not report (a partial crawl).
+    let orphansFound = 0;
     // Content checks run on real HTML pages only: not 4xx/5xx responses, redirect-source entries
     // (their target is crawled as its own page) or non-HTML files (an image linked from a post).
     // Sitemap membership is the whole sitemap; `sitemapUrls` holds only the URLs
@@ -930,10 +932,13 @@ class AuditOrchestrator {
       },
       {
         name: 'Link Depth & Architecture',
-        run: () =>
-          LinkDepthAnalyzer.analyze(pageData.pages, pageData.incomingLinks ?? {}, origin, {
+        run: () => {
+          const result = LinkDepthAnalyzer.analyze(pageData.pages, pageData.incomingLinks ?? {}, origin, {
             sampledCrawl: options.sampledCrawl === true,
-          }),
+          });
+          orphansFound = result.metrics.orphanPages;
+          return result;
+        },
       },
       {
         name: 'URL Architecture (Site-Wide)',
@@ -1117,8 +1122,15 @@ class AuditOrchestrator {
     // partially-evicted one. A single-page audit reports "not in sitemap" itself
     // (#crawlSinglePage). Orphan pages are reported once, by LinkDepthAnalyzer
     // ("Orphan page (no internal links point to it)").
-    // A sitemap that could not be read may list any of these pages: no "not in sitemap" claim.
-    if (!options.singlePage && !options.sitemapIncomplete) {
+    // A sitemap that could not be read may list any of these pages: no "not in sitemap" claim,
+    // only a count of the claims held back for the run notice.
+    let heldBackClaims: { notInSitemap: number; orphans: number } | undefined;
+    if (options.sitemapIncomplete) {
+      heldBackClaims = {
+        notInSitemap: options.singlePage ? 0 : pagesMissingFromSitemap(pageData.pages, sitemapMembership).length,
+        orphans: orphansFound,
+      };
+    } else if (!options.singlePage) {
       AuditOrchestrator.#reportPagesMissingFromSitemap(pageData.pages, sitemapMembership, saveError);
     }
     await AuditOrchestrator.#reconcileSitemapStatusCodes(
@@ -1147,7 +1159,7 @@ class AuditOrchestrator {
       .map(([url]) => url);
     const defectivePageUrls = [...new Set([...brokenPaginationUrls, ...soft404Urls])];
 
-    return { defectivePageUrls };
+    return { defectivePageUrls, heldBackClaims };
   }
 
   /**

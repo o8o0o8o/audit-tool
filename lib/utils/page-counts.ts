@@ -84,10 +84,9 @@ export function sitemapUrlsLoaded(
   pages: Record<string, StoredPage> | null | undefined,
 ): number {
   const pageMap = pages ?? {};
-  const ok = isLoadedHtmlPage;
   const listed = Object.keys(sitemapUrls ?? {});
-  if (listed.length > 0) return listed.filter((u) => ok(pageMap[u])).length;
-  return Object.values(pageMap).filter((p) => p?.foundIn === 'sitemap' && ok(p)).length;
+  if (listed.length > 0) return listed.filter((u) => isLoadedHtmlPage(pageMap[u])).length;
+  return Object.values(pageMap).filter((p) => p?.foundIn === 'sitemap' && isLoadedHtmlPage(p)).length;
 }
 
 /**

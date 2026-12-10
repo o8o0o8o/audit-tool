@@ -93,6 +93,16 @@ export function crashRecord(err: Error | undefined, message: string): CrashRecor
   };
 }
 
+/**
+ * The sitemap URLs a full audit left out with `--limit` or the page cap: the whole sitemap list,
+ * less the `--exclude` matches and the URLs selected for the crawl. Read from the whole list so a
+ * resumed run (whose `sitemaps.urls` is already the selection) gets the same answer.
+ */
+export function sitemapUrlsLeftOut(allUrls: string[], selected: string[], exclude: RegExp[] = []): string[] {
+  const chosen = new Set(selected);
+  return allUrls.filter((url) => !chosen.has(url) && !exclude.some((re) => re.test(url)));
+}
+
 class SEOData {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Results object is intentionally dynamic; analyzers attach arbitrary keys at runtime
   #results: Record<string, any>;
@@ -623,8 +633,8 @@ class SEOData {
       const urls = Object.keys(this.#results.sitemaps.urls);
       let filtered = urls;
 
-      if (this.#exclude.length > 0) {
-        const patterns = this.#exclude.map((p) => new RegExp(p, 'i'));
+      const patterns = this.#exclude.map((p) => new RegExp(p, 'i'));
+      if (patterns.length > 0) {
         filtered = filtered.filter((url) => !patterns.some((re) => re.test(url)));
         const excluded = urls.length - filtered.length;
         if (excluded > 0) console.log(`  Excluded ${excluded} URLs matching --exclude patterns`);
@@ -632,7 +642,6 @@ class SEOData {
 
       if (this.#limit && filtered.length > this.#limit) {
         console.log(`  Limiting to first ${this.#limit} of ${filtered.length} URLs`);
-        this.#sitemapUrlsBeyondLimit = filtered.slice(this.#limit);
         filtered = filtered.slice(0, this.#limit);
       }
 
@@ -645,7 +654,6 @@ class SEOData {
         const ordered = orderForCoverage(filtered, { home: this.origin });
         held = ordered.slice(share);
         filtered = ordered.slice(0, share);
-        this.#sitemapUrlsBeyondLimit = [...this.#sitemapUrlsBeyondLimit, ...held];
         console.log(
           `  Page cap ${this.#pageCap}: ${filtered.length} of ${ordered.length} sitemap URLs chosen across page templates`,
         );
@@ -658,6 +666,8 @@ class SEOData {
       // `sitemaps.allUrls` and is persisted with the run, so "not listed in
       // sitemap" checks a page against the sitemap, not against the selection.
       this.#results.sitemaps.allUrls = fullSitemapUrlList(this.#results.sitemaps.allUrls, urls);
+      // Read from the whole list, not from `sitemaps.urls`: a resumed run's is already the selection.
+      this.#sitemapUrlsBeyondLimit = sitemapUrlsLeftOut(this.#results.sitemaps.allUrls, filtered, patterns);
       const newUrls: Record<string, Record<string, unknown>> = {};
       for (const url of filtered) {
         newUrls[url] = this.#results.sitemaps.urls[url];

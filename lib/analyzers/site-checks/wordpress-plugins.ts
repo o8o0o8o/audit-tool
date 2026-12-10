@@ -1,6 +1,7 @@
 /**
  * WordPress plugins with known vulnerabilities. Plugin slugs come from crawled
- * asset URLs (/wp-content/plugins/<slug>/...); the version from the plugin's
+ * asset URLs (/wp-content/plugins/<slug>/..., or the plugins directory the URLs
+ * show, such as Bedrock's /app/plugins/); the version from the plugin's
  * readme.txt "Stable tag", falling back to the asset's ?ver= query. With
  * WPSCAN_API_TOKEN set, each plugin is looked up in the WPScan database (one
  * request per plugin; the free plan allows 25 per day). Without a token the
@@ -16,15 +17,46 @@ import type { SiteProbeResult } from './site-checks-types';
 const MAX_PLUGINS = 30;
 const CONCURRENCY = 3;
 
-const PLUGIN_PATH = /\/wp-content\/plugins\/([a-z0-9][a-z0-9_-]*)\//i;
+/** `<prefix>/plugins/<slug>/` in a URL path: `/wp-content/plugins/`, Bedrock's `/app/plugins/`, … */
+const PLUGIN_PATH = /^(.*?\/)plugins\/([a-z0-9][a-z0-9_-]*)\//i;
+const DEFAULT_PLUGINS_PATH = '/wp-content/plugins';
 
-/** slug → `?ver=` version (or null) from asset URLs, first seen wins; capped at 30 slugs. */
-export function extractWpPlugins(assetUrls: Iterable<string>, limit = MAX_PLUGINS): Map<string, string | null> {
-  const out = new Map<string, string | null>();
-  for (const raw of assetUrls) {
-    const m = PLUGIN_PATH.exec(raw);
-    if (!m) continue;
-    const slug = m[1].toLowerCase();
+function pathOf(raw: string): string | null {
+  try {
+    return new URL(raw, 'https://x.invalid').pathname;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Plugin slugs with their `?ver=` version (or null) from asset URLs, first seen wins, capped at 30
+ * slugs, and the plugins directory they load from. The directory is read from the URLs, not assumed:
+ * `/wp-content/plugins/`, or another `<prefix>/plugins/` (Bedrock's `/app/plugins/`) when the site
+ * is evidently WordPress there (`<prefix>/themes/` assets, or `/wp-includes/` anywhere).
+ */
+export function extractWpPluginsWithPath(
+  assetUrls: Iterable<string>,
+  limit = MAX_PLUGINS,
+): { plugins: Map<string, string | null>; pluginsPath: string } {
+  const urls = [...assetUrls];
+  const paths = urls.map(pathOf);
+  const hasWpIncludes = paths.some((p) => p?.includes('/wp-includes/'));
+  const themePrefixes = new Set(
+    paths.flatMap((p) => {
+      const m = p ? /^(.*?\/)themes\/[^/]+\//i.exec(p) : null;
+      return m ? [m[1].toLowerCase()] : [];
+    }),
+  );
+  const plugins = new Map<string, string | null>();
+  const prefixCounts = new Map<string, number>();
+  urls.forEach((raw, i) => {
+    const m = paths[i] ? PLUGIN_PATH.exec(paths[i]) : null;
+    if (!m) return;
+    const prefix = m[1];
+    const wordpress = /\/wp-content\/$/i.test(prefix) || hasWpIncludes || themePrefixes.has(prefix.toLowerCase());
+    if (!wordpress) return;
+    const slug = m[2].toLowerCase();
     let ver: string | null = null;
     try {
       ver = new URL(raw, 'https://x.invalid').searchParams.get('ver');
@@ -32,12 +64,19 @@ export function extractWpPlugins(assetUrls: Iterable<string>, limit = MAX_PLUGIN
       /* ignore */
     }
     if (ver && !/^\d+(?:\.\d+)*[\w.-]*$/.test(ver)) ver = null;
-    if (!out.has(slug)) {
-      if (out.size >= limit) continue;
-      out.set(slug, ver);
-    } else if (!out.get(slug) && ver) out.set(slug, ver);
-  }
-  return out;
+    if (!plugins.has(slug)) {
+      if (plugins.size >= limit) return;
+      plugins.set(slug, ver);
+    } else if (!plugins.get(slug) && ver) plugins.set(slug, ver);
+    prefixCounts.set(prefix, (prefixCounts.get(prefix) ?? 0) + 1);
+  });
+  const top = [...prefixCounts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0];
+  return { plugins, pluginsPath: top ? `${top}plugins` : DEFAULT_PLUGINS_PATH };
+}
+
+/** slug → `?ver=` version (or null) from asset URLs, first seen wins; capped at 30 slugs. */
+export function extractWpPlugins(assetUrls: Iterable<string>, limit = MAX_PLUGINS): Map<string, string | null> {
+  return extractWpPluginsWithPath(assetUrls, limit).plugins;
 }
 
 /** "Stable tag:" version from a readme.txt body, or null ("trunk" and HTML pages give null). */
@@ -76,16 +115,20 @@ export class WordPressPluginsAnalyzer {
     plugins: Map<string, string | null>,
     fetcher: HttpProbeFetcher = defaultHttpFetcher,
     token: string | undefined = process.env.WPSCAN_API_TOKEN,
-    /** `readReadme: false` (passive mode): versions come from asset URLs only; no readme.txt is requested. */
-    opts: { readReadme?: boolean } = {},
+    /**
+     * `readReadme: false` (passive mode): versions come from asset URLs only; no readme.txt is requested.
+     * `pluginsPath`: the plugins directory seen in the asset URLs (default `/wp-content/plugins`).
+     */
+    opts: { readReadme?: boolean; pluginsPath?: string } = {},
   ): Promise<SiteProbeResult> {
     const base = origin.replace(/\/$/, '');
+    const pluginsPath = (opts.pluginsPath ?? DEFAULT_PLUGINS_PATH).replace(/\/$/, '');
     const slugs = [...plugins.keys()].slice(0, MAX_PLUGINS);
     const versions = new Map<string, string | null>();
     if (opts.readReadme === false) for (const slug of slugs) versions.set(slug, plugins.get(slug) ?? null);
 
     await runPool(opts.readReadme === false ? [] : slugs, CONCURRENCY, async (slug) => {
-      const res = await fetcher(`${base}/wp-content/plugins/${slug}/readme.txt`, { maxBytes: 16 * 1024 });
+      const res = await fetcher(`${base}${pluginsPath}/${slug}/readme.txt`, { maxBytes: 16 * 1024 });
       const tag = res?.status === 200 ? parseStableTag(res.body) : null;
       versions.set(slug, tag ?? plugins.get(slug) ?? null);
     });

@@ -25,7 +25,7 @@ import { JsLibraryScan } from './js-library-scan';
 import { OpenBucketProbe } from './open-bucket-probe';
 import { CorsProbe, selectApiUrls } from './cors-probe';
 import { AbandonedScriptDomains } from './abandoned-script-domains';
-import { WordPressPluginsAnalyzer, extractWpPlugins } from './wordpress-plugins';
+import { WordPressPluginsAnalyzer, extractWpPluginsWithPath } from './wordpress-plugins';
 import { StagingHostsAnalyzer } from './staging-hosts';
 import { BotParityProbe } from './bot-parity-probe';
 import { LocaleRedirectProbe } from './locale-redirect-probe';
@@ -307,10 +307,13 @@ export function siteProbeSteps(origin: string, pages: Record<string, PageInfo>, 
     // Passive: plugin versions come from asset URLs only; the unlinked readme files are not requested.
     [
       'WordPress plugins',
-      () =>
-        WordPressPluginsAnalyzer.analyze(origin, extractWpPlugins(allAssets), undefined, undefined, {
+      () => {
+        const { plugins, pluginsPath } = extractWpPluginsWithPath(allAssets);
+        return WordPressPluginsAnalyzer.analyze(origin, plugins, undefined, undefined, {
           readReadme: !passive,
-        }),
+          pluginsPath,
+        });
+      },
     ],
     ['bot parity', () => BotParityProbe.probe(origin, { sampleUrls: samples, robotsAllows })],
     ['locale redirect', () => LocaleRedirectProbe.probe(origin)],

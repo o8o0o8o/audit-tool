@@ -11,6 +11,7 @@ import { AgenticBrowsingAnalyzer } from '../lib/analyzers/agentic/agentic-browsi
 import { runAgenticChecks } from '../lib/analyzers/agentic/agentic-checks';
 import { MediaSEOAnalyzer } from '../lib/analyzers/seo/media-seo-analyzer';
 import { parse } from 'node-html-parser';
+import { WordPressPluginsAnalyzer, extractWpPluginsWithPath } from '../lib/analyzers/site-checks/wordpress-plugins';
 import { copyrightYear } from '../lib/analyzers/content/freshness-analyzer';
 import { AdvancedSchemaValidator } from '../lib/analyzers/seo/advanced-schema-validator';
 import { hasPlaceholderText } from '../lib/analyzers/visual/text-integrity-analyzer';
@@ -50,7 +51,8 @@ void describe('Low GA4 coverage', () => {
     const pages: Record<string, PageInfo> = {};
     // GTM injects the GA4 tag late: on these pages the ID was not in the DOM yet.
     for (let i = 0; i < 5; i++) pages[`https://ex.com/late/${i}`] = tagPage({ gtm: ['GTM-K7Q2Z9P'] });
-    for (let i = 0; i < 5; i++) pages[`https://ex.com/a/${i}`] = tagPage({ ga4: ['G-AAAAAAAAA1'], gtm: ['GTM-K7Q2Z9P'] });
+    for (let i = 0; i < 5; i++)
+      pages[`https://ex.com/a/${i}`] = tagPage({ ga4: ['G-AAAAAAAAA1'], gtm: ['GTM-K7Q2Z9P'] });
     for (let i = 0; i < 2; i++) pages[`https://ex.com/hit/${i}`] = tagPage({ hits: ['G-AAAAAAAAA1'] });
     assert.strictEqual(ga4CoveredPages(pages).size, 12);
     assert.strictEqual(lowCoverage(pages), undefined);
@@ -58,7 +60,8 @@ void describe('Low GA4 coverage', () => {
 
   void it('still reports pages with no GA4 ID, no hit and no GA4 container', () => {
     const pages: Record<string, PageInfo> = {};
-    for (let i = 0; i < 8; i++) pages[`https://ex.com/a/${i}`] = tagPage({ ga4: ['G-AAAAAAAAA1'], gtm: ['GTM-K7Q2Z9P'] });
+    for (let i = 0; i < 8; i++)
+      pages[`https://ex.com/a/${i}`] = tagPage({ ga4: ['G-AAAAAAAAA1'], gtm: ['GTM-K7Q2Z9P'] });
     for (let i = 0; i < 4; i++) pages[`https://ex.com/b/${i}`] = tagPage({ gtm: ['GTM-OTHER12'] });
     const f = lowCoverage(pages);
     assert.ok(f);
@@ -80,7 +83,12 @@ void describe('CSS/JS files may be blocked', () => {
 
   void it('ignores a Disallow on a .js URL the pages never load (Shopify /cart.js)', () => {
     const robots = rules('User-agent: *\nDisallow: /cart.js\nDisallow: /cdn/wpm/*.js\nDisallow: /checkout');
-    const pages = { 'https://shop.com/': page(['https://shop.com/cdn/shop/t/1/assets/theme.js', 'https://shop.com/cdn/shop/t/1/assets/base.css']) };
+    const pages = {
+      'https://shop.com/': page([
+        'https://shop.com/cdn/shop/t/1/assets/theme.js',
+        'https://shop.com/cdn/shop/t/1/assets/base.css',
+      ]),
+    };
     assert.strictEqual(cssJsBlockedIssue(robots, 'https://shop.com', pages), null);
   });
 
@@ -158,7 +166,12 @@ void describe('Video content without VideoObject schema', () => {
     const html = `<html><head><script type="application/ld+json">${JSON.stringify(jsonLd)}</script></head><body>
       <iframe src="https://www.youtube.com/embed/abc" title="Demo"></iframe></body></html>`;
     // pageData.structuredData is empty: the structured-data analyzer runs alongside this one.
-    return MediaSEOAnalyzer.analyze({} as ChromePage, parse(html) as unknown as ParsedPage, {} as PageInfo, 'https://ex.com/v');
+    return MediaSEOAnalyzer.analyze(
+      {} as ChromePage,
+      parse(html) as unknown as ParsedPage,
+      {} as PageInfo,
+      'https://ex.com/v',
+    );
   };
   const video = { '@type': 'VideoObject', name: 'Demo', description: 'd', thumbnailUrl: 't', uploadDate: '2024-01-01' };
 
@@ -189,8 +202,13 @@ void describe('YMYL page without author attribution', () => {
     'Symptoms and diagnosis vary; ask about a treatment plan. Prescription medication needs a doctor.</p>';
 
   void it('ignores legal text in the footer and path words like "news"', () => {
-    const page = parse(`<html><body><main><h1>Wool runners</h1><p>Our softest shoe.</p></main>${legalFooter}</body></html>`);
-    assert.strictEqual(EEATAnalyzer.detectYMYL('https://shop.com/blogs/news/launch', page as unknown as ParsedPage), false);
+    const page = parse(
+      `<html><body><main><h1>Wool runners</h1><p>Our softest shoe.</p></main>${legalFooter}</body></html>`,
+    );
+    assert.strictEqual(
+      EEATAnalyzer.detectYMYL('https://shop.com/blogs/news/launch', page as unknown as ParsedPage),
+      false,
+    );
   });
 
   void it('reports main content that gives medical advice, once per page at one fixed severity', () => {
@@ -204,7 +222,9 @@ void describe('YMYL page without author attribution', () => {
   });
 
   void it('mainContentText leaves out header, navigation and footer', () => {
-    const page = parse('<html><body><header>Menu</header><nav>Links</nav><div>Body text</div><footer>Legal</footer></body></html>');
+    const page = parse(
+      '<html><body><header>Menu</header><nav>Links</nav><div>Body text</div><footer>Legal</footer></body></html>',
+    );
     assert.strictEqual(mainContentText(page as unknown as ParsedPage), 'Body text');
   });
 });
@@ -264,15 +284,24 @@ void describe('CDN does not cache HTML pages', () => {
       classifyCdnCache({ 'cf-cache-status': 'MISS', 'cache-control': 'public, max-age=0, s-maxage=600' }),
       'cold',
     );
-    assert.strictEqual(classifyCdnCache({ 'x-cache': 'Miss from cloudfront', 'cache-control': 'public, max-age=300' }), 'cold');
-    assert.strictEqual(classifyCdnCache({ 'cf-cache-status': 'MISS', 'cache-control': 'private, max-age=300' }), 'miss');
+    assert.strictEqual(
+      classifyCdnCache({ 'x-cache': 'Miss from cloudfront', 'cache-control': 'public, max-age=300' }),
+      'cold',
+    );
+    assert.strictEqual(
+      classifyCdnCache({ 'cf-cache-status': 'MISS', 'cache-control': 'private, max-age=300' }),
+      'miss',
+    );
     assert.strictEqual(classifyCdnCache({ 'cf-cache-status': 'DYNAMIC', 'cache-control': 'max-age=300' }), 'miss');
     assert.strictEqual(allowsSharedCache('public, s-maxage=0'), false);
     assert.strictEqual(allowsSharedCache('no-store, s-maxage=60'), false);
   });
 
   void it('no finding when any page was a hit or may be cached', () => {
-    assert.strictEqual(cdnHtmlCacheIssues(['miss', 'miss', 'miss', 'miss', 'miss', 'miss', 'miss', 'miss', 'miss', 'hit']).length, 0);
+    assert.strictEqual(
+      cdnHtmlCacheIssues(['miss', 'miss', 'miss', 'miss', 'miss', 'miss', 'miss', 'miss', 'miss', 'hit']).length,
+      0,
+    );
     assert.strictEqual(cdnHtmlCacheIssues(['miss', 'miss', 'miss', 'miss', 'miss', 'cold']).length, 0);
     assert.strictEqual(cdnHtmlCacheIssues(['miss', 'miss', 'miss', 'miss', 'miss']).length, 1);
   });
@@ -316,7 +345,10 @@ void describe('Same JavaScript library loaded more than once', () => {
     assetDeliveryIssues(requests, 'https://ex.com/').filter((i) => i.message === DUPLICATE_LIBRARY_MESSAGE);
 
   void it('the same URL requested again (iframes, a cached second tag) is one copy', () => {
-    assert.strictEqual(dupes({ 'https://ex.com/js/jquery-3.6.0.min.js': { resourceType: 'script', count: 4 } }).length, 0);
+    assert.strictEqual(
+      dupes({ 'https://ex.com/js/jquery-3.6.0.min.js': { resourceType: 'script', count: 4 } }).length,
+      0,
+    );
   });
 
   void it('scripts requested only by iframes are left out', () => {
@@ -416,5 +448,36 @@ void describe('copyright year and JSON-LD @id references', () => {
     } as unknown as PageInfo;
     const r2 = AdvancedSchemaValidator.validate(dangling, 'https://ex.com/post/');
     assert.ok(r2.warnings.some((i) => i.message === 'Article image URL may be invalid'));
+  });
+});
+
+void describe('WordPress plugins: plugins directory from the asset URLs', () => {
+  void it('finds plugins under Bedrock /app/plugins/ and reads their readme there', async () => {
+    const { plugins, pluginsPath } = extractWpPluginsWithPath([
+      'https://ex.com/app/themes/site/style.css?ver=1',
+      'https://ex.com/app/plugins/woocommerce/assets/js/a.js?ver=8.1.0',
+      'https://ex.com/app/plugins/helpful-pro/x.css',
+      'https://ex.com/wp/wp-includes/js/jquery/jquery.min.js',
+    ]);
+    assert.deepStrictEqual([...plugins.keys()], ['woocommerce', 'helpful-pro']);
+    assert.strictEqual(pluginsPath, '/app/plugins');
+    const asked: string[] = [];
+    await WordPressPluginsAnalyzer.analyze(
+      'https://ex.com',
+      plugins,
+      async (url) => {
+        asked.push(url);
+        return null;
+      },
+      '',
+      { pluginsPath },
+    );
+    assert.ok(asked.includes('https://ex.com/app/plugins/woocommerce/readme.txt'));
+  });
+
+  void it('a /plugins/ path on a site with no sign of WordPress is not a WordPress plugin', () => {
+    const { plugins, pluginsPath } = extractWpPluginsWithPath(['https://ex.com/static/plugins/slider/slider.js']);
+    assert.strictEqual(plugins.size, 0);
+    assert.strictEqual(pluginsPath, '/wp-content/plugins');
   });
 });

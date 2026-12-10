@@ -235,23 +235,65 @@ function siteOriginOf(value: string, flag: string, warnings: string[]): string {
   return origin;
 }
 
+/** What `availableMemoryMB` and `calculateSafeConcurrency` read from the machine; tests pass their own. */
+export interface SystemInfo {
+  platform: NodeJS.Platform;
+  /** `os.freemem()` in bytes. */
+  freemem: number;
+  /** `os.totalmem()` in bytes. */
+  totalmem: number;
+  /** `process.availableMemory()` in bytes, when this Node has it. */
+  availableMemory?: number;
+  /** Number of CPU cores. */
+  cpus: number;
+}
+
+function currentSystemInfo(): SystemInfo {
+  const proc = process as NodeJS.Process & { availableMemory?: () => number };
+  return {
+    platform: process.platform,
+    freemem: os.freemem(),
+    totalmem: os.totalmem(),
+    availableMemory: typeof proc.availableMemory === 'function' ? proc.availableMemory() : undefined,
+    cpus: os.cpus().length,
+  };
+}
+
+/** Share of total memory the crawl may plan for on macOS. */
+const DARWIN_MEMORY_SHARE = 0.5;
+const MB = 1024 * 1024;
+
+/**
+ * Memory the crawl can plan for, in MB.
+ * - macOS: half of total memory. `os.freemem()` (and `process.availableMemory()`) there count only
+ *   "pages free", not the inactive, speculative and purgeable memory the system hands out on
+ *   demand, so a Mac with 24 GB often reports 1 GB free.
+ * - Linux and others: `process.availableMemory()` when Node has it (it respects a container's
+ *   memory limit), else `os.freemem()`.
+ */
+export function availableMemoryMB(info: SystemInfo = currentSystemInfo()): number {
+  if (info.platform === 'darwin') return Math.floor((info.totalmem * DARWIN_MEMORY_SHARE) / MB);
+  const bytes = info.availableMemory !== undefined && info.availableMemory > 0 ? info.availableMemory : info.freemem;
+  return Math.floor(bytes / MB);
+}
+
 /**
  * Calculate safe concurrency based on available system resources
  * Each browser context uses ~50-100MB of memory
  * @returns {object} { maxSafe: number, reason: string }
  */
-function calculateSafeConcurrency() {
+function calculateSafeConcurrency(info: SystemInfo = currentSystemInfo()) {
   const MEMORY_PER_BROWSER_MB = 150; // Conservative estimate including overhead
   const MIN_FREE_MEMORY_MB = 512; // Keep at least 512MB free for system
 
-  const freeMemoryMB = Math.floor(os.freemem() / (1024 * 1024));
+  const freeMemoryMB = availableMemoryMB(info);
   const availableForBrowsers = Math.max(0, freeMemoryMB - MIN_FREE_MEMORY_MB);
 
   // Calculate max concurrent browsers based on available memory
   const memoryBasedMax = Math.floor(availableForBrowsers / MEMORY_PER_BROWSER_MB);
 
   // Also consider CPU cores (don't exceed 2x CPU cores)
-  const cpuCores = os.cpus().length;
+  const cpuCores = info.cpus;
   const cpuBasedMax = cpuCores * 2;
 
   // Take the lower of the two limits
@@ -259,7 +301,7 @@ function calculateSafeConcurrency() {
 
   let reason: string;
   if (memoryBasedMax < cpuBasedMax) {
-    reason = `memory (${freeMemoryMB}MB free, ~${MEMORY_PER_BROWSER_MB}MB per browser)`;
+    reason = `memory (${freeMemoryMB}MB available, ~${MEMORY_PER_BROWSER_MB}MB per browser)`;
   } else {
     reason = `CPU cores (${cpuCores} cores)`;
   }
@@ -460,7 +502,7 @@ function parseArgs(args: string[]): ParsedArgs {
           parsed.warnings.push(
             `Concurrency ${value} exceeds safe limit of ${maxSafe} based on ${reason}. ` +
               `Using ${maxSafe} to prevent system instability. ` +
-              `(Free memory: ${freeMemoryMB}MB)`,
+              `(Available memory: ${freeMemoryMB}MB)`,
           );
           parsed.concurrency = maxSafe;
         } else {

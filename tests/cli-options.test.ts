@@ -11,7 +11,15 @@ import type { AddressInfo } from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { CLI_FLAGS, LEAD_MODE, flagUsage, parseArgs, resolveConcurrency } from '../lib/args-parser';
+import {
+  CLI_FLAGS,
+  LEAD_MODE,
+  availableMemoryMB,
+  calculateSafeConcurrency,
+  flagUsage,
+  parseArgs,
+  resolveConcurrency,
+} from '../lib/args-parser';
 import {
   applyConfigToConstants,
   auditRunOptions,
@@ -139,7 +147,7 @@ void describe('a finished audit that fails --ci', () => {
       const { code, out } = await runCliAsync(
         'start.ts',
         [
-          `--origin=http://localhost:${port}`,
+          `--origin=http://127.0.0.1:${port}`,
           '--ci=101',
           `--config=${rc}`,
           '--no-phase2',
@@ -232,6 +240,30 @@ void describe('concurrency', () => {
     assert.equal(resolveConcurrency(args([]), { config: 12, maxSafe: 8 }), 8);
     assert.equal(resolveConcurrency(args([]), { maxSafe: 3 }), 3);
     assert.equal(resolveConcurrency({ concurrency: 12, concurrencyExplicit: true, lead: false }, { maxSafe: 8 }), 8);
+  });
+
+  const GB = 1024 ** 3;
+
+  void it('macOS plans for half of total memory, not the small "pages free" figure', () => {
+    // A 24 GB Mac where freemem() reports 1 GB free.
+    const mac = { platform: 'darwin' as const, freemem: 1 * GB, totalmem: 24 * GB, availableMemory: 1 * GB, cpus: 10 };
+    assert.equal(availableMemoryMB(mac), 12 * 1024);
+    assert.equal(calculateSafeConcurrency(mac).maxSafe, 20);
+    // A 16 GB, 8-core Mac keeps at least the default 5.
+    const small = { platform: 'darwin' as const, freemem: 0.5 * GB, totalmem: 16 * GB, cpus: 8 };
+    assert.ok(calculateSafeConcurrency(small).maxSafe >= 5);
+    assert.equal(resolveConcurrency(args([]), { maxSafe: calculateSafeConcurrency(small).maxSafe }), 5);
+  });
+
+  void it('Linux uses the memory available to the process, which respects a container limit', () => {
+    const host = { platform: 'linux' as const, freemem: 30 * GB, totalmem: 64 * GB, cpus: 4 };
+    assert.equal(availableMemoryMB(host), 30 * 1024);
+    // A container limited to 1 GB on a host with 30 GB free.
+    const container = { ...host, availableMemory: 1 * GB };
+    assert.equal(availableMemoryMB(container), 1024);
+    assert.equal(calculateSafeConcurrency(container).maxSafe, 3); // (1024 - 512) / 150
+    // Without process.availableMemory(), freemem() is used.
+    assert.equal(calculateSafeConcurrency(host).maxSafe, 8); // 2 x 4 cores
   });
 
   void it('a lead scan never goes above its cap', () => {

@@ -12,6 +12,7 @@ import { installNamePolyfill } from './fingerprint';
 import { isEmptyStub } from '../analyzers/analytics/gtm-container-analyzer';
 import { decodeGa4Events, type TagRequest } from '../analyzers/analytics/tag-runtime-analyzer';
 import { analyticsConsentDenied, brandSiblingHosts } from '../analyzers/site-checks/tag-behavior-probe';
+import { collectSameSiteLinks, pickSafeLink } from '../analyzers/visual/safe-link';
 import type { FirstVisit, GateBrowser, TagSession, UnnamedControl, UnnamedControlsResult } from './truth-gate';
 
 /** Words on a consent prompt's buttons, in the languages of the prospect list. */
@@ -607,26 +608,19 @@ export class PlaywrightGateBrowser implements GateBrowser {
       // A same-site link in a single-page app: does the page change without a reload, and is a page view sent?
       let spa: TagSession['spa'] = null;
       const before = Object.keys(hits).length;
-      const to = await page
-        .evaluate(() => {
-          const w = window as unknown as Record<string, unknown>;
-          w.__leadGateMarker = 1;
-          const here = location.href.split('#')[0];
-          const a = Array.from(
-            document.querySelectorAll<HTMLAnchorElement>('header a[href], nav a[href], a[href]'),
-          ).find(
-            (l) =>
-              l.origin === location.origin &&
-              l.href.split('#')[0] !== here &&
-              !l.target &&
-              !l.hasAttribute('download') &&
-              l.getClientRects().length > 0,
-          );
-          if (!a) return null;
-          a.click();
-          return a.href;
-        })
-        .catch(() => null);
+      // A header or navigation link first, and never one that signs out, fills a cart or deletes.
+      const pick = pickSafeLink(await page.evaluate(collectSameSiteLinks).catch(() => []));
+      const to = pick
+        ? await page
+            .evaluate((index: number) => {
+              const a = document.querySelector<HTMLAnchorElement>(`[data-audit-link="${index}"]`);
+              if (!a) return null;
+              (window as unknown as Record<string, unknown>).__leadGateMarker = 1;
+              a.click();
+              return a.href;
+            }, pick.index)
+            .catch(() => null)
+        : null;
       if (to) {
         await page.waitForTimeout(5000);
         const soft = await page

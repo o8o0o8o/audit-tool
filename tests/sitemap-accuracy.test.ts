@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
+import { parse } from 'node-html-parser';
 
 import { THRESHOLDS } from '../lib/constants';
 import { fetchSitemapText, SitemapParser } from '../lib/parsers/sitemap-parser';
@@ -433,5 +434,39 @@ void describe('page segments: no second report of the same error pages, no inter
   void it('never names the "Other Pages" catch-all in a finding', () => {
     const { issues } = PageSegmentAnalyzer.analyzeSegments(pages);
     assert.ok(!issues.some((i) => /Other Pages/.test(`${i.message} ${i.detail}`)));
+  });
+});
+
+void describe('sitemap trailing-slash inconsistency', () => {
+  const run = (locs: string[]) => {
+    const xml = `<urlset>${locs.map((l) => `<url><loc>${l}</loc></url>`).join('')}</urlset>`;
+    const result = { sitemaps: {}, urls: {}, total: 0, errors: [], unread: [] };
+    SitemapParser.processSitemap(
+      parse(xml).querySelectorAll('url') as unknown as Parameters<typeof SitemapParser.processSitemap>[0],
+      'https://e.com',
+      'https://e.com/sitemap.xml',
+      result as unknown as Parameters<typeof SitemapParser.processSitemap>[3],
+    );
+    return (result.errors as Array<{ message: string; detail: string; severity: string }>).filter((e) =>
+      /trailing slash/i.test(e.message),
+    );
+  };
+
+  void it('is a LOW finding with a detail that names the URLs of the less common form', () => {
+    const [f, ...rest] = run(['https://e.com/a/', 'https://e.com/b/', 'https://e.com/c']);
+    assert.strictEqual(rest.length, 0);
+    assert.strictEqual(f.message, 'Trailing slash inconsistencies in sitemap');
+    assert.strictEqual(f.severity, 'low');
+    assert.match(f.detail, /2 page\(s\) with a trailing slash and 1 without one/);
+    assert.match(f.detail, /href="https:\/\/e\.com\/c"/);
+    assert.doesNotMatch(`${f.message} ${f.detail}`, /withTrailingSlash|withoutTrailing|LSlash/);
+  });
+
+  void it('does not count the homepage "/" or files', () => {
+    assert.deepStrictEqual(
+      run(['https://e.com/', 'https://e.com/about', 'https://e.com/team', 'https://e.com/feed.xml']),
+      [],
+    );
+    assert.deepStrictEqual(run(['https://e.com', 'https://e.com/about/', 'https://e.com/guide.pdf']), []);
   });
 });

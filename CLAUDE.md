@@ -460,7 +460,7 @@ audit-results/
 ### Sitemap Issues
 
 - Duplicate URLs
-- Trailing slash inconsistencies
+- Trailing slash inconsistencies (LOW; names the URLs of the less common form; the homepage and files are not counted)
 - Trailing-slash duplicate pairs (`/foo` and `/foo/` both present)
 - `changefreq=always`+`priority=1.0` abuse (>80% of URLs)
 - 4xx / 5xx URLs in sitemap (reconciled post-crawl against actual status codes; 401/403/429/999 and bot challenges are refused requests: not checked, no finding)

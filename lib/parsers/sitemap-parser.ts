@@ -315,6 +315,56 @@ class SitemapExtensionCollector {
   }
 }
 
+/** The path of a sitemap URL, or null when it is not a URL. */
+function pathOf(url: string): string | null {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Pages whose path can end either way: not the homepage (its path is always "/") and not a file
+ * (`/feed.xml`, `/guide.pdf` never take a slash).
+ */
+function slashMatters(url: string): boolean {
+  const path = pathOf(url);
+  return path !== null && path !== '/' && !/\.[a-z0-9]{1,5}$/i.test(path);
+}
+
+const TRAILING_SLASH_EXAMPLES = 5;
+
+/**
+ * One LOW finding when a sitemap lists pages both with and without a trailing slash. It names the
+ * URLs of the less common form, which are the ones to change.
+ */
+export function trailingSlashFinding(
+  withSlash: string[],
+  withoutSlash: string[],
+  sitemapUrl: string,
+): { message: string; detail: string; severity: string } | null {
+  const slash = withSlash.filter(slashMatters);
+  const noSlash = withoutSlash.filter(slashMatters);
+  if (slash.length === 0 || noSlash.length === 0) return null;
+  const [odd, oddForm, usualForm, usualCount] =
+    slash.length <= noSlash.length
+      ? [slash, 'with', 'without', noSlash.length]
+      : [noSlash, 'without', 'with', slash.length];
+  const shown = odd
+    .slice(0, TRAILING_SLASH_EXAMPLES)
+    .map((u) => `<li><a href="${escapeExample(u)}">${escapeExample(u)}</a></li>`)
+    .join('');
+  const more = odd.length > TRAILING_SLASH_EXAMPLES ? ` (showing ${TRAILING_SLASH_EXAMPLES} of ${odd.length})` : '';
+  return {
+    message: 'Trailing slash inconsistencies in sitemap',
+    detail:
+      `${sitemapUrl} lists ${usualCount} page(s) ${usualForm} a trailing slash and ${odd.length} ${oddForm} one${more}. ` +
+      `Use one form for every page:<ul>${shown}</ul>`,
+    severity: SEVERITY.LOW,
+  };
+}
+
 interface SitemapEntry {
   total: number;
   totalUnique: number;
@@ -700,13 +750,8 @@ class SitemapParser {
       }
     }
 
-    if (withTrailingSlash.length && withoutTrailingSlash.length) {
-      result.errors.push({
-        message: `Trailing slash inconsistencies in sitemap ${currentSitemap}: withTrailingSlash = ${withTrailingSlash.length}, withoutTrailingLSlash = ${withoutTrailingSlash.length}`,
-        detail: '',
-        severity: SEVERITY.MEDIUM,
-      });
-    }
+    const finding = trailingSlashFinding(withTrailingSlash, withoutTrailingSlash, currentSitemap);
+    if (finding) result.errors.push(finding);
 
     // Check for trailing-slash duplicate pairs (e.g. /foo and /foo/ both present)
     const slashPairs: Array<{ withSlash: string; withoutSlash: string }> = [];

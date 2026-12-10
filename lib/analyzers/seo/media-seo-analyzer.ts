@@ -5,6 +5,7 @@
 
 import { SEVERITY } from '../../constants';
 import type { ChromePage, ParsedPage, Issue, PageInfo } from '../../types';
+import { parseJsonLdSchemas } from '../../utils';
 
 interface NativeVideoInfo {
   type: 'native';
@@ -35,6 +36,55 @@ interface AudioInfo {
   src: string | null;
   hasTitle: boolean;
   hasTranscript: boolean;
+}
+
+type JsonLdNode = Record<string, unknown>;
+
+/** Every VideoObject in the JSON-LD, at the top level, in `@graph` or nested (`video` of an Article). */
+export function findVideoObjects(schemas: unknown[]): JsonLdNode[] {
+  const found: JsonLdNode[] = [];
+  const seen = new Set<unknown>();
+  const visit = (node: unknown, depth: number) => {
+    if (!node || typeof node !== 'object' || depth > 12 || seen.has(node)) return;
+    seen.add(node);
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item, depth + 1);
+      return;
+    }
+    const type = (node as JsonLdNode)['@type'];
+    if (type === 'VideoObject' || (Array.isArray(type) && type.includes('VideoObject'))) found.push(node as JsonLdNode);
+    for (const value of Object.values(node)) visit(value, depth + 1);
+  };
+  for (const schema of schemas) visit(schema, 0);
+  return found;
+}
+
+/**
+ * VideoObject markup on the page and what it misses. Read from the page's JSON-LD; the stored
+ * structured data counts too when it is already there.
+ */
+export function checkVideoSchema(parsedPage: ParsedPage, pageData?: PageInfo) {
+  const result: { hasSchema: boolean; isValid: boolean; issues: string[] } = {
+    hasSchema: false,
+    isValid: false,
+    issues: [],
+  };
+  const stored = (pageData?.structuredData?.jsonLdSchemas ?? []).map((s) => s.raw);
+  const schema = findVideoObjects([...parseJsonLdSchemas(parsedPage), ...stored])[0];
+  if (!schema) return result;
+  result.hasSchema = true;
+
+  // Validate required fields
+  const requiredFields = ['name', 'description', 'thumbnailUrl', 'uploadDate'];
+  const recommendedFields = ['duration', 'contentUrl', 'embedUrl'];
+  for (const field of requiredFields) {
+    if (!schema[field]) result.issues.push(`Missing required field: ${field}`);
+  }
+  for (const field of recommendedFields) {
+    if (!schema[field]) result.issues.push(`Missing recommended field: ${field}`);
+  }
+  result.isValid = result.issues.filter((i) => i.includes('required')).length === 0;
+  return result;
 }
 
 class MediaSEOAnalyzer {
@@ -80,8 +130,9 @@ class MediaSEOAnalyzer {
     mediaData.audios = audioElements;
     mediaData.totalAudios = audioElements.length;
 
-    // 4. Check for VideoObject schema
-    const videoSchema = this.#checkVideoSchema(pageData);
+    // 4. Check for VideoObject schema. Read from the page's own JSON-LD: this analyzer runs alongside
+    // the structured-data analyzer, so pageData.structuredData is not filled in yet.
+    const videoSchema = checkVideoSchema(parsedPage, pageData);
     mediaData.hasVideoSchema = videoSchema.hasSchema;
     mediaData.videoSchemaValid = videoSchema.isValid;
     mediaData.videoSchemaIssues = videoSchema.issues;
@@ -268,56 +319,6 @@ class MediaSEOAnalyzer {
     }
 
     return audios;
-  }
-
-  /**
-   * Check for VideoObject schema
-   * @private
-   */
-  static #checkVideoSchema(pageData: PageInfo) {
-    const result: { hasSchema: boolean; isValid: boolean; issues: string[] } = {
-      hasSchema: false,
-      isValid: false,
-      issues: [],
-    };
-
-    const structuredData = pageData.structuredData;
-    if (!structuredData?.jsonLdSchemas) {
-      return result;
-    }
-
-    // Look for VideoObject in schemas
-    for (const schemaInfo of structuredData.jsonLdSchemas) {
-      const schema = schemaInfo.raw;
-      if (!schema) continue;
-
-      const type = schema['@type'];
-      if (type === 'VideoObject' || (Array.isArray(type) && type.includes('VideoObject'))) {
-        result.hasSchema = true;
-
-        // Validate required fields
-        const requiredFields = ['name', 'description', 'thumbnailUrl', 'uploadDate'];
-        const recommendedFields = ['duration', 'contentUrl', 'embedUrl'];
-
-        for (const field of requiredFields) {
-          if (!schema[field]) {
-            result.issues.push(`Missing required field: ${field}`);
-          }
-        }
-
-        // Check for missing recommended fields
-        for (const field of recommendedFields) {
-          if (!schema[field]) {
-            result.issues.push(`Missing recommended field: ${field}`);
-          }
-        }
-
-        result.isValid = result.issues.filter((i) => i.includes('required')).length === 0;
-        break;
-      }
-    }
-
-    return result;
   }
 
   /**

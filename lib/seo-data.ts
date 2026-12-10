@@ -881,6 +881,8 @@ class SEOData {
         sitemapUrlsBeyondLimit: this.#sitemapUrlsBeyondLimit,
         sitemapMembership: this.#results.sitemaps?.allUrls,
         singlePage: this.#page !== null,
+        // robots.txt findings are about the site; a single-page audit reads robots.txt only for its page.
+        robotsUserAgents: this.#page ? undefined : this.#results.robots?.['user-agent'],
         // Lead scans load a fixed sample; a page cap or --limit leaves sitemap URLs out or stops
         // with found URLs still queued; a resume of an unfinished crawl lost the links it had found.
         sampledCrawl: isPartialCrawl({

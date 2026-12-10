@@ -270,7 +270,7 @@ Site-level checks run once after the crawl (`site-probes.ts`, called from `SEODa
 
 Second wave (same runner, same never-refute rule):
 
-- **Security probes**: `js-secrets-scanner.ts` (leaked keys in same-site JS bundles, masked; open Firebase RTDB), `open-bucket-probe.ts` (S3/GCS/Azure listing), `cors-probe.ts` (origin reflection + credentials on same-site XHR/fetch URLs), `abandoned-script-domains.ts` (third-party script/iframe domains with no NS records), `wordpress-plugins.ts` (readme `Stable tag`; vulnerabilities only with `WPSCAN_API_TOKEN`), `staging-hosts.ts` (crt.sh CT logs → reachable/indexable staging, dev, test… hosts)
+- **Security probes**: `js-secrets-scanner.ts` (leaked keys in same-site JS bundles, masked; open Firebase RTDB), `open-bucket-probe.ts` (S3/GCS/Azure listing), `cors-probe.ts` (origin reflection + credentials on same-site XHR/fetch URLs), `abandoned-script-domains.ts` (third-party script/iframe domains with no NS records), `wordpress-plugins.ts` (asset URLs under `/wp-content/plugins/` on any host, offload CDNs included, or the site's own `<prefix>/plugins/` whose prefix also serves themes, e.g. Bedrock's `/app/plugins/`; readmes read from the site; readme `Stable tag`; vulnerabilities only with `WPSCAN_API_TOKEN`), `staging-hosts.ts` (crt.sh CT logs → reachable/indexable staging, dev, test… hosts)
 - **Behaviour**: `bot-parity-probe.ts` (Googlebot smartphone vs a mobile Chrome browser, SEO tags; spoofed-Googlebot / AI-crawler firewall blocks vs robots.txt), `locale-redirect-probe.ts` (homepage redirect by Accept-Language), `consent-reject-test.ts` (headless Chromium clicks the CMP "Reject" button — only inside a cookie/consent container — and reports tracker hits and cookies set after the click; a tracker script that loads but sends nothing, cookies set before the click, and Consent Mode denied pings are allowed), `session-replay-sensitive.ts`
 - **Crawl graph** (`lib/analyzers/site-wide/crawl-graph-checks.ts`): canonical loops/chains, canonical or hreflang to redirect/error/noindex/canonicalised URLs, faceted URL explosion, calendar URL traps, untrustworthy sitemap `lastmod`, CTA links to broken/login pages, JSON-LD telephone not shown on the page
 - Crawl-time inputs come from `crawl-hints.ts` (`pageData.siteHints`: capped script/asset/API URLs, third-party hosts, CTA anchors, replay vendors), because the request map and anchor texts are slimmed at checkpoint
@@ -294,7 +294,7 @@ Shown as the **Analytics & Tags** block (status table + findings) next to Domain
 
 ### Render & Delivery (per page, `analyzer-runner.ts`)
 
-`hydration-mismatch-analyzer.ts` (served vs rendered title/description/canonical/robots/H1), `hidden-content-analyzer.ts`, `scroll-loaded-content-analyzer.ts`, `dark-mode-contrast-analyzer.ts`, `form-health-analyzer.ts` (insecure/third-party form actions, CAPTCHA failed to load), `price-consistency-analyzer.ts` (Product schema price vs visible text), `asset-delivery-analyzer.ts` (asset redirects, long-cached assets without cache-busting, duplicate libraries, CDN not caching HTML — site-level), `cls-attribution.ts` (cookie banner layout shift). Dark-mode and scroll checks mutate the page and run last. `JavaScriptRenderingAnalyzer` now runs (raw = served HTML, rendered = post-JS DOM). Request entries carry `headers`, `count` and `failed`.
+`hydration-mismatch-analyzer.ts` (served vs rendered title/description/canonical/robots/H1), `hidden-content-analyzer.ts`, `scroll-loaded-content-analyzer.ts`, `dark-mode-contrast-analyzer.ts`, `form-health-analyzer.ts` (insecure/third-party form actions, CAPTCHA failed to load), `price-consistency-analyzer.ts` (Product schema price vs visible text), `asset-delivery-analyzer.ts` (asset redirects, long-cached assets without cache-busting, duplicate libraries, CDN not caching HTML — site-level, when at least 80% of CDN pages were real misses; a MISS on a page whose Cache-Control lets the CDN keep a copy is a cold cache, not a miss), `cls-attribution.ts` (cookie banner layout shift). Dark-mode and scroll checks mutate the page and run last. `JavaScriptRenderingAnalyzer` now runs (raw = served HTML, rendered = post-JS DOM). Request entries carry `headers`, `count` and `failed`.
 
 ### Social
 
@@ -456,6 +456,10 @@ audit-results/
 - Skipped heading levels
 - Links without text
 - Images without alt text
+
+### robots.txt: blocked CSS/JS
+
+- "CSS/JS files may be blocked" (HIGH) is decided after the crawl from the files the pages themselves (not iframes) loaded from the site's host (`www.` and the apex count as one), matched against Googlebot's rules: the render-blocking scripts and stylesheets of every page, and on a page whose main content is built by JavaScript (title, H1 or most of the text missing from the served HTML, as the JavaScript-rendering check finds) its other own scripts too (an async or deferred app bundle). On a server-rendered page a blocked script that does not hold up the first render (an async tracker, a checkout preload) is not reported, nor is a Disallow on a URL no page loads. Pages crawled before these files were recorded (older checkpoints) are not judged
 
 ### Sitemap Issues
 

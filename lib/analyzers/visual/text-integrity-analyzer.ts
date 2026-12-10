@@ -94,7 +94,20 @@ const MENTION_BEFORE =
   /(?:[`'"“‘«]\s*|\b(?:write|use|using|add|insert|type|enter|put|paste|include|output|print|render|call|like|such as|e\.g\.|syntax|tag|variable|placeholder|example|snippet|liquid|handlebars|mustache|jinja|twig|blade)\s*[:(]?\s*)$/i;
 const MENTION_AFTER =
   /^\s*[`'"”’»)]|^\s*(?:tags?|variables?|syntax|placeholders?|expressions?|filters?|helpers?|blocks?|outputs?|prints?|renders?)\b/i;
-const LOREM = /\blorem ipsum\b/i;
+/** The filler's opening words: "Lorem ipsum dolor (sit amet)". A sentence that names "Lorem Ipsum" is not filler. */
+const LOREM_OPENING = /\blorem\s+ipsum\s+dolor\b/i;
+/** Words of the standard lorem ipsum passage; FILLER_RUN of them in a row is filler copy. */
+const LOREM_WORDS = new Set(
+  (
+    'lorem ipsum dolor sit amet consectetur consectetuer adipiscing adipisicing elit sed do eiusmod tempor incididunt ut ' +
+    'labore et dolore magna aliqua aliquam enim ad minim veniam quis nostrud exercitation ullamco laboris nisi aliquip ' +
+    'ex ea commodo consequat duis aute irure in reprehenderit voluptate velit esse cillum eu fugiat nulla pariatur ' +
+    'excepteur sint occaecat cupidatat non proident sunt culpa qui officia deserunt mollit anim id est laborum ' +
+    'vestibulum ante primis faucibus orci luctus ultrices posuere cubilia curae donec pellentesque habitant morbi ' +
+    'tristique senectus netus malesuada fames ac turpis egestas integer nec odio praesent libero'
+  ).split(' '),
+);
+const FILLER_RUN = 6;
 // UTF-8 bytes decoded as Latin-1/CP1252: a lead byte (Ã/Â) followed by a continuation byte, or the â€ prefix of curly quotes/dashes.
 const MOJIBAKE_PAIR = /[ÃÂ][\u0080-¿]|â€/g;
 const REPLACEMENT_CHAR = /�/g;
@@ -165,8 +178,18 @@ export function findRawMarkup(text: string): string[] {
   return [...new Set(found.map((m) => (m.length > 80 ? `${m.slice(0, 77)}…` : m)))];
 }
 
+/**
+ * Placeholder copy: the lorem ipsum opening ("Lorem ipsum dolor"), or FILLER_RUN or more of its
+ * Latin words in a row. Prose that mentions "Lorem Ipsum" (an article about placeholder text) is not.
+ */
 export function hasPlaceholderText(text: string): boolean {
-  return LOREM.test(text);
+  if (LOREM_OPENING.test(text)) return true;
+  let run = 0;
+  for (const word of text.toLowerCase().match(/\p{L}+/gu) ?? []) {
+    run = LOREM_WORDS.has(word) ? run + 1 : 0;
+    if (run >= FILLER_RUN) return true;
+  }
+  return false;
 }
 
 /** Mis-decoded UTF-8 sequences in the page text; `�` counts only when it recurs. */

@@ -360,16 +360,31 @@ export async function collectVisualOverlays(
           hasDoctype: document.doctype !== null,
           hreflangs,
         };
+        // Render-blocking resources: Chromium's renderBlockingStatus when it is there (an injected
+        // script never blocks, whatever its attributes); else parser-inserted head scripts without
+        // async/defer (the `async` property is true on a createElement script) and head stylesheets.
         const renderBlocking: Array<{ url: string; kind: 'script' | 'style' }> = [];
-        for (const s of Array.from(
-          document.querySelectorAll('head script[src]:not([defer]):not([async]):not([type="module"])'),
-        )) {
-          if (renderBlocking.length >= 10) break;
-          renderBlocking.push({ url: (s.getAttribute('src') ?? '').slice(0, 300), kind: 'script' });
-        }
-        for (const l of Array.from(document.querySelectorAll('head link[rel="stylesheet" i]:not([media="print"])'))) {
-          if (renderBlocking.length >= 10) break;
-          renderBlocking.push({ url: (l.getAttribute('href') ?? '').slice(0, 300), kind: 'style' });
+        const timings = performance.getEntriesByType('resource') as (PerformanceResourceTiming & {
+          renderBlockingStatus?: string;
+        })[];
+        if (timings.some((e) => typeof e.renderBlockingStatus === 'string')) {
+          for (const e of timings) {
+            if (renderBlocking.length >= 10) break;
+            if (e.renderBlockingStatus !== 'blocking') continue;
+            if (e.initiatorType === 'script') renderBlocking.push({ url: e.name.slice(0, 300), kind: 'script' });
+            else if (e.initiatorType === 'link' || e.initiatorType === 'css')
+              renderBlocking.push({ url: e.name.slice(0, 300), kind: 'style' });
+          }
+        } else {
+          for (const s of Array.from(document.querySelectorAll('head script[src]')) as HTMLScriptElement[]) {
+            if (renderBlocking.length >= 10) break;
+            if (s.async || s.defer || s.type === 'module' || s.noModule) continue;
+            renderBlocking.push({ url: (s.getAttribute('src') ?? '').slice(0, 300), kind: 'script' });
+          }
+          for (const l of Array.from(document.querySelectorAll('head link[rel="stylesheet" i]:not([media="print"])'))) {
+            if (renderBlocking.length >= 10) break;
+            renderBlocking.push({ url: (l.getAttribute('href') ?? '').slice(0, 300), kind: 'style' });
+          }
         }
 
         const doc = document.documentElement;

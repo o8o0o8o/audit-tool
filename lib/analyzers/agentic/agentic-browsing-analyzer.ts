@@ -51,7 +51,54 @@ async function collectHints(chromePage: ChromePage): Promise<ComputedHints> {
         // selector the DOM API cannot query
       }
     }
-    return { pointerSelectors: [...pointer].slice(0, 50), hoverOnlySelectors: [...hoverOnly].slice(0, 50) };
+    // Form fields no visitor meets, from the computed style. Only two patterns: a radio or checkbox
+    // not rendered or visually hidden (a colour swatch, a styled toggle: the visitor clicks what
+    // stands for it), and a field hidden behind a rendered <label for> (the label is the control).
+    // A text field hidden in a closed menu, drawer or modal is still a field visitors fill in, so it
+    // stays in. Keyed like fieldKey in agentic-checks.ts; a key without an id counts only when every
+    // field with it is unseen. Rendered labels are collected once; the ancestor walk runs only for
+    // radios and checkboxes.
+    const isRendered = (el: Element) => el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible';
+    const renderedLabelFor = new Set<string>();
+    for (const label of Array.from(document.querySelectorAll('label[for]'))) {
+      const id = label.getAttribute('for');
+      if (id && !renderedLabelFor.has(id) && isRendered(label)) renderedLabelFor.add(id);
+    }
+    const ownHidden = (el: Element, cs: CSSStyleDeclaration) => {
+      const r = el.getBoundingClientRect();
+      return (
+        (r.width <= 1 && r.height <= 1) ||
+        cs.opacity === '0' ||
+        /rect\(\s*0/.test(cs.clip) ||
+        /inset\(\s*50%/.test(cs.clipPath)
+      );
+    };
+    const unseenByKey = new Map<string, boolean>();
+    const MAX_FIELDS = 2000;
+    for (const el of Array.from(document.querySelectorAll('input, select, textarea')).slice(0, MAX_FIELDS)) {
+      const id = el.getAttribute('id');
+      const key = id ? `#${id}` : `${describe(el)}|${el.getAttribute('name') ?? ''}`;
+      const type = (el.getAttribute('type') ?? '').toLowerCase();
+      const choice = el.tagName === 'INPUT' && (type === 'radio' || type === 'checkbox');
+      const labelled = !!id && renderedLabelFor.has(id);
+      let unseen = false;
+      if (choice || labelled) {
+        const rects = el.getClientRects().length;
+        const cs = getComputedStyle(el);
+        unseen = rects === 0 || cs.visibility !== 'visible' || ownHidden(el, cs);
+        if (!unseen && choice) {
+          for (let n = el.parentElement; n && !unseen; n = n.parentElement)
+            unseen = getComputedStyle(n).opacity === '0';
+        }
+      }
+      unseenByKey.set(key, (unseenByKey.get(key) ?? true) && unseen);
+    }
+    const unseenFields = [...unseenByKey].filter(([, unseen]) => unseen).map(([key]) => key);
+    return {
+      pointerSelectors: [...pointer].slice(0, 50),
+      hoverOnlySelectors: [...hoverOnly].slice(0, 50),
+      unseenFields: unseenFields.slice(0, MAX_FIELDS),
+    };
   });
 }
 

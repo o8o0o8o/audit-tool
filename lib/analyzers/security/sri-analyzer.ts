@@ -5,9 +5,10 @@
  * Only tags the server sends count (the served HTML when the crawler has it): a
  * tag manager or consent tool injects its scripts at run time, and the site
  * cannot put an integrity hash on those. Hosts on the site's own registrable
- * domain (cdn.example.com on www.example.com) are first party. Vendor loaders
- * that serve changing code from a fixed address (gtm.js, gtag.js, Stripe.js,
- * pixels, chat widgets, reCAPTCHA…) are left out: SRI would break them, and
+ * domain (cdn.example.com on www.example.com) are first party. Only files whose
+ * URL names one fixed version (an exact version or a content hash) are asked for
+ * SRI: a loader that serves changing code from a fixed address (gtm.js,
+ * Stripe.js, pixels, chat widgets…) would break with an integrity hash, and
  * Stripe forbids it.
  */
 
@@ -17,66 +18,49 @@ import { getFileNameFromUrl } from '../../utils';
 import type { Issue, ParsedPage } from '../../types';
 import { orgDomain } from '../site-checks/site-checks-types';
 
-/**
- * Third-party loaders whose content changes behind a fixed URL, so an integrity hash cannot
- * work. Matched against `host + path`.
- */
-const VERSIONLESS_VENDOR_LOADERS: RegExp[] = [
-  /^(?:www\.)?googletagmanager\.com\//,
-  /(?:^|\.)google-analytics\.com\//,
-  /(?:^|\.)googleadservices\.com\//,
-  /(?:^|\.)googlesyndication\.com\//,
-  /(?:^|\.)doubleclick\.net\//,
-  /^(?:www\.)?google\.com\/recaptcha\//,
-  /^(?:www\.)?gstatic\.com\/recaptcha\//,
-  /^maps\.googleapis\.com\//,
-  /^apis\.google\.com\/js\//,
-  /^accounts\.google\.com\/gsi\//,
-  /^js\.stripe\.com\//,
-  /^(?:www\.)?paypal\.com\/sdk\//,
-  /^js\.braintreegateway\.com\//,
-  /^connect\.facebook\.net\//,
-  /^snap\.licdn\.com\//,
-  /^static\.ads-twitter\.com\//,
-  /^platform\.twitter\.com\//,
-  /^platform\.linkedin\.com\//,
-  /^analytics\.tiktok\.com\//,
-  /^s\.pinimg\.com\//,
-  /(?:^|\.)hotjar\.com\//,
-  /(?:^|\.)clarity\.ms\//,
-  /^cdn\.segment\.com\//,
-  /^js\.(?:hs-scripts|hsforms|hs-analytics|hsadspixel|hscollectedforms|usemessages|hs-banner)\.(?:com|net)\//,
-  /^(?:widget\.intercom\.io|js\.intercomcdn\.com)\//,
-  /^js\.driftt\.com\//,
-  /^embed\.tawk\.to\//,
-  /^client\.crisp\.chat\//,
-  /^static\.zdassets\.com\//,
-  /^challenges\.cloudflare\.com\//,
-  /^static\.cloudflareinsights\.com\//,
-  /(?:^|\.)hcaptcha\.com\//,
-  /^cdn\.cookielaw\.org\//,
-  /^consent\.cookiebot\.com\//,
-  /^(?:app|web)\.usercentrics\.eu\//,
-  /^cdn-cookieyes\.com\//,
-  /(?:^|\.)privacy-mgmt\.com\//,
-  /^(?:www\.)?youtube\.com\/(?:iframe_api|player_api)/,
-  /^player\.vimeo\.com\/api\//,
-];
+const VERSION = String.raw`v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?`;
+/** An exact version: `lodash@4.17.21`, `jquery-3.6.0.min.js`. */
+const PINNED_VERSION = new RegExp(String.raw`(?:^|[@\-_.])${VERSION}(?=$|[\-_.])`, 'i');
+/** A version directory, as cdnjs and unpkg use: `/ajax/libs/jquery/3.6.0/`, `/x/1.0/`. */
+const VERSION_SEGMENT = /^v?\d+(?:\.\d+)+$/i;
+/** A content hash in a file name or segment: `app.3f9a1c2b.js`, `main-AB12cd34.css`, `/a1b2c3d4e5f6a7b8/`. */
+const HASHED_NAME = /[.\-_~]([a-zA-Z0-9]{8,})\.(?:min\.)?(?:m?js|css)$/;
+const HEX_SEGMENT = /^(?=[a-f0-9]*\d)(?=[a-f0-9]*[a-f])[a-f0-9]{16,}$/i;
 
-/** True for a vendor loader that cannot carry an integrity hash (see VERSIONLESS_VENDOR_LOADERS). */
-export function isVersionlessVendorLoader(src: string): boolean {
+/**
+ * True when the URL path names one fixed version of the file: an exact version (semver, or a version
+ * directory) or a content hash. Only such a file always has the same bytes, so only it can carry an
+ * integrity hash; a loader whose code changes behind a fixed address (gtm.js, Stripe's `/v3/`, a
+ * chat widget) would break with one. The query is not read: WordPress appends its own version
+ * (`?ver=6.4.2`) to every script, vendor loaders included, and IDs (`?company_id=12345678`) are not
+ * hashes.
+ */
+export function isPinnedUrl(src: string): boolean {
+  let u: URL;
   try {
-    const u = new URL(src, 'https://page.invalid');
-    const key = `${u.hostname.toLowerCase()}${u.pathname}`;
-    return VERSIONLESS_VENDOR_LOADERS.some((re) => re.test(key));
+    u = new URL(src, 'https://page.invalid');
   } catch {
     return false;
+  }
+  const segments = u.pathname.split('/').filter(Boolean);
+  if (segments.some((s) => VERSION_SEGMENT.test(s) || HEX_SEGMENT.test(s))) return true;
+  if (segments.some((s) => PINNED_VERSION.test(safeDecode(s)))) return true;
+  const hash = HASHED_NAME.exec(segments.at(-1) ?? '')?.[1];
+  return !!hash && /\d/.test(hash) && /[a-z]/i.test(hash);
+}
+
+function safeDecode(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
   }
 }
 
 /**
- * True when a script or stylesheet on `pageUrl` loads from another site and is one an integrity
- * hash can protect: not same-site (same registrable domain) and not a versionless vendor loader.
+ * True when a script or stylesheet on `pageUrl` loads from another site (not the same registrable
+ * domain) and names one fixed version of the file (`isPinnedUrl`), so an integrity hash can
+ * protect it.
  */
 export function needsSri(src: string, pageUrl: string): boolean {
   if (!src || /^(?:data|blob):/i.test(src)) return false;
@@ -85,7 +69,7 @@ export function needsSri(src: string, pageUrl: string): boolean {
     const u = new URL(src, page);
     if (!/^https?:$/.test(u.protocol)) return false;
     if (orgDomain(u.hostname) === orgDomain(page.hostname)) return false;
-    return !isVersionlessVendorLoader(u.href);
+    return isPinnedUrl(u.href);
   } catch {
     return false;
   }
@@ -169,7 +153,7 @@ class SRIAnalyzer {
 
       issues.push({
         message: 'External scripts missing Subresource Integrity (SRI)',
-        detail: `${info.externalScripts - info.scriptsWithSRI} of ${info.externalScripts} external scripts from other sites lack an integrity attribute, so a compromised CDN could change their code. Examples: ${examples}. Vendor loaders that change behind a fixed address (tag managers, payment and chat widgets) cannot use SRI and are not counted.`,
+        detail: `${info.externalScripts - info.scriptsWithSRI} of ${info.externalScripts} external scripts from other sites lack an integrity attribute, so a compromised CDN could change their code. Examples: ${examples}. Only files whose address names one fixed version (an exact version number or a content hash) are counted: a loader that changes behind a fixed address cannot use SRI.`,
         severity: SEVERITY.MEDIUM,
       });
     }

@@ -303,7 +303,7 @@ export interface PageInfo {
   /** Capped crawl-time facts for the post-crawl site checks (see site-checks/crawl-hints.ts). */
   siteHints?: SiteHints;
   /** CDN cache state of the HTML document (asset-delivery-analyzer). */
-  cdnCache?: 'hit' | 'miss' | 'none';
+  cdnCache?: 'hit' | 'miss' | 'cold' | 'none';
   /** What tags actually sent during load (tag-runtime-analyzer). */
   tagRuntime?: TagRuntimeInfo;
 }

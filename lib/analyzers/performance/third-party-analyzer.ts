@@ -300,39 +300,43 @@ class ThirdPartyAnalyzer {
   }
 
   /**
-   * Find render-blocking third-party scripts
+   * Find render-blocking third-party scripts. Chromium marks every resource that held up the first
+   * render (`renderBlockingStatus: 'blocking'`, as resource-optimization-analyzer.ts reads it); a
+   * script a tag manager or loader injects never blocks, even with `async = false`. Without that
+   * field, parser-inserted classic scripts in the <head> without async/defer count (`async` is true
+   * on a script built by createElement, so most injected scripts drop out).
    * @private
    */
   static async #findBlockingScripts(chromePage: ChromePage, originHost: string) {
     try {
       return await chromePage.evaluate((origin) => {
-        const blocking = [];
-        const scripts = document.querySelectorAll('script[src]');
-
-        for (const script of scripts) {
-          const el = script as HTMLScriptElement;
-          const src = el.src;
-          if (!src) continue;
-
+        const blocking: { src: string; host: string }[] = [];
+        const isThirdParty = (host: string) => !host.includes(origin) && !origin.includes(host);
+        const add = (src: string) => {
           try {
-            const scriptHost = new URL(src).hostname;
-
-            // Check if third-party and blocking
-            const isThirdParty = !scriptHost.includes(origin) && !origin.includes(scriptHost);
-            // Module scripts are deferred by default; scripts injected after parsing never block it.
-            const isBlocking = !el.async && !el.defer && el.type !== 'module' && !!el.closest('head');
-
-            if (isThirdParty && isBlocking) {
-              blocking.push({
-                src: src.substring(0, 100),
-                host: scriptHost,
-              });
-            }
+            const host = new URL(src).hostname;
+            if (isThirdParty(host)) blocking.push({ src: src.substring(0, 100), host });
           } catch {
             // Invalid URL
           }
+        };
+
+        const timings = performance.getEntriesByType('resource') as (PerformanceResourceTiming & {
+          renderBlockingStatus?: string;
+        })[];
+        if (timings.some((e) => typeof e.renderBlockingStatus === 'string')) {
+          for (const e of timings) {
+            if (e.renderBlockingStatus === 'blocking' && e.initiatorType === 'script') add(e.name);
+          }
+          return blocking;
         }
 
+        for (const script of document.querySelectorAll('head script[src]')) {
+          const el = script as HTMLScriptElement;
+          // Module scripts are deferred by default; scripts injected after parsing never block it.
+          if (!el.src || el.async || el.defer || el.type === 'module' || el.noModule) continue;
+          add(el.src);
+        }
         return blocking;
       }, originHost);
     } catch {

@@ -9,6 +9,26 @@ export interface ComputedHints {
   pointerSelectors: string[];
   /** Elements hidden by default that only a `:hover` rule reveals. */
   hoverOnlySelectors: string[];
+  /**
+   * Form fields no visitor meets, by {@link fieldKey}: a radio or checkbox not rendered or visually
+   * hidden (a colour swatch), or a field hidden behind a rendered `<label for>` that is the control
+   * the visitor clicks. Text fields in a closed menu or modal are not listed. Absent in older data.
+   */
+  unseenFields?: string[];
+}
+
+/**
+ * How the page and the parsed HTML name one form field: `#id`, else its tag and first class with
+ * its `name`. The in-page collector (`agentic-browsing-analyzer.ts`) builds the same key.
+ */
+export function fieldKey(el: HTMLElement): string {
+  const id = el.getAttribute('id');
+  return id ? `#${id}` : `${describe(el)}|${el.getAttribute('name') ?? ''}`;
+}
+
+/** True when the computed style showed the field is not one a visitor meets. */
+function unseenByStyle(el: HTMLElement, hints?: ComputedHints): boolean {
+  return hints?.unseenFields?.includes(fieldKey(el)) ?? false;
 }
 
 export interface AgenticCheckResult {
@@ -171,7 +191,7 @@ function result(offenders: string[]): AgenticCheckResult {
 }
 
 /** Links, buttons, interactive roles and tabbable elements an agent must be able to name. */
-export function checkInteractiveNames(root: HTMLElement): AgenticCheckResult {
+export function checkInteractiveNames(root: HTMLElement, hints?: ComputedHints): AgenticCheckResult {
   const labelFor = labelForIds(root);
   const offenders = root
     .querySelectorAll('a[href], button, [role], [tabindex]')
@@ -183,7 +203,7 @@ export function checkInteractiveNames(root: HTMLElement): AgenticCheckResult {
       if (!interactive || isHiddenInMarkup(el)) return false;
       // Form fields are named by their label: judged by the form-label check, not by their (empty) text.
       if (FORM_FIELDS.has(tag)) {
-        if (!needsFormLabel(el) || isHoneypotField(el)) return false;
+        if (!needsFormLabel(el) || isHoneypotField(el) || unseenByStyle(el, hints)) return false;
         return !isLabelledFormField(root, el, labelFor);
       }
       return !hasAccessibleName(root, el);
@@ -259,12 +279,17 @@ export function needsFormLabel(el: HTMLElement): boolean {
   return !(el.tagName.toLowerCase() === 'input' && UNLABELED_INPUT_TYPES.has(type));
 }
 
-export function checkFormLabels(root: HTMLElement): AgenticCheckResult {
+/**
+ * Form fields without a label. Fields no visitor meets are left out: hidden in the markup, a spam
+ * trap, or (with computed-style hints) hidden by a stylesheet or visually hidden behind the
+ * `<label for>` the visitor clicks.
+ */
+export function checkFormLabels(root: HTMLElement, hints?: ComputedHints): AgenticCheckResult {
   const labelFor = labelForIds(root);
   const offenders = root
     .querySelectorAll('input, select, textarea')
     .filter((el) => {
-      if (!needsFormLabel(el) || isUnseenFormField(el)) return false;
+      if (!needsFormLabel(el) || isUnseenFormField(el) || unseenByStyle(el, hints)) return false;
       return !isLabelledFormField(root, el, labelFor);
     })
     .map(describe);
@@ -335,9 +360,9 @@ export function checkHoverOnly(root: HTMLElement, hints?: ComputedHints): Agenti
 export function runAgenticChecks(html: string, hints?: ComputedHints): AgenticPageData {
   const root = parse(html);
   const checks = {
-    interactiveNames: checkInteractiveNames(root),
+    interactiveNames: checkInteractiveNames(root, hints),
     interactiveRoles: checkInteractiveRoles(root, hints),
-    formLabels: checkFormLabels(root),
+    formLabels: checkFormLabels(root, hints),
     hoverOnly: checkHoverOnly(root, hints),
   };
   const issues: Issue[] = [];

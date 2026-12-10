@@ -50,6 +50,34 @@ function inconsistentIdsIssue(
   };
 }
 
+/** Upper-cased real (non-placeholder) IDs of one kind on a page. */
+function pageIds(page: PageInfo, kind: IdKind): string[] {
+  const raw = (page.analytics?.trackingIds?.[kind] ?? []) as string[];
+  return raw.map((i) => i.toUpperCase()).filter((i) => !isPlaceholderTagId(i));
+}
+
+/**
+ * URLs of the pages that run GA4. A GA4 ID is read from the page after load, and a tag manager can
+ * add it later than that, so a page also counts when it sent a GA4 hit (network log) or loads a GTM
+ * container that runs GA4 on another page of the site.
+ */
+export function ga4CoveredPages(allPages: Record<string, PageInfo>): Set<string> {
+  const covered = new Set<string>();
+  const ga4Containers = new Set<string>();
+  for (const [url, page] of Object.entries(allPages)) {
+    if (!page.analytics) continue;
+    if (page.analytics.hasGA4 || (page.tagRuntime?.ga4Ids?.length ?? 0) > 0) {
+      covered.add(url);
+      for (const id of pageIds(page, 'gtm')) ga4Containers.add(id);
+    }
+  }
+  for (const [url, page] of Object.entries(allPages)) {
+    if (!page.analytics || covered.has(url)) continue;
+    if (pageIds(page, 'gtm').some((id) => ga4Containers.has(id))) covered.add(url);
+  }
+  return covered;
+}
+
 /**
  * Site-wide Analytics Validator
  * Analyzes analytics and tracking implementation across all pages.
@@ -95,6 +123,7 @@ class AnalyticsValidator {
     const trackingCookieNames = new Set<string>();
     const pagesWithPrivacy: string[] = [];
     const pagesWithoutPrivacy: string[] = [];
+    const ga4Covered = ga4CoveredPages(allPages);
 
     // Analyze each page's analytics data
     for (const url in allPages) {
@@ -106,7 +135,7 @@ class AnalyticsValidator {
       const analytics = page.analytics;
 
       // Track coverage
-      if (analytics.hasGA4) analyticsStats.pagesWithGA4++;
+      if (ga4Covered.has(url)) analyticsStats.pagesWithGA4++;
       if (analytics.hasUniversalAnalytics) analyticsStats.pagesWithUA++;
       if (analytics.hasGTM) analyticsStats.pagesWithGTM++;
       if (analytics.hasFacebookPixel) analyticsStats.pagesWithFacebookPixel++;
@@ -203,11 +232,12 @@ class AnalyticsValidator {
     }
 
     // Report 5: Low GA4 coverage
-    // A site with no GA4 at all is not "low coverage" (it may use other analytics).
+    // A site with no GA4 at all is not "low coverage" (it may use other analytics). A page runs GA4
+    // when it carries the ID, sent a hit, or loads a GTM container that runs GA4 elsewhere.
     if (analyticsStats.pagesWithGA4 > 0 && ga4Coverage < 90 && totalPages > 10) {
       issues.push({
         message: `Low GA4 coverage across site`,
-        detail: `Only ${ga4Coverage}% of pages (${analyticsStats.pagesWithGA4}/${totalPages}) have GA4 tracking. Ensure all pages include your analytics code.`,
+        detail: `Only ${ga4Coverage}% of pages (${analyticsStats.pagesWithGA4}/${totalPages}) run GA4: on the others no GA4 ID, no GA4 hit and no Google Tag Manager container that runs GA4 on other pages was seen. Ensure all pages load your analytics tag.`,
         severity: SEVERITY.HIGH,
         pages: totalPages - analyticsStats.pagesWithGA4,
       });

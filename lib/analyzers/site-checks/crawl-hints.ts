@@ -36,14 +36,29 @@ export interface SiteHints {
   navLinks?: PageLink[];
   replayVendors: string[];
   sensitive?: SensitiveFields;
+  /**
+   * Render-blocking scripts and stylesheets the page itself (not an iframe) loaded from its own host
+   * (`www.` and the apex count as one), matched against robots.txt after the crawl ("CSS/JS files may
+   * be blocked"). Absent when the page could not be read and on pages crawled before it was captured.
+   */
+  renderAssets?: string[];
+  /**
+   * The other scripts the page itself loaded from its own host (async, deferred, modules, injected):
+   * judged against robots.txt only on pages whose main content is built by JavaScript.
+   */
+  ownScripts?: string[];
 }
 
-const CAP = { scripts: 30, assets: 60, api: 10, hosts: 40, cta: 20, nav: 80 };
+const CAP = { scripts: 30, assets: 60, api: 10, hosts: 40, cta: 20, nav: 80, render: 30 };
 
 interface RequestLike {
   resourceType?: string;
   method?: string;
+  subframeOnly?: boolean;
 }
+
+/** Host without a leading `www.`: robots.txt is read per host, and the apex and `www.` are one site. */
+export const bareHost = (host: string) => host.toLowerCase().replace(/^www\./, '');
 
 type PageLike = EvaluatablePage & {
   evaluate<T>(fn: () => T): Promise<T>;
@@ -57,12 +72,32 @@ function hostOf(u: string): string | null {
   }
 }
 
+/**
+ * Runs in the page: the scripts and stylesheets that held up the first render. Chromium's
+ * `renderBlockingStatus` when it is there; else parser-inserted classic head scripts without
+ * async/defer and head stylesheets (not `media="print"`).
+ */
+export function renderBlockingUrls(): string[] {
+  const timings = performance.getEntriesByType('resource') as (PerformanceResourceTiming & {
+    renderBlockingStatus?: string;
+  })[];
+  if (timings.some((e) => typeof e.renderBlockingStatus === 'string'))
+    return timings.filter((e) => e.renderBlockingStatus === 'blocking').map((e) => e.name);
+  const scripts = (Array.from(document.querySelectorAll('head script[src]')) as HTMLScriptElement[])
+    .filter((s) => !s.async && !s.defer && s.type !== 'module' && !s.noModule)
+    .map((s) => s.src);
+  const styles = (Array.from(document.querySelectorAll('head link[rel~="stylesheet" i]')) as HTMLLinkElement[])
+    .filter((l) => l.media !== 'print')
+    .map((l) => l.href);
+  return [...scripts, ...styles];
+}
+
 /** Pure part: classify request URLs and anchors. */
 export function buildSiteHints(
   url: string,
   requests: Record<string, RequestLike>,
   anchors: PageLink[],
-  opts: { navLinks?: boolean } = {},
+  opts: { navLinks?: boolean; renderBlocking?: ReadonlySet<string> } = {},
 ): Omit<SiteHints, 'sensitive'> {
   const pageHost = hostOf(url) ?? '';
   const site = orgDomain(pageHost);
@@ -74,6 +109,8 @@ export function buildSiteHints(
     ctaLinks: [],
     replayVendors: [],
   };
+  const renderAssets: string[] = [];
+  const ownScripts: string[] = [];
   const hosts = new Set<string>();
   for (const [reqUrl, r] of Object.entries(requests)) {
     if (!/^https?:/i.test(reqUrl)) continue;
@@ -82,6 +119,12 @@ export function buildSiteHints(
     const type = r.resourceType ?? '';
     const sameSite = orgDomain(host) === site;
     if (type === 'script' && hints.scripts.length < CAP.scripts) hints.scripts.push(reqUrl);
+    const ownMainFrame = !r.subframeOnly && bareHost(host) === bareHost(pageHost);
+    if (opts.renderBlocking && ownMainFrame && (type === 'script' || type === 'stylesheet')) {
+      if (opts.renderBlocking.has(reqUrl)) {
+        if (renderAssets.length < CAP.render) renderAssets.push(reqUrl);
+      } else if (type === 'script' && ownScripts.length < CAP.render) ownScripts.push(reqUrl);
+    }
     if (['image', 'media', 'font', 'script', 'stylesheet'].includes(type) && hints.assets.length < CAP.assets)
       hints.assets.push(reqUrl);
     if (sameSite && (type === 'fetch' || type === 'xhr') && hints.api.length < CAP.api)
@@ -89,6 +132,10 @@ export function buildSiteHints(
     if (!sameSite && (type === 'script' || type === 'document') && reqUrl !== url) hosts.add(host);
   }
   hints.thirdPartyHosts = [...hosts].slice(0, CAP.hosts);
+  if (opts.renderBlocking) {
+    hints.renderAssets = renderAssets;
+    hints.ownScripts = ownScripts;
+  }
   hints.replayVendors = detectReplayVendors(Object.keys(requests));
   for (const a of anchors) {
     if (hints.ctaLinks.length >= CAP.cta) break;
@@ -151,7 +198,13 @@ export async function capturePageHints(
   requests: Record<string, RequestLike>,
   opts: { navLinks?: boolean } = {},
 ): Promise<Issue[]> {
-  const hints: SiteHints = buildSiteHints(url, requests, anchorsOf(parsedPage, url), opts);
+  let renderBlocking: Set<string> | undefined;
+  try {
+    renderBlocking = new Set(await page.evaluate(renderBlockingUrls));
+  } catch {
+    renderBlocking = undefined; // not judged on this page
+  }
+  const hints: SiteHints = buildSiteHints(url, requests, anchorsOf(parsedPage, url), { ...opts, renderBlocking });
   if (hints.replayVendors.length) hints.sensitive = await extractSensitiveFields(page);
   pageData.siteHints = hints;
 

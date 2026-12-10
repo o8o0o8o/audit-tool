@@ -9,7 +9,7 @@
  */
 
 import { SEVERITY } from '../../constants';
-import type { Issue } from '../../types';
+import type { Issue, ParsedPage } from '../../types';
 import { escapeHtml } from '../../reports/html-utils';
 import { libraryFromUrl } from '../security/js-library-analyzer';
 import { withPages } from '../../utils/page-links';
@@ -25,8 +25,10 @@ export interface AssetRequestInfo {
   status?: number;
   /** Lower-cased response header map (needed for check b and the CDN classifier). */
   headers?: Record<string, string>;
-  /** How many times this exact URL was requested on the page (needed for exact-duplicate detection). */
+  /** How many times this exact URL was requested on the page. */
   count?: number;
+  /** Requested only from iframes, never by the page itself. */
+  subframeOnly?: boolean;
 }
 
 const ASSET_TYPES = new Set(['script', 'stylesheet', 'image', 'font']);
@@ -86,7 +88,39 @@ function maxAge(cacheControl: string | undefined): number | null {
 }
 
 /** Pure per-page checks (a)-(c). `pageUrl` is excluded from asset checks. */
-export function assetDeliveryIssues(requests: Record<string, AssetRequestInfo>, pageUrl?: string): Issue[] {
+function insideTemplate(el: { parentNode?: unknown }): boolean {
+  for (let n = el.parentNode as { tagName?: string; parentNode?: unknown } | null; n; n = n.parentNode as typeof n) {
+    if (n.tagName?.toLowerCase() === 'template') return true;
+  }
+  return false;
+}
+
+/**
+ * The `src` of every classic `<script>` element in the page's own document (not a module, not a
+ * data block, not inside a `<template>`), resolved against the page URL. A module runs once however often it is listed; a
+ * classic script runs once per element.
+ */
+export function classicScriptSrcs(parsedPage: ParsedPage, pageUrl: string): string[] {
+  const out: string[] = [];
+  for (const el of parsedPage.querySelectorAll('script[src]')) {
+    if (insideTemplate(el)) continue; // inert until cloned: not a script the page runs
+    const type = (el.getAttribute('type') ?? '').trim().toLowerCase();
+    if (type && type !== 'text/javascript' && type !== 'application/javascript') continue;
+    try {
+      out.push(new URL(el.getAttribute('src') ?? '', pageUrl).href);
+    } catch {
+      /* skip */
+    }
+  }
+  return out;
+}
+
+/** `scriptSrcs`: {@link classicScriptSrcs} of the page, for the same file included twice. */
+export function assetDeliveryIssues(
+  requests: Record<string, AssetRequestInfo>,
+  pageUrl?: string,
+  scriptSrcs: string[] = [],
+): Issue[] {
   const issues: Issue[] = [];
   const entries = Object.entries(requests).filter(([u]) => u !== pageUrl && /^https?:/i.test(u));
 
@@ -125,12 +159,19 @@ export function assetDeliveryIssues(requests: Record<string, AssetRequestInfo>, 
     });
   }
 
-  // (c) duplicate libraries
+  // (c) duplicate libraries, in the page itself: one classic script file included by two or more
+  // <script> elements (it runs once per element), or one library from two or more different files.
+  // Requests from iframes run in their own window and are left out; the request count is not used,
+  // since an iframe asking for the same file again is not a second copy in the page.
   const dupes: string[] = [];
+  const perSrc = new Map<string, number>();
+  for (const src of scriptSrcs) perSrc.set(src, (perSrc.get(src) ?? 0) + 1);
+  for (const [src, n] of perSrc) {
+    if (n > 1) dupes.push(`${escapeHtml(src)} included by ${n} &lt;script&gt; elements`);
+  }
   const byLib = new Map<string, Set<string>>();
   for (const [u, r] of entries) {
-    if (r.resourceType !== 'script') continue;
-    if ((r.count ?? 1) > 1) dupes.push(`${escapeHtml(u)} requested ${r.count} times`);
+    if (r.resourceType !== 'script' || r.subframeOnly) continue;
     const lib = libraryFromUrl(u);
     if (lib) {
       const set = byLib.get(lib.lib) ?? new Set<string>();
@@ -156,7 +197,22 @@ export function assetDeliveryIssues(requests: Record<string, AssetRequestInfo>, 
   return issues;
 }
 
-export type CdnCacheState = 'hit' | 'miss' | 'none';
+/**
+ * `cold`: the CDN missed, but the page's Cache-Control lets it keep a copy (s-maxage, or public
+ * max-age > 0 without private / no-store), so the next visitor is served from cache. A crawl loads
+ * each page once, which on a quiet page is always the first, uncached request.
+ */
+export type CdnCacheState = 'hit' | 'miss' | 'cold' | 'none';
+
+/** True when Cache-Control lets a shared cache (a CDN) store the response. */
+export function allowsSharedCache(cacheControl: string | undefined): boolean {
+  const cc = (cacheControl ?? '').toLowerCase();
+  if (!cc || /\b(private|no-store)\b/.test(cc)) return false;
+  const sMaxAge = /\bs-maxage\s*=\s*"?(\d+)/.exec(cc);
+  if (sMaxAge) return Number(sMaxAge[1]) > 0;
+  const maxAge = /(?:^|[\s,])max-age\s*=\s*"?(\d+)/.exec(cc);
+  return /\bpublic\b/.test(cc) && !!maxAge && Number(maxAge[1]) > 0;
+}
 
 /** Pure: classify the HTML document's CDN cache status from its response headers. */
 export function classifyCdnCache(headers: Record<string, string> | undefined): CdnCacheState {
@@ -178,15 +234,22 @@ export function classifyCdnCache(headers: Record<string, string> | undefined): C
   if (!cdnPresent) return 'none';
   const text = states.join(' ');
   if (/\b(hit|stale|revalidated|updating)\b|fwd=(?:hit|stale)|;\s*hit\b/.test(text)) return 'hit';
-  if (/\b(miss|bypass|dynamic|expired|pass)\b|fwd=(?:uri-)?miss/.test(text)) return 'miss';
+  // BYPASS / DYNAMIC / PASS: the CDN does not consider the page cacheable at all, whatever
+  // Cache-Control says. Only a plain MISS / EXPIRED on a page it may store is a cold cache.
+  if (/\b(bypass|dynamic|pass)\b/.test(text)) return 'miss';
+  if (/\b(miss|expired)\b|fwd=(?:uri-)?miss/.test(text)) return allowsSharedCache(h('cache-control')) ? 'cold' : 'miss';
   // Netlify / Fastly without an explicit status: a positive Age means it came from cache.
   const age = Number(h('age'));
   if (Number.isFinite(age) && age > 0) return 'hit';
   return 'none'; // CDN seen but cache state unknown: don't guess
 }
 
-/** Pure site-level reducer over per-page classifications. */
-/** `missUrls`: the pages that were cache misses, named in the finding. */
+/**
+ * Pure site-level reducer over per-page classifications: a finding when at least 80% of the pages
+ * served through a CDN were real misses. Hits and cold misses (`cold`: the CDN may store the page)
+ * count against that share; a few of them do not hide a CDN that misses on most pages.
+ * `missUrls`: the pages that were cache misses, named in the finding.
+ */
 export function cdnHtmlCacheIssues(states: CdnCacheState[], missUrls: string[] = []): Issue[] {
   const cdnPages = states.filter((s) => s !== 'none');
   const misses = cdnPages.filter((s) => s === 'miss').length;
@@ -205,10 +268,11 @@ export class AssetDeliveryAnalyzer {
     requests: Record<string, AssetRequestInfo>,
     pageUrl: string,
     documentHeaders?: Record<string, string>,
+    parsedPage?: ParsedPage,
   ) {
     let issues: Issue[];
     try {
-      issues = assetDeliveryIssues(requests, pageUrl);
+      issues = assetDeliveryIssues(requests, pageUrl, parsedPage ? classicScriptSrcs(parsedPage, pageUrl) : []);
     } catch {
       issues = [];
     }

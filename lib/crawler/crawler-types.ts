@@ -94,6 +94,8 @@ export interface RequestInfo {
   headers?: Record<string, string>;
   /** Times this URL was requested on the page. */
   count?: number;
+  /** Requested only from iframes (an embed, an ad), never by the page itself. */
+  subframeOnly?: boolean;
   /** Request failed at the network level (DNS, blocked, aborted). */
   failed?: boolean;
   /** POST body of analytics hits (GA4 /g/collect batches), capped; dropped at checkpoint. */

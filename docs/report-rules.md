@@ -202,9 +202,11 @@ set, and `count` keeps the affected-page number for scoring.
 M is the analysed pages minus the defective ones (`siteLevelPageCount`).
 
 **Defective pages leave the other findings.** Soft 404s and broken-pagination tails are
-taken out of every finding except their own (`suppressExamplesByUrl`). The count drops by
-the pages each removed example stood for (a site-wide entry's page count, not 1), and a
-finding left with no examples is dropped. A soft 404 is not reported as "in sitemap but
+taken out of every finding except their own (`suppressExamplesByUrl`). A per-page example
+naming one is removed. A site-wide example standing for several pages (its page count is
+kept per example in `siteReach.pages`) loses only those pages: their list items go and its
+count drops by them; it is removed only when no page is left. A finding left with no
+examples is dropped. A soft 404 is not reported as "in sitemap but
 noindex" or "missing from sitemap".
 
 **Tier-twin findings (one metric, two severity bands) must not exist.** A

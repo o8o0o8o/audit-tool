@@ -244,13 +244,50 @@ void describe('"Pages in sitemap are marked noindex" and soft 404s', () => {
     assert.doesNotMatch(finding.detail ?? '', /e\.com\/gone/);
   });
 
-  void it('the defective-page cleanup takes out every page a removed site-wide example stood for', () => {
+  const li = (u: string) => `<li><a href="${u}">${u}</a></li>`;
+
+  void it('a site-wide example loses only its defective pages; the finding stays while real pages remain', () => {
+    const agg = new ErrorAggregator();
+    const urls = Array.from({ length: 12 }, (_, i) => `https://e.com/p${i}`);
+    const soft = 'https://e.com/soft';
+    agg.addError(
+      'Duplicate title tags',
+      `13 pages share one title:<ul>${[...urls, soft].map(li).join('')}</ul>`,
+      'medium',
+      undefined,
+      13,
+    );
+    agg.suppressExamplesByUrl(new Set([soft]));
+    const d = agg.getData().details['Duplicate title tags'];
+    assert.ok(d, 'a 12-page group with one soft 404 is still reported');
+    assert.strictEqual(d.count, 12);
+    assert.match(d.examples[0], /^12 pages share one title/);
+    assert.doesNotMatch(d.examples[0], /e\.com\/soft/);
+    assert.deepStrictEqual(d.siteReach?.pages, [12]);
+    assert.strictEqual(d.siteReach?.count, 12);
+  });
+
+  void it('a truncated list ("showing 5 of 20") loses the one defective page it names, not its 5 links', () => {
+    const agg = new ErrorAggregator();
+    const shown = ['https://e.com/soft', 'https://e.com/a', 'https://e.com/b', 'https://e.com/c', 'https://e.com/d'];
+    agg.addError('Y', `20 page(s) are slow (showing 5 of 20):<ul>${shown.map(li).join('')}</ul>`, 'low', undefined, 20);
+    agg.suppressExamplesByUrl(new Set(['https://e.com/soft']));
+    const d = agg.getData().details.Y;
+    assert.strictEqual(d.count, 19);
+    assert.match(d.examples[0], /^19 page\(s\) are slow \(showing 4 of 19\)/);
+  });
+
+  void it('an example whose pages are all defective is removed, and the finding with it', () => {
     const agg = new ErrorAggregator();
     const urls = ['https://e.com/a', 'https://e.com/b', 'https://e.com/c'];
-    const list = urls.map((u) => `<li><a href="${u}">${u}</a></li>`).join('');
-    agg.addError('Pages in sitemap are marked noindex', `3 page(s) …:<ul>${list}</ul>`, 'critical', undefined, 3);
-    agg.suppressExamplesByUrl(new Set(['https://e.com/a']));
-    // The only example (all three pages) is gone, so nothing is left to report.
+    agg.addError(
+      'Pages in sitemap are marked noindex',
+      `3 page(s) …:<ul>${urls.map(li).join('')}</ul>`,
+      'critical',
+      undefined,
+      3,
+    );
+    agg.suppressExamplesByUrl(new Set(urls));
     assert.strictEqual(agg.getData().details['Pages in sitemap are marked noindex'], undefined);
   });
 
@@ -260,17 +297,33 @@ void describe('"Pages in sitemap are marked noindex" and soft 404s', () => {
     agg.addError('X', 'on https://e.com/b', 'low');
     agg.addError(
       'X',
-      '2 page(s): <a href="https://e.com/c">c</a> <a href="https://e.com/d">d</a>',
+      '2 page(s): <a href="https://e.com/c">c</a>, <a href="https://e.com/d">d</a>',
       'low',
       undefined,
       2,
     );
     agg.addError('X', '1 page(s): <a href="https://e.com/e">e</a>', 'low', undefined, 1);
     assert.strictEqual(agg.getData().details.X.count, 5);
-    agg.suppressExamplesByUrl(new Set(['https://e.com/a', 'https://e.com/c']));
+    agg.suppressExamplesByUrl(new Set(['https://e.com/a', 'https://e.com/c', 'https://e.com/e']));
     const d = agg.getData().details.X;
     assert.strictEqual(d.count, 2);
-    assert.deepStrictEqual(d.siteReach, { count: 1, examples: ['1 page(s): <a href="https://e.com/e">e</a>'] });
+    assert.deepStrictEqual(d.siteReach, {
+      count: 1,
+      examples: ['1 page(s): <a href="https://e.com/d">d</a>'],
+      pages: [1],
+    });
+  });
+
+  void it('a checkpoint from before per-example counts falls back to the recorded reach', () => {
+    const urls = ['https://e.com/a', 'https://e.com/b'];
+    const example = `2 page(s):<ul>${urls.map(li).join('')}</ul>`;
+    const agg = new ErrorAggregator({
+      overall: ['Z'],
+      details: { Z: { severity: 'low', count: 2, examples: [example], siteReach: { count: 2, examples: [example] } } },
+      bySeverity: { low: ['Z [low]'] },
+    } as unknown as ConstructorParameters<typeof ErrorAggregator>[0]);
+    agg.suppressExamplesByUrl(new Set(['https://e.com/a']));
+    assert.strictEqual(agg.getData().details.Z.count, 1);
   });
 });
 

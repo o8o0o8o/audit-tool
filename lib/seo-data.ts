@@ -81,6 +81,23 @@ export function fullSitemapUrlList(previous: unknown, current: string[]): string
   return [...all];
 }
 
+/**
+ * Pages a site-level finding can be about ("Site-wide: N of M pages"): the analysed HTML pages
+ * (`totalWithoutError`) minus the defective ones (soft 404s, broken-pagination tails) whose
+ * examples were taken out of every other finding.
+ */
+export function siteLevelPageCount(
+  analysedPages: number,
+  pages: Record<string, { status?: number; redirectOnly?: boolean; nonHtml?: boolean } | undefined>,
+  defectivePageUrls: string[],
+): number {
+  const defectiveAnalysed = [...new Set(defectivePageUrls)].filter((url) => {
+    const page = pages[url];
+    return !!page && page.status === 200 && !page.redirectOnly && !page.nonHtml;
+  }).length;
+  return Math.max(0, analysedPages - defectiveAnalysed);
+}
+
 class SEOData {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Results object is intentionally dynamic; analyzers attach arbitrary keys at runtime
   #results: Record<string, any>;
@@ -945,8 +962,12 @@ class SEOData {
     // Site-level facts emitted once per page (missing headers, PWA, the footer form…) become one
     // site-wide entry each instead of hundreds of identical per-page rows.
     // totalWithoutError counts analysed HTML pages (redirect stubs and files are not counted);
-    // the pages map itself may be partly evicted to disk at this point.
-    const crawledPages = this.#results.pageData.totalWithoutError ?? 0;
+    // the defective pages taken out of the findings above are not counted either.
+    const crawledPages = siteLevelPageCount(
+      this.#results.pageData.totalWithoutError ?? 0,
+      this.#results.pageData.pages,
+      defectivePageUrls,
+    );
     const collapsed = this.#errorAggregator.collapseSiteLevelFindings(crawledPages);
     if (collapsed.length > 0)
       console.log(`Collapsed ${collapsed.length} site-level finding(s) into site-wide entries.`);

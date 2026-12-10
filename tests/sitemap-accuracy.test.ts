@@ -10,6 +10,7 @@ import { getConfigInfo } from '../lib/reports/sections';
 import { getExecutiveSummary } from '../lib/reports/sections/executive-summary';
 import { isPartialCrawl } from '../lib/crawler/page-cap';
 import { ErrorAggregator } from '../lib/utils/error-aggregator';
+import { siteLevelPageCount } from '../lib/seo-data';
 import { isSitemapIncomplete, sitemapSize, sitemapUnreadNotice } from '../lib/utils/sitemap-facts';
 import type { AuditArtifacts } from '../lib/phase2/types';
 import type { PageInfo } from '../lib/types';
@@ -375,5 +376,39 @@ void describe('sitemapSize: readers show the whole sitemap, not the URLs a page 
     assert.match(md, /\*\*Sitemap entries:\*\* 1681 \(36 taken this run, page cap\)/);
     assert.match(md, /sitemap listed 1681/);
     assert.doesNotMatch(md, /Sitemap entries:\*\* 36\b/);
+  });
+});
+
+void describe('"Site-wide: N of M pages" counts only pages the finding can be about', () => {
+  void it('siteLevelPageCount leaves out soft-404 / broken-pagination pages that were analysed', () => {
+    const pages = {
+      'https://e.com/a': { status: 200 },
+      'https://e.com/soft': { status: 200 },
+      'https://e.com/tail': { status: 200 },
+      'https://e.com/gone': { status: 404 },
+    };
+    // /gone is not in totalWithoutError, so it is not taken off; a repeated URL counts once.
+    assert.strictEqual(
+      siteLevelPageCount(3, pages, [
+        'https://e.com/soft',
+        'https://e.com/tail',
+        'https://e.com/soft',
+        'https://e.com/gone',
+      ]),
+      1,
+    );
+    assert.strictEqual(siteLevelPageCount(3, pages, []), 3);
+  });
+
+  void it('the collapsed entry reads "24 of 24", not "24 of 33", when 9 pages were soft 404s', () => {
+    const agg = new ErrorAggregator();
+    for (let i = 0; i < 24; i++)
+      agg.addError('Missing Permissions-Policy header', `none on https://e.com/p${i}`, 'medium');
+    const pages: Record<string, { status: number }> = {};
+    const soft = Array.from({ length: 9 }, (_, i) => `https://e.com/soft${i}`);
+    for (const u of soft) pages[u] = { status: 200 };
+    agg.collapseSiteLevelFindings(siteLevelPageCount(33, pages, soft));
+    const d = agg.getData().details['Missing Permissions-Policy header'];
+    assert.match(d.examples[0], /^Site-wide: 24 of 24 crawled pages/);
   });
 });

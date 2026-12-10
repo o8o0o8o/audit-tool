@@ -201,7 +201,8 @@ function calculateChartData(jsonData: Record<string, unknown>) {
       highCount: summary.highCount ?? 0,
       mediumCount: summary.mediumCount ?? 0,
       lowCount: summary.lowCount ?? 0,
-      overallScore: summary.overallScore ?? 0,
+      // No page loaded: no overall score (null), shown as "not measured", never 0.
+      overallScore: summary.overallScore ?? null,
       totalIssues: summary.totalIssues ?? 0,
       passRate: summary.passRate ?? 0,
       categoryScores: summary.categoryScores ?? {},
@@ -1633,6 +1634,11 @@ ${noScore ? '' : `        'Security Score': {
           return typeof first === 'number' && typeof second === 'number' && isFinite(first) && isFinite(second) ? second - first : '';
       }
 
+      // A score the run did not measure is absent: "not measured", and no delta, never 0.
+      function scoreCell(value) {
+          return typeof value === 'number' ? value : 'not measured';
+      }
+
       function downloadCSV(filename, content) {
           const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
           const link = document.createElement('a');
@@ -1743,9 +1749,11 @@ ${noScore ? '' : `        'Security Score': {
                   // Delta = compare minus origin, the direction the report shows on screen; a value
                   // missing on either side gives an empty cell and no delta.
                   const pair = (label, a, b) => [label, a ?? '', b ?? '', csvDelta(a, b)];
+                  // A score not measured on a side reads "not measured", never 0.
+                  const scorePair = (label, a, b) => [label, scoreCell(a), scoreCell(b), csvDelta(a, b)];
                   const rows = [
                       ['Metric', originLabel, compareLabel, 'Delta (' + compareLabel + ' minus ' + originLabel + ')'],
-                      ${noScore ? '' : "pair('Overall score', summaryData.overallScore, compareSummaryData.overallScore),"}
+                      ${noScore ? '' : "scorePair('Overall score', summaryData.overallScore, compareSummaryData.overallScore),"}
                       pair('Total Issues', summaryData.totalIssues, compareSummaryData.totalIssues),
                       pair('Critical Issues', summaryData.criticalCount, compareSummaryData.criticalCount),
                       pair('High Issues', summaryData.highCount, compareSummaryData.highCount),
@@ -1757,17 +1765,17 @@ ${noScore ? '' : `        'Security Score': {
                   if (summaryData.categoryScores) {
                       const os = summaryData.categoryScores;
                       const cs = compareSummaryData.categoryScores || {};
-                      rows.push(pair('SEO Score', os.seo, cs.seo));
-                      rows.push(['Performance Score', os.performance ?? 'not measured', cs.performance ?? 'not measured', csvDelta(os.performance, cs.performance)]);
-                      rows.push(pair('Accessibility Score', os.accessibility, cs.accessibility));
-                      rows.push(pair('Security Score', os.security, cs.security));
-                      rows.push(pair('Technical Score', os.technical, cs.technical));
+                      rows.push(scorePair('SEO Score', os.seo, cs.seo));
+                      rows.push(scorePair('Performance Score', os.performance, cs.performance));
+                      rows.push(scorePair('Accessibility Score', os.accessibility, cs.accessibility));
+                      rows.push(scorePair('Security Score', os.security, cs.security));
+                      rows.push(scorePair('Technical Score', os.technical, cs.technical));
                   }
                   content = rows.map(row => row.map(escapeCSV).join(',')).join('\\n');
               } else {
                   const rows = [
                       ['Metric', 'Value'],
-                      ${noScore ? '' : "['Overall score', summaryData.overallScore || 0],"}
+                      ${noScore ? '' : "['Overall score', scoreCell(summaryData.overallScore)],"}
                       ['Total Issues', summaryData.totalIssues || 0],
                       ['Critical Issues', summaryData.criticalCount || 0],
                       ['High Issues', summaryData.highCount || 0],
@@ -1777,11 +1785,9 @@ ${noScore ? '' : `        'Security Score': {
                       ['Total Pages', pagesExportData.length]
                   ];
                   if (summaryData.categoryScores) {
-                      rows.push(['SEO Score', summaryData.categoryScores.seo || 0]);
-                      rows.push(['Performance Score', summaryData.categoryScores.performance ?? 'not measured']);
-                      rows.push(['Accessibility Score', summaryData.categoryScores.accessibility || 0]);
-                      rows.push(['Security Score', summaryData.categoryScores.security || 0]);
-                      rows.push(['Technical Score', summaryData.categoryScores.technical || 0]);
+                      [['SEO Score', 'seo'], ['Performance Score', 'performance'], ['Accessibility Score', 'accessibility'], ['Security Score', 'security'], ['Technical Score', 'technical']].forEach(function(c) {
+                          rows.push([c[0], scoreCell(summaryData.categoryScores[c[1]])]);
+                      });
                   }
                   content = rows.map(row => row.map(escapeCSV).join(',')).join('\\n');
               }
@@ -1805,7 +1811,7 @@ ${noScore ? '' : `        'Security Score': {
       function copyScoreSummary() {
           var summary = ${safeJsonStringify(chartData.summary)};
           var text = 'Audit report: ${domainName}\\n' +
-              ${noScore ? '' : "'Score: ' + (summary.overallScore || 0) + '/100\\n' +"}
+              ${noScore ? '' : "'Score: ' + (typeof summary.overallScore === 'number' ? summary.overallScore + '/100' : 'not measured') + '\\n' +"}
               'Issues: ' + (summary.totalIssues || 0) + ' (' +
               (summary.criticalCount || 0) + ' critical, ' +
               (summary.highCount || 0) + ' high)\\n' +
@@ -1831,8 +1837,8 @@ ${noScore ? '' : `        'Security Score': {
           lines.push('');
           lines.push('Generated: ' + new Date().toLocaleString());
           lines.push('');
-          ${noScore ? '' : "lines.push('## Score: ' + (summary.overallScore || 0) + '/100');\n          lines.push('');"}
-          if (summary.categoryScores) {
+          ${noScore ? '' : "lines.push('## Score: ' + (typeof summary.overallScore === 'number' ? summary.overallScore + '/100' : 'not measured'));\n          lines.push('');"}
+          if (summary.categoryScores && Object.keys(summary.categoryScores).length > 0) {
               lines.push('### Category Scores');
               lines.push('| Category | Score |');
               lines.push('|----------|-------|');

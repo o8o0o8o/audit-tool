@@ -351,6 +351,8 @@ function buildComparisonHtml(
             ? `<p class="date-range" style="margin: -16px 0 24px; font-size: 14px;">${escapeHtml(comparison.settingsNote)}</p>`
             : '';
           const scoreDelta = comparison.scoreChange;
+          if (scoreDelta === null)
+            return `<div class="summary-banner unchanged">One of these audits has no overall score (no page loaded), so the scores cannot be compared.</div>`;
           let bannerClass = 'unchanged';
           let bannerText = 'No significant change in overall score';
 
@@ -369,16 +371,16 @@ function buildComparisonHtml(
             <h2>Overall Score Comparison <a href="#score-rules" class="score-rules-link" title="How is this score calculated?">ⓘ</a></h2>
             <div class="score-visual">
                 <div class="score-circle old">
-                    ${oldAudit.summary.overallScore}
+                    ${oldAudit.summary.overallScore ?? 'n/a'}
                     <div class="score-label">Before</div>
                 </div>
                 <div class="arrow">→</div>
                 <div class="score-circle new">
-                    ${newAudit.summary.overallScore}
+                    ${newAudit.summary.overallScore ?? 'n/a'}
                     <div class="score-label">After</div>
                 </div>
                 ${
-                  comparison.scoresComparable
+                  comparison.scoresComparable && comparison.scoreChange !== null
                     ? `<div class="delta ${deltaClass(comparison.scoreChange)}" style="font-size: 28px; padding: 12px 20px;">
                     ${deltaSymbol(comparison.scoreChange)}${comparison.scoreChange}
                 </div>`

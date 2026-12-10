@@ -107,14 +107,17 @@ interface MatchedPageEntry {
   comparePage: PageInfo;
 }
 
+/**
+ * null: not measured (no page loaded; for Performance also no lab run and no real-user data), so no
+ * score; a delta is null when either side is.
+ */
 interface ScoreSet {
-  overall: number;
-  seo: number;
-  /** null: not measured on at least one side (no lab run, no real-user data), so no score and no delta. */
+  overall: number | null;
+  seo: number | null;
   performance: number | null;
-  accessibility: number;
-  security: number;
-  technical: number;
+  accessibility: number | null;
+  security: number | null;
+  technical: number | null;
 }
 
 interface IssueSet {
@@ -391,12 +394,12 @@ class ComparisonAudit {
     const compareSummary = compareData.analysis?.summary ?? {};
 
     const extractScores = (s: Partial<AuditSummary>): ScoreSet => ({
-      overall: s.overallScore ?? 0,
-      seo: s.categoryScores?.seo ?? 0,
+      overall: s.overallScore ?? null,
+      seo: s.categoryScores?.seo ?? null,
       performance: s.categoryScores?.performance ?? null,
-      accessibility: s.categoryScores?.accessibility ?? 0,
-      security: s.categoryScores?.security ?? 0,
-      technical: s.categoryScores?.technical ?? 0,
+      accessibility: s.categoryScores?.accessibility ?? null,
+      security: s.categoryScores?.security ?? null,
+      technical: s.categoryScores?.technical ?? null,
     });
 
     const extractIssues = (s: Partial<AuditSummary>): IssueSet => ({
@@ -409,13 +412,14 @@ class ComparisonAudit {
 
     // Every delta is compare minus origin, the "origin → compare" reading the report and the
     // console show (and the direction of the HTML report's comparison).
+    const diff = (x: number | null, y: number | null): number | null => (x === null || y === null ? null : x - y);
     const diffScores = (a: ScoreSet, b: ScoreSet): ScoreSet => ({
-      overall: a.overall - b.overall,
-      seo: a.seo - b.seo,
-      performance: a.performance === null || b.performance === null ? null : a.performance - b.performance,
-      accessibility: a.accessibility - b.accessibility,
-      security: a.security - b.security,
-      technical: a.technical - b.technical,
+      overall: diff(a.overall, b.overall),
+      seo: diff(a.seo, b.seo),
+      performance: diff(a.performance, b.performance),
+      accessibility: diff(a.accessibility, b.accessibility),
+      security: diff(a.security, b.security),
+      technical: diff(a.technical, b.technical),
     });
     const diffIssues = (a: IssueSet, b: IssueSet): IssueSet => ({
       total: a.total - b.total,
@@ -970,8 +974,13 @@ class ComparisonAudit {
   /**
    * Get summary banner HTML
    */
-  #getSummaryBanner(scoreDelta: number, improvements: number, regressions: number) {
+  #getSummaryBanner(scoreDelta: number | null, improvements: number, regressions: number) {
     // scoreDelta is compare minus origin.
+    if (scoreDelta === null) {
+      return `<div class="summary-banner mixed">
+        One of the sites has no overall score (no page loaded). ${improvements} pages improved, ${regressions} regressed.
+      </div>`;
+    }
     if (scoreDelta > 5) {
       return `<div class="summary-banner improved">
         ${escapeHtml(this.compareDomain)} scores ${scoreDelta} points higher overall than ${escapeHtml(this.originDomain)}, with ${improvements} improved pages

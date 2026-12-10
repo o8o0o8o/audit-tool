@@ -431,15 +431,17 @@ class AuditOrchestrator {
     const toCrawl = selection.selected.slice(1).map((p) => p.url);
     for (const url of toCrawl) crawlFrontierKeys.add(normalizeUrlForComparison(url));
 
-    results.leadScan = previous ?? {
-      cap: lead.cap,
-      home: landed,
-      selected: selection.selected,
-      disallowedByRobots: selection.disallowed.slice(0, 50),
-      languages: selection.languages,
-      sitemapTotal: sitemapList.length,
-      sitemapSample: evenSample(sitemapList, 200),
-    } satisfies LeadScanInfo;
+    results.leadScan =
+      previous ??
+      ({
+        cap: lead.cap,
+        home: landed,
+        selected: selection.selected,
+        disallowedByRobots: selection.disallowed.slice(0, 50),
+        languages: selection.languages,
+        sitemapTotal: sitemapList.length,
+        sitemapSample: evenSample(sitemapList, 200),
+      } satisfies LeadScanInfo);
 
     const byReason = new Map<string, number>();
     for (const p of selection.selected) byReason.set(p.reason, (byReason.get(p.reason) ?? 0) + 1);

@@ -47,7 +47,10 @@ export function applyPageFields(pages: Record<string, object | undefined>, field
 }
 
 /** The run's side map, when its manifest names one; null otherwise or when it cannot be read. */
-export function readPageFields(runDir: string, manifest: { files?: { pageFields?: unknown } } | null): PageFields | null {
+export function readPageFields(
+  runDir: string,
+  manifest: { files?: { pageFields?: unknown } } | null,
+): PageFields | null {
   const name = manifest?.files?.pageFields;
   if (typeof name !== 'string') return null;
   const file = path.join(runDir, name);

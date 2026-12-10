@@ -32,12 +32,19 @@ const netError = () => {
 
 void describe('worker restore downloads', () => {
   void it('a snapshot object is fetched again after a network error and a 503', async (t) => {
-    const calls = fakeFetch(t, [netError, new Response('busy', { status: 503 }), new Response(new Uint8Array([1, 2, 3]))]);
+    const calls = fakeFetch(t, [
+      netError,
+      new Response('busy', { status: 503 }),
+      new Response(new Uint8Array([1, 2, 3])),
+    ]);
     const body = await client().snapshotObject(2, 'abc');
     assert.deepEqual([...body], [1, 2, 3]);
     assert.equal(calls.length, 3);
     assert.equal(calls[0]!.url, `${APP}/api/worker/snapshot/2/abc`);
-    assert.ok(calls.every((c) => c.signal), 'every try has a timeout');
+    assert.ok(
+      calls.every((c) => c.signal),
+      'every try has a timeout',
+    );
   });
 
   void it("a continued audit's file is fetched again after a blip", async (t) => {

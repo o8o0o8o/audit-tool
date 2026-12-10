@@ -713,7 +713,8 @@ class ProgressManager {
     this.fileManager.writeAnalysis(analysisData);
     const crawlAnalysisPath = path.join(this.fileManager.runDir, CRAWL_ANALYSIS_FILE);
     if (results.crawlAnalysis) this.fileManager.writeJsonFile(crawlAnalysisPath, results.crawlAnalysis);
-    if (hasPageFields) this.fileManager.writeJsonFile(path.join(this.fileManager.runDir, PAGE_FIELDS_FILE), this.#pageFields);
+    if (hasPageFields)
+      this.fileManager.writeJsonFile(path.join(this.fileManager.runDir, PAGE_FIELDS_FILE), this.#pageFields);
 
     // Write incoming links
     const incomingLinks = results.pageData.incomingLinks ?? {};

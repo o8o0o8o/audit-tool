@@ -120,10 +120,7 @@ void describe('crash during the crawl', () => {
     assert.equal(crash?.message, 'browser crashed');
     assert.match(crash?.stack ?? '', /browser crashed/);
     const crashedAnalysis = analysisOf(runDir);
-    assert.ok(
-      !crashedAnalysis.overall.some((title) => title.startsWith('Audit failed')),
-      'no "Audit failed" finding',
-    );
+    assert.ok(!crashedAnalysis.overall.some((title) => title.startsWith('Audit failed')), 'no "Audit failed" finding');
 
     await run(true);
     assert.equal(metadataOf(runDir).crash, undefined, 'cleared once the resumed run finishes');

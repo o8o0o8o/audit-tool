@@ -253,10 +253,14 @@ function generateQuickWinsCSV(jsonData: AuditJsonData) {
   return rows.map((row) => row.join(',')).join('\n');
 }
 
+/** A score the run did not measure (absent from the summary). */
+const NOT_MEASURED = 'not measured';
+
 function generateSummaryCSV(jsonData: AuditJsonData) {
   const summary: Partial<AuditSummary> = jsonData.analysis?.summary ?? {};
-  const score = summary.overallScore ?? 0;
-  const grade = getLetterGrade(score);
+  // No page loaded (or nothing measured): no overall score, and so no grade, never 0 / F.
+  const score = typeof summary.overallScore === 'number' ? summary.overallScore : NOT_MEASURED;
+  const grade = typeof summary.overallScore === 'number' ? getLetterGrade(summary.overallScore) : NOT_MEASURED;
   const rows = [
     ['Metric', 'Value'],
     ['Overall SEO Score', score],
@@ -274,11 +278,12 @@ function generateSummaryCSV(jsonData: AuditJsonData) {
   ];
 
   if (summary.categoryScores) {
-    rows.push(['SEO Score', summary.categoryScores.seo || 0]);
-    rows.push(['Performance Score', summary.categoryScores.performance ?? 'not measured']);
-    rows.push(['Accessibility Score', summary.categoryScores.accessibility || 0]);
-    rows.push(['Security Score', summary.categoryScores.security || 0]);
-    rows.push(['Technical Score', summary.categoryScores.technical || 0]);
+    // A category that was not measured is absent from the summary: "not measured", never 0.
+    rows.push(['SEO Score', summary.categoryScores.seo ?? NOT_MEASURED]);
+    rows.push(['Performance Score', summary.categoryScores.performance ?? NOT_MEASURED]);
+    rows.push(['Accessibility Score', summary.categoryScores.accessibility ?? NOT_MEASURED]);
+    rows.push(['Security Score', summary.categoryScores.security ?? NOT_MEASURED]);
+    rows.push(['Technical Score', summary.categoryScores.technical ?? NOT_MEASURED]);
   }
 
   return rows.map((row) => row.map(escapeCSV).join(',')).join('\n');
@@ -316,7 +321,7 @@ function generateAllCSVs(jsonFile: string, domainName: string) {
   console.log(`   You can now open these files in Excel, Google Sheets, or any CSV tool.\n`);
 }
 
-export { generateAllCSVs, generatePagesCSV, generateIssuesCSV, escapeCSV };
+export { generateAllCSVs, generatePagesCSV, generateIssuesCSV, generateSummaryCSV, escapeCSV };
 // CLI entry point
 if (require.main === module) {
   const args = process.argv.slice(2);

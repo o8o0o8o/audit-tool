@@ -4422,10 +4422,10 @@
         <div class="summary-hero__score">
           <div class="summary-score">
             <div class="score-circle" style="position: relative;">
-              <div class="score-ring" style="--score: 0; --color: var(--color-score-bad);"></div>
-              <div class="score-number bad">0</div>
-              <div class="score-label">Site Health (F)</div>
-            </div>
+            <div class="score-ring" style="--score: 0; --color: var(--color-text-muted);"></div>
+            <div class="score-number">n/a</div>
+            <div class="score-label">Site Health: not measured</div>
+          </div>
           </div>
           
         </div>
@@ -4470,10 +4470,10 @@
     <details class="score-rules" id="score-rules">
       <summary>How is this score calculated?</summary>
       <div class="score-rules-body">
-        <p>Overall = 55% × weighted category mean + 45% × worst category score, so one failing category can&#039;t be averaged away.</p>
+        <p>Overall = 55% × weighted category mean + 45% × worst category score, so one failing category can&#039;t be averaged away. Categories without a score are left out; when no page loaded (every response an error) there is no score at all.</p>
         <table class="score-rules-table">
           <thead><tr><th>Category</th><th>Weight</th><th>How it is scored</th></tr></thead>
-          <tbody><tr><td><strong>SEO</strong></td><td>30%</td><td>Each Error-tier SEO issue lowers the score by half its reach, and issues compound: 100 × Π (1 − 0.5 × share of crawled pages it affects). One issue on every page gives 50; on 1 page in 25, 98. Crawled pages are the pages the crawl loaded, including those that returned an error; redirects and non-HTML files (images, PDFs) are not counted. An issue reported with a count reaches that many pages; one reported for the site as a whole (no pages, no count) counts as every page. Warnings and notices are reported but not scored.</td></tr><tr><td><strong>Performance</strong></td><td>25%</td><td>Per page, each Core Web Vital is scored 0–100 on a Lighthouse log-normal curve (top-decile value → 90, median → 50) and the metrics are blended by weight: LCP 25%, TBT 30%, CLS 25%, FCP 10%, TTFB 10%. The category is the mean across pages; without lab metrics it uses real-user (CrUX) p75 values; with neither it has no score and is left out of the overall.</td></tr><tr><td><strong>Technical</strong></td><td>20%</td><td>Like SEO: 100 × Π (1 − 0.5 × share of crawled pages it affects) over Error-tier technical issues.</td></tr><tr><td><strong>Accessibility</strong></td><td>15%</td><td>Mean of the per-page accessibility scores (axe-style deductions per violation; 100 − 10 per violation when only a count is known).</td></tr><tr><td><strong>Security</strong></td><td>10%</td><td>Mean of the per-page security scores (Mozilla Observatory-style deductions for missing headers, HTTPS, cookie flags).</td></tr><tr><td><strong>Agentic Browsing</strong></td><td>0%</td><td>Shown beside the other categories but not part of the overall score. 80% × mean share of passed page checks (accessible names, unlabeled click targets, form labels, hover-only content) over pages that ran them + 20% × llms.txt (valid 100, invalid 50, missing 0). Absent when the agentic checks did not run (--no-agentic).</td></tr></tbody>
+          <tbody><tr><td><strong>SEO</strong></td><td>30%</td><td>Each Error-tier SEO issue lowers the score by half its reach, and issues compound: 100 × Π (1 − 0.5 × share of crawled pages it affects). One issue on every page gives 50; on 1 page in 25, 98. Crawled pages are the pages that answered 200; error responses, redirects and non-HTML files (images, PDFs) are not counted. An issue reported with a count reaches that many pages; one reported for the site as a whole (no pages, no count) counts as every page. Warnings and notices are reported but not scored, and neither are agentic browsing and visual (UI) findings.</td></tr><tr><td><strong>Performance</strong></td><td>25%</td><td>Per page, each Core Web Vital is scored 0–100 on a Lighthouse log-normal curve (top-decile value → 90, median → 50) and the metrics are blended by weight: LCP 25%, TBT 30%, CLS 25%, FCP 10%, TTFB 10%. The category is the mean across pages; without lab metrics it uses real-user (CrUX) p75 values; with neither it has no score and is left out of the overall.</td></tr><tr><td><strong>Technical</strong></td><td>20%</td><td>Like SEO: 100 × Π (1 − 0.5 × share of crawled pages it affects) over Error-tier technical issues.</td></tr><tr><td><strong>Accessibility</strong></td><td>15%</td><td>Mean of the per-page accessibility scores (axe-style deductions per violation; 100 − 10 per violation when only a count is known). With no page measured it has no score and is left out of the overall.</td></tr><tr><td><strong>Security</strong></td><td>10%</td><td>Mean of the per-page security scores (Mozilla Observatory-style deductions for missing headers, HTTPS, cookie flags). With no page measured it has no score and is left out of the overall.</td></tr><tr><td><strong>Agentic Browsing</strong></td><td>0%</td><td>Shown beside the other categories but not part of the overall score. 80% × mean share of passed page checks (accessible names, unlabeled click targets, form labels, hover-only content) over pages that ran them + 20% × llms.txt (valid 100, invalid 50, missing 0). Absent when the agentic checks did not run (--no-agentic).</td></tr></tbody>
         </table>
         <p><strong>Grades:</strong> A+ 95–100 · A 90–94 · B 80–89 · C 70–79 · D 60–69 · F 0–59</p>
         <p>Pass Rate = pages loaded without an error ÷ pages crawled. Issue counts are distinct kinds of issue, not affected pages.</p>
@@ -6715,7 +6715,7 @@
       // Initialize Charts
       (function initCharts() {
           // Use pre-calculated chart data instead of full jsonData
-          const chartData = {"summary":{"criticalCount":0,"highCount":0,"mediumCount":0,"lowCount":0,"overallScore":0,"totalIssues":10,"passRate":0,"categoryScores":{},"quickWins":[]},"topIssues":[{"issue":"Images without alt text","count":4,"severity":"LOW"},{"issue":"Title too long","count":3,"severity":"MEDIUM"},{"issue":"Missing meta description","count":2,"severity":"CRITICAL"},{"issue":"Multiple H1 tags","count":1,"severity":"HIGH"}],"performance":{"avgTTFB":0,"avgLCP":0,"avgCLS":0,"hasData":false},"statusCodes":{"200xx (Success)":5},"wordCountBuckets":{"Thin (0-100)":5,"Short (100-300)":0,"Medium (300-600)":0,"Long (600-1000)":0,"Comprehensive (1000+)":0},"indexability":{"Indexable":5,"Noindex":0,"Redirects (3xx)":0,"Client Errors (4xx)":0,"Server Errors (5xx)":0},"coverageData":{"labels":[],"jsUnused":[],"cssUnused":[]},"languageDist":{},"pageRankBuckets":null,"ctaBuckets":null};
+          const chartData = {"summary":{"criticalCount":0,"highCount":0,"mediumCount":0,"lowCount":0,"overallScore":null,"totalIssues":10,"passRate":0,"categoryScores":{},"quickWins":[]},"topIssues":[{"issue":"Images without alt text","count":4,"severity":"LOW"},{"issue":"Title too long","count":3,"severity":"MEDIUM"},{"issue":"Missing meta description","count":2,"severity":"CRITICAL"},{"issue":"Multiple H1 tags","count":1,"severity":"HIGH"}],"performance":{"avgTTFB":0,"avgLCP":0,"avgCLS":0,"hasData":false},"statusCodes":{"200xx (Success)":5},"wordCountBuckets":{"Thin (0-100)":5,"Short (100-300)":0,"Medium (300-600)":0,"Long (600-1000)":0,"Comprehensive (1000+)":0},"indexability":{"Indexable":5,"Noindex":0,"Redirects (3xx)":0,"Client Errors (4xx)":0,"Server Errors (5xx)":0},"coverageData":{"labels":[],"jsUnused":[],"cssUnused":[]},"languageDist":{},"pageRankBuckets":null,"ctaBuckets":null};
           const summary = chartData.summary;
           const trendData = null;
 
@@ -7426,6 +7426,14 @@
           return str;
       }
 
+      // A score the run did not measure is absent: "not measured", and no delta, never 0.
+      function scoreCell(value) {
+          return typeof value === 'number' ? value : 'not measured';
+      }
+      function scoreDelta(a, b) {
+          return typeof a === 'number' && typeof b === 'number' ? a - b : '';
+      }
+
       function downloadCSV(filename, content) {
           const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
           const link = document.createElement('a');
@@ -7442,7 +7450,7 @@
           // Use pre-calculated minimal data instead of full jsonData
           const pagesExportData = [{"url":"https://fixture.example/","status":200,"title":"Fixture page 0 — example title text","description":"A fixture description used to render the brand preview report with enough characters to look real.","h1Count":0,"canonical":"https://fixture.example/","TTFB":"","LCP":"","CLS":"","pageSize":"","requests":"","hasErrors":"No","loadTime":""},{"url":"https://fixture.example/about","status":200,"title":"Fixture page 1 — example title text","description":"A fixture description used to render the brand preview report with enough characters to look real.","h1Count":0,"canonical":"https://fixture.example/about","TTFB":"","LCP":"","CLS":"","pageSize":"","requests":"","hasErrors":"No","loadTime":""},{"url":"https://fixture.example/blog","status":200,"title":"Fixture page 2 — example title text","description":"A fixture description used to render the brand preview report with enough characters to look real.","h1Count":0,"canonical":"https://fixture.example/blog","TTFB":"","LCP":"","CLS":"","pageSize":"","requests":"","hasErrors":"No","loadTime":""},{"url":"https://fixture.example/blog/post-1","status":200,"title":"Fixture page 3 — example title text","description":"A fixture description used to render the brand preview report with enough characters to look real.","h1Count":0,"canonical":"https://fixture.example/blog/post-1","TTFB":"","LCP":"","CLS":"","pageSize":"","requests":"","hasErrors":"No","loadTime":""},{"url":"https://fixture.example/contact","status":200,"title":"Fixture page 4 — example title text","description":"A fixture description used to render the brand preview report with enough characters to look real.","h1Count":0,"canonical":"https://fixture.example/contact","TTFB":"","LCP":"","CLS":"","pageSize":"","requests":"","hasErrors":"No","loadTime":""}];
           const comparePagesExportData = null;
-          const summaryData = {"criticalCount":0,"highCount":0,"mediumCount":0,"lowCount":0,"overallScore":0,"totalIssues":10,"passRate":0,"categoryScores":{},"quickWins":[]};
+          const summaryData = {"criticalCount":0,"highCount":0,"mediumCount":0,"lowCount":0,"overallScore":null,"totalIssues":10,"passRate":0,"categoryScores":{},"quickWins":[]};
           const compareSummaryData = null;
           let content = '';
           let filename = '';
@@ -7535,7 +7543,7 @@
               if (isComparison && compareSummaryData) {
                   const rows = [
                       ['Metric', originLabel, compareLabel, 'Delta'],
-                      ['Overall SEO Score', summaryData.overallScore || 0, compareSummaryData.overallScore || 0, (summaryData.overallScore || 0) - (compareSummaryData.overallScore || 0)],
+                      ['Overall SEO Score', scoreCell(summaryData.overallScore), scoreCell(compareSummaryData.overallScore), scoreDelta(summaryData.overallScore, compareSummaryData.overallScore)],
                       ['Total Issues', summaryData.totalIssues || 0, compareSummaryData.totalIssues || 0, (summaryData.totalIssues || 0) - (compareSummaryData.totalIssues || 0)],
                       ['Critical Issues', summaryData.criticalCount || 0, compareSummaryData.criticalCount || 0, (summaryData.criticalCount || 0) - (compareSummaryData.criticalCount || 0)],
                       ['High Issues', summaryData.highCount || 0, compareSummaryData.highCount || 0, (summaryData.highCount || 0) - (compareSummaryData.highCount || 0)],
@@ -7546,17 +7554,16 @@
                   ];
                   if (summaryData.categoryScores) {
                       const cs = compareSummaryData.categoryScores || {};
-                      rows.push(['SEO Score', summaryData.categoryScores.seo || 0, cs.seo || 0, (summaryData.categoryScores.seo || 0) - (cs.seo || 0)]);
-                      rows.push(['Performance Score', summaryData.categoryScores.performance ?? 'not measured', cs.performance ?? 'not measured', summaryData.categoryScores.performance != null && cs.performance != null ? summaryData.categoryScores.performance - cs.performance : '']);
-                      rows.push(['Accessibility Score', summaryData.categoryScores.accessibility || 0, cs.accessibility || 0, (summaryData.categoryScores.accessibility || 0) - (cs.accessibility || 0)]);
-                      rows.push(['Security Score', summaryData.categoryScores.security || 0, cs.security || 0, (summaryData.categoryScores.security || 0) - (cs.security || 0)]);
-                      rows.push(['Technical Score', summaryData.categoryScores.technical || 0, cs.technical || 0, (summaryData.categoryScores.technical || 0) - (cs.technical || 0)]);
+                      const os = summaryData.categoryScores;
+                      [['SEO Score', 'seo'], ['Performance Score', 'performance'], ['Accessibility Score', 'accessibility'], ['Security Score', 'security'], ['Technical Score', 'technical']].forEach(function(c) {
+                          rows.push([c[0], scoreCell(os[c[1]]), scoreCell(cs[c[1]]), scoreDelta(os[c[1]], cs[c[1]])]);
+                      });
                   }
                   content = rows.map(row => row.map(escapeCSV).join(',')).join('\n');
               } else {
                   const rows = [
                       ['Metric', 'Value'],
-                      ['Overall SEO Score', summaryData.overallScore || 0],
+                      ['Overall SEO Score', scoreCell(summaryData.overallScore)],
                       ['Total Issues', summaryData.totalIssues || 0],
                       ['Critical Issues', summaryData.criticalCount || 0],
                       ['High Issues', summaryData.highCount || 0],
@@ -7566,11 +7573,9 @@
                       ['Total Pages', pagesExportData.length]
                   ];
                   if (summaryData.categoryScores) {
-                      rows.push(['SEO Score', summaryData.categoryScores.seo || 0]);
-                      rows.push(['Performance Score', summaryData.categoryScores.performance ?? 'not measured']);
-                      rows.push(['Accessibility Score', summaryData.categoryScores.accessibility || 0]);
-                      rows.push(['Security Score', summaryData.categoryScores.security || 0]);
-                      rows.push(['Technical Score', summaryData.categoryScores.technical || 0]);
+                      [['SEO Score', 'seo'], ['Performance Score', 'performance'], ['Accessibility Score', 'accessibility'], ['Security Score', 'security'], ['Technical Score', 'technical']].forEach(function(c) {
+                          rows.push([c[0], scoreCell(summaryData.categoryScores[c[1]])]);
+                      });
                   }
                   content = rows.map(row => row.map(escapeCSV).join(',')).join('\n');
               }
@@ -7592,9 +7597,9 @@
 
       // Copy score summary to clipboard
       function copyScoreSummary() {
-          var summary = {"criticalCount":0,"highCount":0,"mediumCount":0,"lowCount":0,"overallScore":0,"totalIssues":10,"passRate":0,"categoryScores":{},"quickWins":[]};
+          var summary = {"criticalCount":0,"highCount":0,"mediumCount":0,"lowCount":0,"overallScore":null,"totalIssues":10,"passRate":0,"categoryScores":{},"quickWins":[]};
           var text = 'Audit report: fixture.example\n' +
-              'Score: ' + (summary.overallScore || 0) + '/100\n' +
+              'Score: ' + (typeof summary.overallScore === 'number' ? summary.overallScore + '/100' : 'not measured') + '\n' +
               'Issues: ' + (summary.totalIssues || 0) + ' (' +
               (summary.criticalCount || 0) + ' critical, ' +
               (summary.highCount || 0) + ' high)\n' +
@@ -7614,15 +7619,15 @@
 
       // Export as Markdown
       function exportMarkdown() {
-          var summary = {"criticalCount":0,"highCount":0,"mediumCount":0,"lowCount":0,"overallScore":0,"totalIssues":10,"passRate":0,"categoryScores":{},"quickWins":[]};
+          var summary = {"criticalCount":0,"highCount":0,"mediumCount":0,"lowCount":0,"overallScore":null,"totalIssues":10,"passRate":0,"categoryScores":{},"quickWins":[]};
           var lines = [];
           lines.push('# Audit report - fixture.example');
           lines.push('');
           lines.push('Generated: ' + new Date().toLocaleString());
           lines.push('');
-          lines.push('## Score: ' + (summary.overallScore || 0) + '/100');
+          lines.push('## Score: ' + (typeof summary.overallScore === 'number' ? summary.overallScore + '/100' : 'not measured'));
           lines.push('');
-          if (summary.categoryScores) {
+          if (summary.categoryScores && Object.keys(summary.categoryScores).length > 0) {
               lines.push('### Category Scores');
               lines.push('| Category | Score |');
               lines.push('|----------|-------|');

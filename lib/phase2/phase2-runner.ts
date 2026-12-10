@@ -253,7 +253,9 @@ const DEFAULT_FIX_NEXTJS: Record<string, string> = {
 function defaultFix(message: string, isNextjs: boolean): string {
   const { category } = classifyIssue(stripHtml(message));
   const table = isNextjs ? DEFAULT_FIX_NEXTJS : DEFAULT_FIX_GENERIC;
-  return table[category] ?? DEFAULT_FIX_GENERIC.seo;
+  // Agentic findings are about names and labels (accessibility guidance); visual ones are page defects.
+  const key = category === 'agentic' ? 'accessibility' : category === 'ux' ? 'technical' : category;
+  return table[key] ?? DEFAULT_FIX_GENERIC.seo;
 }
 
 /**
@@ -289,7 +291,7 @@ const TIER_MULT: Record<string, number> = { error: 1, warning: 0.85, notice: 0.4
  * `byImportance`, not here.
  */
 function impactScore(message: string, detail: IssueDetail): number {
-  const { tier, category } = classifyIssue(message, detail.severity);
+  const { tier, category } = classifyIssue(message, detail.severity, detail.kind);
   const sev = SEV_WEIGHT[(detail.severity ?? 'medium').toLowerCase()] ?? 25;
   const catValue = SCORING.CATEGORY_WEIGHTS[category] ?? 0.15; // 0.10–0.30
   // 1 page → ~1.3, 12 → ~2.1, 120 → ~3.1. Breadth matters but saturates.
@@ -381,7 +383,13 @@ function moderateSeverities(
   if (!categoryScores) return details;
   const out: Record<string, IssueDetail> = {};
   for (const [message, detail] of Object.entries(details)) {
-    const { category } = classifyIssue(message, detail.severity);
+    const { category } = classifyIssue(message, detail.severity, detail.kind);
+    // Agentic and visual findings keep the severity their own rules set: they are not part of the
+    // SEO or Technical score, and the Agentic score measures the same checks the finding reports.
+    if (category === 'agentic' || category === 'ux') {
+      out[message] = detail;
+      continue;
+    }
     const score = categoryScores[category];
     let sev = detail.severity;
     if (typeof score === 'number' && !isCataloguedErrorTier(message)) {
@@ -515,7 +523,10 @@ export function reportScoring(
   if (!saved || (!checks && dropped.size === 0)) return { categoryScores: saved, scored, sources };
   const score = (cat: 'seo' | 'technical') =>
     Math.round(100 * scored.filter((f) => f.category === cat).reduce((p, f) => p * f.factor, 1));
-  return { categoryScores: { ...saved, seo: score('seo'), technical: score('technical') }, scored, sources };
+  // Only categories the run scored are rescored: a run with no page loaded has none, and keeps none.
+  const rescored = { ...saved };
+  for (const cat of ['seo', 'technical'] as const) if (typeof saved[cat] === 'number') rescored[cat] = score(cat);
+  return { categoryScores: rescored, scored, sources };
 }
 
 /**
@@ -1513,8 +1524,8 @@ function buildSection(
   // Split genuine issues from notice-tier boilerplate so low-value "best
   // practice" checks (no web app manifest, no service worker, theme-color…)
   // don't bury the real findings. Both lists are already impact-sorted.
-  const primary = items.filter(([m, d]) => classifyIssue(m, d.severity).tier !== 'notice');
-  const minor = items.filter(([m, d]) => classifyIssue(m, d.severity).tier === 'notice');
+  const primary = items.filter(([m, d]) => classifyIssue(m, d.severity, d.kind).tier !== 'notice');
+  const minor = items.filter(([m, d]) => classifyIssue(m, d.severity, d.kind).tier === 'notice');
 
   // Header score suffix — the category this section represents, with
   // `current → projected`. A category's projection is an audit-wide fact (its

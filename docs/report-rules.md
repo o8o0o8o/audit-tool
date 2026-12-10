@@ -75,6 +75,9 @@ against the measured `categoryScores`:
 
 Findings the catalog vets as error-tier (`isCataloguedErrorTier`: mixed content,
 noindex-in-sitemap, …) are exempt — known-serious regardless of the average.
+Agentic browsing and visual (UI) findings are exempt too: their severity is set
+by their own rules (the agentic check table, the visual analyzers), and they
+count in neither the SEO nor the Technical score.
 
 ## 4. Categorization
 
@@ -126,6 +129,19 @@ is ranked, categorized or de-duplicated.
 - With no preset, the history section sits after the main sections, just before
   the config block and pages table. Before a second audit exists it is one
   `.history-note` line, with no score cards.
+- History is read as of the run being rendered: its own snapshot is found by the
+  run folder name (`runTimestamp`), the trend stops there and the previous audit
+  is the one before it, so re-rendering an older run never compares it with a
+  later one. A run with no snapshot (a `--sites` batch run, a failed history
+  save) has no History. Only a history whose snapshots record no run falls back
+  to the newest two.
+- Scores of two audits are subtracted only when both were scored by the same
+  rules (`lib/scoring/scoring-version.ts`); otherwise History shows the "not
+  comparable" note instead of Score Change and category deltas.
+- With a findings filter (`--checks`, or a role preset that sets one), this
+  report's scores and issue counts come from part of the findings while earlier
+  audits counted all of them. History then shows no Score Change, Issues Change,
+  category deltas, score/issue trend charts or per-issue trends, and says why.
 - The HTML issues table (main and comparison) shows the first 10 issues after
   the severity/impact sort; the rest are hidden behind a "Show all (N)" toggle.
   A severity filter shows every issue of that severity; print shows all rows.
@@ -300,6 +316,17 @@ explanation cannot drift from the maths:
 - Phase 2 report: the Methodology section carries a category/weight/method
   table and the overall blend.
 - `generateComparison.ts` embeds the same block.
+
+**Not measured is not a score.** A category with nothing measured has no score
+(it is absent from `categoryScores`, never 0 or 100): Performance without lab
+or real-user data, Accessibility and Security when no page carried their
+results. It is left out of the overall blend and of every delta, and the HTML
+report, CSV exports, history, comparisons and CLI show "not measured" (or
+"n/a"). When no page loaded (every response an error, e.g. a firewall answering
+403), there is no score at all: no category and no overall score. Agentic
+browsing findings (their own Agentic score) and the opt-in visual (UI) findings
+never count in the SEO or Technical score; `classifyIssue` routes them by their
+`kind`, or by message for findings stored without one.
 
 The "estimated score after fixes" uses the same blend as the overall score
 (`blendOverallScore` in `lib/utils.ts`): each measured category recovers

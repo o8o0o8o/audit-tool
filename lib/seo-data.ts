@@ -362,7 +362,9 @@ class SEOData {
     console.log(`  High: ${summary.highCount}`);
     console.log(`  Medium: ${summary.mediumCount}`);
     console.log(`  Low: ${summary.lowCount}`);
-    console.log(`Overall SEO Score: ${summary.overallScore}/100`);
+    console.log(
+      `Overall SEO Score: ${typeof summary.overallScore === 'number' ? `${summary.overallScore}/100` : 'not measured (no page loaded)'}`,
+    );
     console.log('====================\n');
   }
 

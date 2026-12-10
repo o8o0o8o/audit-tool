@@ -20,7 +20,7 @@ import type { Db } from '../../db/client';
 import { auditDocuments, auditRunData, audits, pages, scores } from '../../db/schema';
 import type { FileStore } from '../platform/types';
 import { repoRootFrom } from '../platform/local/dispatcher';
-import { auditToolAvailable, ensureScored, hashSources } from './rescore';
+import { auditToolAvailable, ensureScored, hashSources, scoringVersion } from './rescore';
 
 /** The audit tool's files the report depends on; their contents version the cache. */
 const RENDERER_SOURCES = [
@@ -30,6 +30,10 @@ const RENDERER_SOURCES = [
   'lib/constants.ts',
   'lib/presets.ts',
   'lib/phase2/categorize.ts',
+  // classifyIssue and the "page was read" rule in lib/scoring read these.
+  'lib/analyzers/agentic/agentic-checks.ts',
+  'lib/model/scan-quality.ts',
+  'lib/utils/page-status.ts',
   'scripts/render-report.ts',
 ];
 
@@ -51,6 +55,11 @@ export interface HistoryEntry {
   totalIssues: number;
   critical: number;
   high: number;
+  /**
+   * False when the audit's stored scores are not from the current scoring code (a re-score was
+   * impossible or failed): its scores are then not compared with this audit's.
+   */
+  scoredWithCurrentRules: boolean;
 }
 
 /**
@@ -83,7 +92,12 @@ export async function auditHistoryIds(db: Db, audit: AuditRow): Promise<string[]
 export async function auditHistory(db: Db, audit: AuditRow): Promise<HistoryEntry[]> {
   if (!audit.finishedAt || audit.source === 'public') return [];
   const earlier = await db
-    .select({ id: audits.id, finishedAt: audits.finishedAt, document: auditDocuments.document })
+    .select({
+      id: audits.id,
+      finishedAt: audits.finishedAt,
+      scoringVersion: audits.scoringVersion,
+      document: auditDocuments.document,
+    })
     .from(audits)
     .innerJoin(auditDocuments, eq(auditDocuments.auditId, audits.id))
     .where(
@@ -99,6 +113,7 @@ export async function auditHistory(db: Db, audit: AuditRow): Promise<HistoryEntr
     .limit(30);
   earlier.reverse();
   if (!earlier.length) return [];
+  const current = scoringVersion();
   const rows = await db
     .select()
     .from(scores)
@@ -118,6 +133,7 @@ export async function auditHistory(db: Db, audit: AuditRow): Promise<HistoryEntr
       totalIssues: counts.total ?? 0,
       critical: counts.bySeverity?.critical ?? 0,
       high: counts.bySeverity?.high ?? 0,
+      scoredWithCurrentRules: e.scoringVersion === current,
     };
   });
 }
@@ -143,7 +159,8 @@ export async function renderReportHtml(db: Db, files: FileStore, auditId: string
   const earlier = await auditHistoryIds(db, audit);
   await ensureScored(db, files, [audit.id, ...earlier]);
   const history = await auditHistory(db, audit);
-  const key = `renders/${auditId}/${rendererVersion(root)}-h${history.length}.html`;
+  const stale = history.filter((h) => !h.scoredWithCurrentRules).length;
+  const key = `renders/${auditId}/${rendererVersion(root)}-h${history.length}-s${stale}.html`;
   const cached = await files.get(key);
   if (cached) return new Response(cached.body).text();
   const running = inflight.get(key);

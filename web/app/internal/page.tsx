@@ -173,7 +173,7 @@ export default function DispatchPage() {
     setView('waiting');
   }, []);
 
-  const polling = runId !== null && (view === 'waiting' || view === 'running');
+  const polling = runId !== null && (view === 'waiting' || view === 'queued' || view === 'running');
   // Keep polling while 'stalled' too: post-crawl phases (PDF, --verify, --llm) stop
   // updating progress, so a healthy run can look stalled and must still recover.
   const fetching = polling || (runId !== null && view === 'stalled');
@@ -210,9 +210,13 @@ export default function DispatchPage() {
     };
   }, [runId, fetching]);
 
-  // One view of a finished report: full size, with the site header and footer.
+  // One view of a finished report: full size, with the site header and footer. The run is taken off
+  // this page's address first, so Back returns to an empty form instead of redirecting again.
   useEffect(() => {
-    if (runId && view === 'succeeded') window.location.assign(`/internal/audits/${runId}/view`);
+    if (runId && view === 'succeeded') {
+      setRunParam(null);
+      window.location.assign(`/internal/audits/${runId}/view`);
+    }
   }, [runId, view]);
 
   function clearRun() {
@@ -320,7 +324,7 @@ export default function DispatchPage() {
       </button>
     );
 
-    if (state === 'waiting' || state === 'running') {
+    if (state === 'waiting' || state === 'queued' || state === 'running') {
       const eta = computeEta(
         status?.progress,
         status?.startedAt ?? storedRun.current?.dispatchedAt,
@@ -338,7 +342,13 @@ export default function DispatchPage() {
           aria-label="Audit in progress"
         >
           <div className="audit-overlay-card card">
-            <h2>{state === 'waiting' ? 'Starting the audit…' : 'Audit running'}</h2>
+            <h2>
+              {state === 'waiting'
+                ? 'Starting the audit…'
+                : state === 'queued'
+                  ? 'Waiting for a free worker…'
+                  : 'Audit running'}
+            </h2>
             <p className="muted">
               Run {id} · {eta.phaseLabel}
             </p>
@@ -352,7 +362,11 @@ export default function DispatchPage() {
               <div className="progress-bar-fill" style={{ width: `${hasProgress ? eta.percent : 0}%` }} />
             </div>
             <p className="progress-count">
-              {hasProgress ? `${eta.processed} / ${eta.total} pages` : 'Waiting for the crawler to start'}
+              {hasProgress
+                ? `${eta.processed} / ${eta.total} pages`
+                : state === 'queued'
+                  ? 'Other audits are running; this one starts when one ends'
+                  : 'Waiting for the crawler to start'}
             </p>
             <p className="muted">{formatRemaining(eta.remainingMinutes)}</p>
             {ghLink && <p>{ghLink}</p>}

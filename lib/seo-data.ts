@@ -633,6 +633,8 @@ class SEOData {
         filtered = filtered.filter((url) => !patterns.some((re) => re.test(url)));
         const excluded = urls.length - filtered.length;
         if (excluded > 0) console.log(`  Excluded ${excluded} URLs matching --exclude patterns`);
+        // Lets the reports say why fewer sitemap URLs were loaded (`sitemapSize`).
+        if (excluded > 0) this.#results.sitemaps.excluded = excluded;
       }
 
       if (this.#limit && filtered.length > this.#limit) {

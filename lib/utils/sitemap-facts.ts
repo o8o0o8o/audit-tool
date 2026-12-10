@@ -78,7 +78,7 @@ export interface SitemapSize {
   /** The URLs the run took from it to load (`sitemaps.total`). */
   selected: number;
   /** Why fewer were taken than listed, in reader words; null when the run took them all. */
-  limitedBy: 'page cap' | 'quick scan' | 'page limit' | null;
+  limitedBy: 'page cap' | 'quick scan' | 'excluded' | 'page limit' | null;
 }
 
 const positive = (n: unknown): number | null => (typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : null);
@@ -90,13 +90,20 @@ export function isSitemapEntry(sitemaps: Record<string, unknown>, key: string): 
 }
 
 /**
- * The sitemap's size for every reader (HTML report, Phase 2 report, CLI summary). `sitemaps.total`
- * keeps meaning "URLs this run took" (the time estimate and the model read it so); the full size
- * comes from the page cap record, the quick scan record, `sitemaps.allUrls`, or the per-sitemap totals.
+ * The sitemap's size for every reader (HTML report, Phase 2 report, CLI summary, CSV, model).
+ * `sitemaps.total` keeps meaning "URLs this run took" (the time estimate reads it so); the full
+ * size comes from `sitemaps.allUrls`, the page cap record, the quick scan record, or the
+ * per-sitemap totals. A single-page audit took its one page on purpose: no "N of M".
  */
-export function sitemapSize(run: { sitemaps?: unknown; pageCap?: unknown; leadScan?: unknown }): SitemapSize {
+export function sitemapSize(run: {
+  sitemaps?: unknown;
+  pageCap?: unknown;
+  leadScan?: unknown;
+  singlePage?: unknown;
+}): SitemapSize {
   const sitemaps = (run.sitemaps ?? {}) as Record<string, unknown>;
   const selected = positive(sitemaps.total) ?? 0;
+  if (run.singlePage) return { listed: selected, selected, limitedBy: null };
   const capListed = positive((run.pageCap as { sitemapUrls?: unknown } | null | undefined)?.sitemapUrls);
   const leadListed = positive((run.leadScan as { sitemapTotal?: unknown } | null | undefined)?.sitemapTotal);
   const allUrls = Array.isArray(sitemaps.allUrls) ? positive(sitemaps.allUrls.length) : null;
@@ -105,8 +112,15 @@ export function sitemapSize(run: { sitemaps?: unknown; pageCap?: unknown; leadSc
       .filter((key) => isSitemapEntry(sitemaps, key))
       .reduce((sum, key) => sum + (positive((sitemaps[key] as { total?: unknown }).total) ?? 0), 0),
   );
-  const listed = Math.max(selected, capListed ?? leadListed ?? allUrls ?? perSitemap ?? 0);
+  const listed = Math.max(selected, allUrls ?? capListed ?? leadListed ?? perSitemap ?? 0);
+  // `sitemaps.excluded`: URLs `--exclude` left out (SEOData).
+  const excluded = positive(sitemaps.excluded) ?? 0;
   let limitedBy: SitemapSize['limitedBy'] = null;
-  if (listed > selected) limitedBy = capListed ? 'page cap' : leadListed ? 'quick scan' : 'page limit';
+  if (listed > selected) {
+    if (run.pageCap) limitedBy = 'page cap';
+    else if (run.leadScan) limitedBy = 'quick scan';
+    else if (excluded > 0 && listed - excluded <= selected) limitedBy = 'excluded';
+    else limitedBy = 'page limit';
+  }
   return { listed, selected, limitedBy };
 }

@@ -388,6 +388,25 @@ void describe('sitemapSize: readers show the whole sitemap, not the URLs a page 
     });
   });
 
+  void it('prefers allUrls over the page cap record, and names --exclude as "excluded"', () => {
+    const all = Array.from({ length: 50 }, (_, i) => `https://e.com/${i}`);
+    assert.strictEqual(sitemapSize({ sitemaps: { total: 10, allUrls: all }, pageCap: { sitemapUrls: 40 } }).listed, 50);
+    assert.deepStrictEqual(sitemapSize({ sitemaps: { total: 45, allUrls: all, excluded: 5 } }), {
+      listed: 50,
+      selected: 45,
+      limitedBy: 'excluded',
+    });
+    assert.strictEqual(sitemapSize({ sitemaps: { total: 20, allUrls: all, excluded: 5 } }).limitedBy, 'page limit');
+  });
+
+  void it('a single-page audit is not "1 of 1,715 loaded"', () => {
+    const run = {
+      singlePage: { url: 'https://e.com/a', inSitemap: true },
+      sitemaps: { total: 1, 'https://e.com/s.xml': { total: 1715 } },
+    };
+    assert.deepStrictEqual(sitemapSize(run), { listed: 1, selected: 1, limitedBy: null });
+  });
+
   const capped = () => {
     const urls = Object.fromEntries(['a', 'b', 'c'].map((p) => [`https://e.com/${p}`, {}]));
     const records = Object.fromEntries(

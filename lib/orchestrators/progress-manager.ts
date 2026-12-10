@@ -10,6 +10,13 @@ import { ErrorAggregator, type SerializedAnalysis } from '../utils/error-aggrega
 import type { PageInfo, CrawlProfile } from '../types';
 import { formatBytes } from '../utils';
 import type { FileManager } from '../storage/file-manager';
+import {
+  PAGE_FIELDS_FILE,
+  applyPageFields,
+  collectPageFields,
+  readPageFields,
+  type PageFields,
+} from '../storage/page-fields';
 import type { SiteChecksData } from '../analyzers/site-checks/site-checks-types';
 import type { HomeRedirect, RefusedHomeRedirect } from '../crawler/home-redirect';
 import { unloadedLinkFrontier } from '../crawler/page-cap';
@@ -47,6 +54,8 @@ interface ManifestData {
     analysis: string;
     /** The findings as the crawl left them, before the site-wide checks (`CRAWL_ANALYSIS_FILE`). */
     crawlAnalysis?: string;
+    /** Page fields set after the crawl, by URL (`PAGE_FIELDS_FILE`). */
+    pageFields?: string;
     incomingLinks: string;
     pageBatches: Array<{ file: string; count: number; urls?: string[] }>;
   };
@@ -94,6 +103,32 @@ export function resolveResumeVisual(
     warning: `--visual is ${requested ? 'on' : 'off'} but the resumed audit ran with it ${checkpoint ? 'on' : 'off'}; keeping ${checkpoint ? 'on' : 'off'} so every page is checked the same way.`,
   };
 }
+
+/**
+ * The checkpoint metadata fields `loadProgress` puts back into the results, as written. `visual`
+ * is restored through `checkpointVisual`; `crash` is never restored, so a finished resume has none.
+ * Every other field `buildCheckpointMetadata` writes must be listed here (a test holds them together).
+ */
+export const RESTORED_METADATA_FIELDS = [
+  'robots',
+  'sitemaps',
+  'isMultiLang',
+  'timing',
+  'cruxData',
+  'crawlProfile',
+  'siteChecks',
+  'aeo',
+  'passive',
+  'publicProfile',
+  'leadScan',
+  'singlePage',
+  'homeRedirect',
+  'homeRedirectRefused',
+  'pageCap',
+] as const;
+
+/** Metadata fields `loadProgress` does not copy as written: `visual` has its own rule, `crash` is dropped. */
+export const NOT_RESTORED_METADATA_FIELDS = ['visual', 'crash'] as const;
 
 /** The checkpoint `metadata.json` payload; records `visual` so `--proceed` resumes with the same setting. */
 export function buildCheckpointMetadata(results: ProgressResults) {
@@ -193,6 +228,16 @@ interface RequestData {
   [key: string]: unknown;
 }
 
+/** The checkpoint metadata fields `RESTORED_METADATA_FIELDS` names, those present (not null). */
+export function restoredMetadataFields(metadata: object): Partial<MetadataData> {
+  const out: Record<string, unknown> = {};
+  for (const field of RESTORED_METADATA_FIELDS) {
+    const value = (metadata as Record<string, unknown>)[field];
+    if (value !== undefined && value !== null) out[field] = value;
+  }
+  return out as Partial<MetadataData>;
+}
+
 class ProgressManager {
   #pendingPages: Record<string, PageInfo> = {};
   #writtenBatches: BatchInfo[] = [];
@@ -200,6 +245,8 @@ class ProgressManager {
   #writeQueue: ProgressResults[] = [];
   #flushWaiters: Array<() => void> = [];
   #pendingFlush: Promise<void> | null = null;
+  /** Post-crawl page fields by URL, kept across saves (`PAGE_FIELDS_FILE`). */
+  #pageFields: PageFields = {};
 
   fileManager: FileManager;
   verbose: boolean;
@@ -282,6 +329,10 @@ class ProgressManager {
       }
     }
 
+    // Fields set after the crawl live beside the batches (`PAGE_FIELDS_FILE`).
+    this.#pageFields = readPageFields(this.fileManager.runDir, manifest as ManifestData) ?? {};
+    applyPageFields(pages, this.#pageFields);
+
     // Optimize restored page data to reduce memory footprint
     console.log(`  - Optimizing restored page data...`);
     let optimizedCount = 0;
@@ -302,15 +353,12 @@ class ProgressManager {
 
     const metadataTyped = metadata as MetadataData;
     const restoredResults = {
+      ...restoredMetadataFields(metadataTyped),
       robots: metadataTyped.robots,
       sitemaps: metadataTyped.sitemaps,
       isMultiLang: metadataTyped.isMultiLang,
       timing: metadataTyped.timing,
       visual: checkpointVisual(metadataTyped),
-      ...(metadataTyped.leadScan ? { leadScan: metadataTyped.leadScan } : {}),
-      ...(metadataTyped.singlePage ? { singlePage: metadataTyped.singlePage } : {}),
-      ...(metadataTyped.homeRedirect ? { homeRedirect: metadataTyped.homeRedirect } : {}),
-      ...(metadataTyped.homeRedirectRefused ? { homeRedirectRefused: metadataTyped.homeRedirectRefused } : {}),
       pageData: {
         pages,
         processedPages: processedPagesSet,
@@ -599,6 +647,10 @@ class ProgressManager {
    * @private
    */
   #doSaveProgress(results: ProgressResults) {
+    // Fields the site-wide pass sets on pages already written to a batch are kept beside it.
+    collectPageFields(results.pageData.pages ?? {}, this.#pageFields);
+    const hasPageFields = Object.keys(this.#pageFields).length > 0;
+
     // Get URLs that have already been written to batches
     const writtenUrls = new Set<string>();
     for (const batch of this.#writtenBatches) {
@@ -661,6 +713,7 @@ class ProgressManager {
     this.fileManager.writeAnalysis(analysisData);
     const crawlAnalysisPath = path.join(this.fileManager.runDir, CRAWL_ANALYSIS_FILE);
     if (results.crawlAnalysis) this.fileManager.writeJsonFile(crawlAnalysisPath, results.crawlAnalysis);
+    if (hasPageFields) this.fileManager.writeJsonFile(path.join(this.fileManager.runDir, PAGE_FIELDS_FILE), this.#pageFields);
 
     // Write incoming links
     const incomingLinks = results.pageData.incomingLinks ?? {};
@@ -689,6 +742,7 @@ class ProgressManager {
         metadata: 'metadata.json.gz',
         analysis: 'analysis.json.gz',
         ...(results.crawlAnalysis ? { crawlAnalysis: CRAWL_ANALYSIS_FILE } : {}),
+        ...(hasPageFields ? { pageFields: PAGE_FIELDS_FILE } : {}),
         incomingLinks: 'incoming-links.json.gz',
         pageBatches: this.#writtenBatches.map((b) => ({
           file: b.file,
@@ -740,6 +794,7 @@ class ProgressManager {
    */
   reloadEvictedPages(pages: Record<string, PageInfo>) {
     let reloaded = 0;
+    const fromBatches: Record<string, PageInfo> = {};
 
     for (const batch of this.#writtenBatches) {
       try {
@@ -747,6 +802,7 @@ class ProgressManager {
         for (const url in batchData.pages) {
           if (!pages[url]) {
             pages[url] = batchData.pages[url];
+            fromBatches[url] = pages[url];
             reloaded++;
           }
         }
@@ -754,6 +810,8 @@ class ProgressManager {
         console.warn(`  ⚠️  Could not reload batch ${batch.file}: ${(error as Error).message}`);
       }
     }
+
+    applyPageFields(fromBatches, this.#pageFields);
 
     // Also include any pending pages not yet flushed
     for (const url in this.#pendingPages) {

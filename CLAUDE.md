@@ -365,6 +365,7 @@ audit-results/
         ├── metadata.json.gz             # robots, sitemaps, CrUX, timing
         ├── analysis.json.gz             # Site-wide issues + summary
         ├── analysis-crawl.json.gz       # Findings before the site-wide checks; a --proceed run starts from it
+        ├── page-fields.json.gz          # Page fields set after the crawl (segment, link depth, incoming links), by URL
         ├── incoming-links.json.gz
         ├── pages/                       # Per-batch page JSONs
         ├── audit-report.md               # Phase 2 curated markdown

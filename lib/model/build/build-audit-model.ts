@@ -22,6 +22,7 @@ import { SiteDocument, type Finding } from '../site';
 import { MODEL_VERSION } from '../version';
 import { PAGE_CHUNK_SIZE, PageRecord, type RunData } from '../page';
 import { factDependsOn, vendorKind } from '../vendor-kinds';
+import { applyPageFields, readPageFields } from '../../storage/page-fields';
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -75,6 +76,7 @@ const plain = (s: string) =>
 export function loadRunPages(runDir: string, manifest: Json | null): Json[] {
   const pages: Json[] = [];
   const seen = new Set<string>();
+  const fields = readPageFields(runDir, manifest);
   for (const b of (manifest?.files?.pageBatches ?? []) as Array<{ file: string }>) {
     const data = readGz(path.join(runDir, b.file));
     for (const [url, p] of Object.entries((data?.pages ?? {}) as Record<string, Json>)) {
@@ -82,6 +84,8 @@ export function loadRunPages(runDir: string, manifest: Json | null): Json[] {
       // one record per URL (`pages_audit_url`): the first one wins
       if (seen.has(page.url)) continue;
       seen.add(page.url);
+      // fields set after the crawl (segment, link depth…) are kept beside the batches
+      applyPageFields({ [url]: page }, fields?.[url] ? { [url]: fields[url] } : null);
       pages.push(page);
     }
   }

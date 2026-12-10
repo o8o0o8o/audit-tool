@@ -132,11 +132,17 @@ async function publishMaskedCopy(
   return { auditId: begin.audit_id, alreadyImported: false, artifacts: artifacts.length };
 }
 
-/** Appends one gate run (a lead.json / gate-runs file) to a published audit. */
+/**
+ * Appends one gate run (a lead.json / gate-runs file) to a published audit. A run marked
+ * inconclusive (a re-check that could not look) is not sent: it must never become the prospect's
+ * latest lead summary.
+ */
 export async function publishGateRun(
   api: ApiProspectStore,
   auditId: string,
   lead: unknown,
-): Promise<{ gate_run_id: number; duplicate: boolean }> {
+): Promise<{ gate_run_id: number; duplicate: boolean; skipped?: boolean }> {
+  if ((lead as { inconclusive?: unknown } | null)?.inconclusive)
+    return { gate_run_id: 0, duplicate: true, skipped: true };
   return api.call('POST', `/api/v1/audits/${auditId}/gate-runs`, lead);
 }

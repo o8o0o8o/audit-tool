@@ -54,6 +54,12 @@ export interface LeadFile {
   previous?: { checkedAt: string; file: string; changes: FactChange[] } | null;
   /** Set when the facts were weighed and ordered again from this file, with no new request to the site. */
   rerankedAt?: string;
+  /**
+   * Set when the run could not look (blocked, no answer, a failed control): its facts are not a
+   * result. Kept under gate-runs/ only (lead.json stays the last conclusive run), and never
+   * published as the prospect's latest lead summary.
+   */
+  inconclusive?: string;
 }
 
 /** One fact, compared between two gate runs of the same prospect. */
@@ -124,11 +130,15 @@ export function sameFact(before: Highlight, after: Highlight): boolean {
  */
 export const STORED_DATA_TYPES: ReadonlySet<string> = new Set(['poor-vitals', 'end-of-life']);
 
-/** The Core Web Vital a real-user speed fact is about, read from the gate's fixed wording. */
-export function vitalsMetric(fact: string): 'LCP' | 'INP' | 'CLS' | null {
-  if (/main content takes/.test(fact)) return 'LCP';
-  if (/to respond to a tap/.test(fact)) return 'INP';
-  if (/layout shift score/.test(fact)) return 'CLS';
+/**
+ * The Core Web Vital a real-user speed fact is about: kept in its evidence since the gate records it,
+ * read from the gate's fixed wording for runs made before that.
+ */
+export function vitalsMetric(h: Pick<Highlight, 'fact' | 'evidence'>): 'LCP' | 'INP' | 'CLS' | null {
+  if (h.evidence?.metric) return h.evidence.metric;
+  if (/main content takes/.test(h.fact)) return 'LCP';
+  if (/to respond to a tap/.test(h.fact)) return 'INP';
+  if (/layout shift score/.test(h.fact)) return 'CLS';
   return null;
 }
 
@@ -140,14 +150,14 @@ export function vitalsMetric(fact: string): 'LCP' | 'INP' | 'CLS' | null {
  */
 export function confirmsFact(before: Highlight, after: Highlight): boolean {
   if (before.type === 'poor-vitals') {
-    const metric = vitalsMetric(before.fact);
-    return after.type === 'poor-vitals' && metric !== null && vitalsMetric(after.fact) === metric;
+    const metric = vitalsMetric(before);
+    return after.type === 'poor-vitals' && metric !== null && vitalsMetric(after) === metric;
   }
   return sameFact(before, after);
 }
 
 /** Drop reasons that say the gate could not look, not that the fact went away: never evidence. */
-const NOT_CHECKED = new Set(['blocked', 'control-failed', 'no-second-method-available']);
+const NOT_CHECKED = new Set(['blocked', 'no-answer', 'control-failed', 'no-second-method-available']);
 
 export interface RecheckVerdict {
   /**
@@ -169,7 +179,8 @@ export interface RecheckVerdict {
 /**
  * The same-day re-check before sending. The teaser the reviewer approved is what gets sent, so it is
  * the approved run's shown facts that must hold: each confirmed by the new run (`confirmsFact`),
- * from fresh data (`refreshed` names the stored-data types fetched again), the new run teaser-ready,
+ * from fresh data (`refreshed` names the stored-data types fetched again; `direct` holds facts the
+ * re-check read itself, such as today's speed fact for each metric), the new run teaser-ready,
  * and no security exposure to disclose. Only an observed change sends the row back to review; a
  * fact that could not be checked leaves the outcome open.
  */
@@ -177,6 +188,7 @@ export function recheckVerdict(
   shown: Highlight[],
   after: Pick<LeadFile, 'highlights' | 'teaserReady' | 'disclosure' | 'control' | 'candidatesDropped'> | null,
   refreshed: ReadonlySet<string> = new Set(),
+  direct: Highlight[] = [],
 ): RecheckVerdict {
   const notChecked: string[] = [];
   const changed: string[] = [];
@@ -192,7 +204,7 @@ export function recheckVerdict(
       notChecked.push(`its data could not be fetched again: ${h.fact}`);
       continue;
     }
-    const match = after.highlights.find((a) => confirmsFact(h, a));
+    const match = [...after.highlights, ...direct].find((a) => confirmsFact(h, a));
     if (match) {
       send.push(h.type === 'poor-vitals' ? match : h);
       continue;
@@ -360,7 +372,8 @@ export function listGateRuns(runDir: string): string[] {
  * Saves a gate run. `lead.json` is always the latest run; every run is also kept under
  * `gate-runs/<stamp>.json` and never overwritten, so a re-check can be compared with what was true
  * before. A `lead.json` from before runs were kept is filed there first. The saved lead records the
- * previous run and what changed since (`previous`).
+ * previous run and what changed since (`previous`). An inconclusive run (`inconclusive`) is only kept
+ * under `gate-runs/`, marked; it never replaces lead.json.
  */
 export function writeLeadFile(lead: LeadFile): string {
   const file = leadJsonPath(lead.runDir);
@@ -379,9 +392,13 @@ export function writeLeadFile(lead: LeadFile): string {
   }
   const saved: LeadFile = { ...lead, previous };
   const text = JSON.stringify(saved, null, 2);
-  writeFileAtomic(path.join(runs, `${lead.runStamp ?? gateRunStamp(lead.checkedAt)}.json`), text);
-  writeFileAtomic(file, text);
+  const own = path.join(runs, `${lead.runStamp ?? gateRunStamp(lead.checkedAt)}.json`);
+  writeFileAtomic(own, text);
   lead.previous = previous;
+  // An inconclusive run is kept (marked) with the other runs, but lead.json stays the latest run
+  // that concluded something, so review, teaser and approve never read a run that could not look.
+  if (lead.inconclusive) return own;
+  writeFileAtomic(file, text);
   return file;
 }
 

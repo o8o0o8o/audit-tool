@@ -105,6 +105,7 @@ import {
   readGateRun,
   readLeadFile,
   recheckVerdict,
+  type RecheckVerdict,
   rewriteLeadFile,
   writeLeadFile,
   type LeadFile,
@@ -124,7 +125,7 @@ import { pdfRequested } from '../lib/reports/pdf-policy';
 import { LEAD_RESULTS_DIR, stackJsonPath } from '../lib/leads/paths';
 import { chooseScanOrigin } from '../lib/leads/scan-origin';
 import { loadRun } from '../lib/leads/run-data';
-import { GATE_DEFAULTS, rankHighlights, runGate } from '../lib/leads/truth-gate';
+import { GATE_DEFAULTS, rankHighlights, runGate, vitalsHighlightsFrom } from '../lib/leads/truth-gate';
 import { isTeaserReady } from '../lib/leads/fact-weight';
 import type { FingerprintResult, StackProfile } from '../lib/leads/types';
 import type { RunMetadata } from '../lib/leads/run-data';
@@ -664,7 +665,16 @@ function readStack(domain: string): FingerprintResult | null {
 interface GateRefresh {
   cruxData?: RunMetadata['cruxData'];
   stack?: StackProfile | null;
+  /**
+   * Says why the finished run concludes nothing (a re-check that could not look), or null. By
+   * default a run whose control could not read the site is inconclusive.
+   */
+  inconclusive?: (lead: LeadFile) => string | null;
 }
+
+/** A gate run that could not read the site at all is not a result. */
+const unreadableSite = (lead: LeadFile): string | null =>
+  lead.control.blocked ? `the site could not be read (${lead.control.note ?? 'the control failed'})` : null;
 
 /** Runs the gate for one row on one run folder, writes lead.json and moves the row's stage. */
 async function gateOne(
@@ -713,9 +723,18 @@ async function gateOne(
   } finally {
     await browser?.close();
   }
+  const inconclusive = (refresh.inconclusive ?? unreadableSite)(lead);
+  if (inconclusive) lead.inconclusive = inconclusive;
   const file = writeLeadFile(lead);
 
   const stage = stageOf(record);
+  if (inconclusive) {
+    // Kept on disk (with its evidence) and marked, but it moves no row, changes no column and is not
+    // published as the prospect's latest lead summary.
+    console.log(`    gate: inconclusive — ${inconclusive}; the row is left as it was.`);
+    console.log(`      ${file}`);
+    return lead;
+  }
   const next = lead.teaserReady ? 'teaser_ready' : 'no_teaser';
   const values: Record<string, string> = {
     run_dir: runDir,
@@ -999,8 +1018,23 @@ async function recheck() {
   const { refresh, refreshed, failures } = await refreshStoredFacts(website, shown);
   // A source that did not answer is not evidence that a fact went away: nothing is concluded.
   if (failures.length) return cannotRecheck(domain, failures);
-  const after = await gateOne(record, approved.runDir, gateBrowserEnabled(), refresh);
-  const verdict = recheckVerdict(shown, after, refreshed);
+  // Judged inside the gate run, so a run that could not look is marked inconclusive before it is
+  // saved, and moves nothing. Speed facts are read for the approved metric from today's CrUX directly:
+  // the gate keeps one per root cause, and another metric that also turned poor would hide it.
+  const judged: { verdict?: RecheckVerdict } = {};
+  const after = await gateOne(record, approved.runDir, gateBrowserEnabled(), {
+    ...refresh,
+    inconclusive: (lead) => {
+      const base = {
+        control: { homepage: lead.control.homepage, randomMissing: lead.control.randomMissing },
+        checkedAt: lead.checkedAt,
+      };
+      const direct = refresh.cruxData ? vitalsHighlightsFrom(refresh.cruxData, base) : [];
+      judged.verdict = recheckVerdict(shown, lead, refreshed, direct);
+      return judged.verdict.outcome === 'not-checked' ? judged.verdict.reasons.join('; ') : null;
+    },
+  });
+  const verdict = judged.verdict ?? recheckVerdict(shown, null, refreshed);
   if (verdict.outcome === 'not-checked' || !after) return cannotRecheck(domain, verdict.reasons);
   const now = new Date();
   if (verdict.pass) {
@@ -1183,7 +1217,7 @@ async function gate() {
       continue;
     }
     const lead = await gateOne(record, runDir, gateBrowserEnabled());
-    if (lead) results.push(lead.teaserReady ? 'teaser_ready' : 'no_teaser');
+    if (lead) results.push(lead.inconclusive ? 'inconclusive' : lead.teaserReady ? 'teaser_ready' : 'no_teaser');
   }
   if (results.length > 1) {
     printTable(
@@ -1218,6 +1252,10 @@ async function rerank() {
     }
     const lead = record.run_dir?.trim() ? readLeadFile(record.run_dir.trim()) : null;
     if (!lead) continue;
+    if (lead.inconclusive) {
+      console.log(`${domain}: the latest gate run was inconclusive (${lead.inconclusive}); gate it again first.`);
+      continue;
+    }
     const before = lead.highlights.map((h) => `${h.rootCause}:${h.weight ?? ''}`).join('|');
     lead.highlights = rankHighlights(lead.highlights);
     lead.causes = lead.highlights.map((h) => h.rootCause);

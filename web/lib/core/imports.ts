@@ -187,6 +187,8 @@ export const GateRunInput = z
 export async function appendGateRun(db: Db, principal: Principal, auditId: string, raw: unknown) {
   requireScope(principal, 'audits:publish');
   const lead = GateRunInput.parse(raw);
+  if ((lead as { inconclusive?: unknown }).inconclusive)
+    throw new CoreError('invalid_input', 'an inconclusive gate run (nothing could be checked) is not a result');
   const [audit] = await db
     .select({ id: audits.id, owner: audits.createdByClientId, host: sites.host })
     .from(audits)

@@ -4,8 +4,10 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
+  gateRunStamp,
   keepGateRun,
   readGateRun,
+  readLeadFile,
   confirmsFact,
   recheckVerdict,
   sameFact,
@@ -13,6 +15,8 @@ import {
   writeLeadFile,
   type LeadFile,
 } from '../lib/leads/lead-file';
+import { publishGateRun } from '../lib/leads/publish';
+import type { ApiProspectStore } from '../lib/leads/prospect-store';
 import { TEASER_LOCKED_STAGES, teaserLocked } from '../lib/leads/stages';
 import { teaserHighlights } from '../lib/leads/teaser';
 import type { Highlight } from '../lib/leads/truth-gate';
@@ -122,7 +126,7 @@ void describe('same-day re-check of an approved teaser', () => {
     assert.equal(v.outcome, 'confirmed');
     assert.match(v.send[1]!.fact, /takes 4\.9 s/);
     assert.equal(v.send[0], NAV, 'other facts are sent as approved');
-    assert.equal(vitalsMetric(speed(4.9).fact), 'LCP');
+    assert.equal(vitalsMetric(speed(4.9)), 'LCP');
   });
 
   void it('a speed fact that is no longer poor sends the row back to review', () => {
@@ -225,7 +229,7 @@ void describe('same-day re-check of an approved teaser', () => {
     }
   });
 
-  void it('the approved gate run stays readable by its stamp after later runs replace lead.json', () => {
+  void it('the approved gate run stays readable by its stamp after later runs replace lead.json', async () => {
     const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lead-recheck-'));
     const lead = (checkedAt: string, highlights: Highlight[]): LeadFile =>
       ({
@@ -256,6 +260,20 @@ void describe('same-day re-check of an approved teaser', () => {
       [NAV.fact, IMG.fact, EOL.fact],
     );
     assert.equal(readGateRun(runDir, '../../etc/passwd'), null);
+
+    // A run that could not look is kept, marked, under gate-runs/ only: lead.json stays the last
+    // conclusive run, and it is never sent to the platform.
+    const blocked = { ...lead('2026-11-22T10:00:00.000Z', []), inconclusive: 'the site could not be read' };
+    const keptAt = writeLeadFile(blocked);
+    assert.match(keptAt, /gate-runs/);
+    assert.equal(readLeadFile(runDir)?.checkedAt, '2026-11-21T10:00:00.000Z');
+    assert.equal(readGateRun(runDir, gateRunStamp(blocked.checkedAt))?.inconclusive, 'the site could not be read');
+    let called = false;
+    const api = {
+      call: async () => ((called = true), { gate_run_id: 1, duplicate: false }),
+    } as unknown as ApiProspectStore;
+    assert.equal((await publishGateRun(api, 'a1', blocked)).skipped, true);
+    assert.equal(called, false);
     for (const dir of [path.join(runDir, 'lead'), path.join(runDir, 'lead', 'gate-runs')]) {
       assert.equal(
         fs.readdirSync(dir).some((f) => f.endsWith('.tmp')),

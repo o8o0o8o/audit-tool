@@ -201,6 +201,11 @@ void test('gate runs: none is appended to an audit whose domain is do_not_contac
   const host = new URL(audit!.url).host;
   const run = { checkedAt: '2026-12-01T10:00:00.000Z', teaserReady: false, highlights: [] };
   assert.equal((await appendGateRun(t.db, p, id, run)).duplicate, false);
+  // A run that could not look is never a lead summary.
+  await assert.rejects(
+    appendGateRun(t.db, p, id, { ...run, checkedAt: '2026-12-01T11:00:00.000Z', inconclusive: 'blocked' }),
+    code('invalid_input'),
+  );
   // Marked while a rerank was running: the next gate run is refused.
   await upsertProspect(t.db, p, { company: 'Gate', website: host, stage: 'do_not_contact' });
   await assert.rejects(

@@ -444,7 +444,6 @@ void describe('External scripts missing SRI: only pinned third-party files', () 
       'https://cdnjs.cloudflare.com/ajax/libs/jquery/3.6.0/jquery.min.js',
       'https://code.jquery.com/jquery-3.7.1.min.js',
       'https://cdn.vendor.test/build/app.3f9a1c2b.js',
-      'https://cdn.vendor.test/lib.js?ver=6.4.2',
     ]) {
       assert.strictEqual(needsSri(src, page), true, src);
     }
@@ -458,6 +457,12 @@ void describe('External scripts missing SRI: only pinned third-party files', () 
       'https://widget.unknown-vendor.test/loader.js',
       'https://cdn.jsdelivr.net/npm/bootstrap@5/dist/js/bootstrap.min.js',
       'https://fonts.googleapis.com/css2?family=Inter:wght@400;700',
+      // WordPress appends its core version to every script; an ID is not a hash.
+      'https://js.stripe.com/v3/?ver=6.4.2',
+      'https://maps.googleapis.com/maps/api/js?key=abc&ver=6.4.2',
+      'https://www.google.com/recaptcha/api.js?render=explicit&ver=3.0',
+      'https://cdn.vendor.test/lib.js?ver=6.4.2',
+      'https://widget.vendor.test/w.js?company_id=12345678',
     ]) {
       assert.strictEqual(needsSri(src, page), false, src);
     }

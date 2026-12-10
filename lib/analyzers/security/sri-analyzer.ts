@@ -19,20 +19,21 @@ import type { Issue, ParsedPage } from '../../types';
 import { orgDomain } from '../site-checks/site-checks-types';
 
 const VERSION = String.raw`v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?`;
-/** An exact version: `lodash@4.17.21`, `jquery-3.6.0.min.js`, `ver=6.4.2`. */
-const PINNED_VERSION = new RegExp(String.raw`(?:^|[@/\-_.=])${VERSION}(?=$|[/\-_.&]|\.(?:min\.)?(?:m?js|css)$)`, 'i');
+/** An exact version: `lodash@4.17.21`, `jquery-3.6.0.min.js`. */
+const PINNED_VERSION = new RegExp(String.raw`(?:^|[@\-_.])${VERSION}(?=$|[\-_.])`, 'i');
 /** A version directory, as cdnjs and unpkg use: `/ajax/libs/jquery/3.6.0/`, `/x/1.0/`. */
 const VERSION_SEGMENT = /^v?\d+(?:\.\d+)+$/i;
 /** A content hash in a file name or segment: `app.3f9a1c2b.js`, `main-AB12cd34.css`, `/a1b2c3d4e5f6a7b8/`. */
 const HASHED_NAME = /[.\-_~]([a-zA-Z0-9]{8,})\.(?:min\.)?(?:m?js|css)$/;
-const HEX_SEGMENT = /^[a-f0-9]{16,}$/i;
-const HEX_VALUE = /^[a-f0-9]{8,}$/i;
+const HEX_SEGMENT = /^(?=[a-f0-9]*\d)(?=[a-f0-9]*[a-f])[a-f0-9]{16,}$/i;
 
 /**
- * True when the URL names one fixed version of the file: an exact version (semver, or a version
- * directory) or a content hash in the path or query. Only such a file always has the same bytes, so
- * only it can carry an integrity hash; a loader whose code changes behind a fixed address (gtm.js,
- * Stripe's `/v3/`, a chat widget) would break with one.
+ * True when the URL path names one fixed version of the file: an exact version (semver, or a version
+ * directory) or a content hash. Only such a file always has the same bytes, so only it can carry an
+ * integrity hash; a loader whose code changes behind a fixed address (gtm.js, Stripe's `/v3/`, a
+ * chat widget) would break with one. The query is not read: WordPress appends its own version
+ * (`?ver=6.4.2`) to every script, vendor loaders included, and IDs (`?company_id=12345678`) are not
+ * hashes.
  */
 export function isPinnedUrl(src: string): boolean {
   let u: URL;
@@ -43,14 +44,17 @@ export function isPinnedUrl(src: string): boolean {
   }
   const segments = u.pathname.split('/').filter(Boolean);
   if (segments.some((s) => VERSION_SEGMENT.test(s) || HEX_SEGMENT.test(s))) return true;
-  if (segments.some((s) => PINNED_VERSION.test(decodeURIComponent(s)))) return true;
-  const file = segments.at(-1) ?? '';
-  const hash = HASHED_NAME.exec(file)?.[1];
-  if (hash && /\d/.test(hash) && /[a-z]/i.test(hash)) return true;
-  for (const value of u.searchParams.values()) {
-    if (new RegExp(`^${VERSION}$`, 'i').test(value) || HEX_VALUE.test(value)) return true;
+  if (segments.some((s) => PINNED_VERSION.test(safeDecode(s)))) return true;
+  const hash = HASHED_NAME.exec(segments.at(-1) ?? '')?.[1];
+  return !!hash && /\d/.test(hash) && /[a-z]/i.test(hash);
+}
+
+function safeDecode(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
   }
-  return false;
 }
 
 /**

@@ -65,8 +65,6 @@ import {
 import type { IssueDetail } from '../phase2/types';
 import { firstExampleUrl, writeRefutedReport, type RefutedEntry } from '../phase2/refuted-report';
 
-export { firstExampleUrl, writeRefutedReport, type RefutedEntry };
-
 export interface VerifyPhaseOptions {
   /** Surface API/cache errors and per-finding verdict logs. */
   verbose?: boolean;

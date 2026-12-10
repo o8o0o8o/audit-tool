@@ -5908,11 +5908,10 @@ void describe('live-verifier: site-level verifiers', () => {
 
 import {
   crawlProfileToThrottle,
-  firstExampleUrl,
-  writeRefutedReport,
   loadPhase2State,
   verdictBreakdownLine,
 } from '../lib/phase3/verify-runner';
+import { firstExampleUrl, writeRefutedReport } from '../lib/phase2/refuted-report';
 import { NETWORK_CONDITIONS, CPU_CONDITIONS, SEVERITY } from '../lib/constants';
 import type { LiveVerdict } from '../lib/phase3/live-verifier';
 

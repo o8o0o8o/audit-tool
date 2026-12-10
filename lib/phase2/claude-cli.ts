@@ -96,7 +96,7 @@ export function isCompleteStopReason(reason: unknown): boolean {
 
 /** True when the CLI refused an argument we passed (an older CLI without one of our flags). */
 export function isUnknownOptionError(stderr: string): boolean {
-  return /\b(unknown|unrecognized) (option|argument)|error: option\b/i.test(stderr ?? '');
+  return /\b(unknown|unrecognized) (option|argument)|error: option\b/i.test(stderr);
 }
 
 /**
@@ -106,7 +106,7 @@ export function isUnknownOptionError(stderr: string): boolean {
  * Pure; exported for tests.
  */
 export function cliEnvelopeError(stdout: string): string | null {
-  const s = (stdout ?? '').trim();
+  const s = stdout.trim();
   const brace = s.indexOf('{');
   if (brace === -1) return null;
   try {

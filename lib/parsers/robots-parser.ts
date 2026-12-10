@@ -799,26 +799,34 @@ export function robotsBlockedAssets(
   return out.sort((a, b) => a.url.localeCompare(b.url));
 }
 
+type CssJsPage = { siteHints?: { renderAssets?: string[]; ownScripts?: string[] }; jsRenderingData?: unknown };
+
 /**
- * "CSS/JS files may be blocked" (HIGH), decided from the render-blocking scripts and stylesheets the
- * crawled pages loaded (`siteHints.renderAssets`): Google needs those to render the page. A blocked
- * script that does not hold up the first render (an async tracker, `/cdn/wpm/*.js`, a checkout
- * preload) is not reported, nor a Disallow rule on a URL no page loads (`/cart.js`). Pages crawled
- * before render-blocking files were recorded carry no `renderAssets` and give no finding.
+ * "CSS/JS files may be blocked" (HIGH): robots.txt stops Googlebot from fetching files it needs to
+ * render the page. Those are the render-blocking scripts and stylesheets a page loads
+ * (`siteHints.renderAssets`), and, on a page whose main content is built by JavaScript
+ * (`contentNeedsJs`, from the JavaScript-rendering check), its other own scripts as well
+ * (`siteHints.ownScripts`: an async or deferred app bundle). A blocked script that neither holds up
+ * the first render nor builds the content (an async tracker, `/cdn/wpm/*.js`, a checkout preload on
+ * a server-rendered shop) is not reported, nor a Disallow rule on a URL no page loads (`/cart.js`).
+ * Pages crawled before these files were recorded carry no `renderAssets` and give no finding.
  */
 export function cssJsBlockedIssue(
   userAgents: Record<string, RobotsRules> | undefined,
   origin: string,
-  pages: Record<string, { siteHints?: { renderAssets?: string[] } }>,
+  pages: Record<string, CssJsPage>,
+  contentNeedsJs: (page: CssJsPage) => boolean = () => false,
 ): { message: string; detail: string; severity: string; pages: number } | null {
-  const pagesByAsset = new Map<string, number>();
-  for (const page of Object.values(pages)) {
-    for (const url of new Set(page.siteHints?.renderAssets ?? [])) pagesByAsset.set(url, (pagesByAsset.get(url) ?? 0) + 1);
-  }
-  const blocked = robotsBlockedAssets(userAgents, origin, pagesByAsset.keys());
+  const needed = (page: CssJsPage) => [
+    ...(page.siteHints?.renderAssets ?? []),
+    ...(contentNeedsJs(page) ? (page.siteHints?.ownScripts ?? []) : []),
+  ];
+  const blocked = robotsBlockedAssets(userAgents, origin, new Set(Object.values(pages).flatMap(needed)));
   if (!blocked.length) return null;
-  const affected = Object.values(pages).filter((p) =>
-    (p.siteHints?.renderAssets ?? []).some((u) => blocked.some((b) => b.url === u)),
+  const blockedUrls = new Set(blocked.map((b) => b.url));
+  const affectedPages = Object.values(pages).filter((p) => needed(p).some((u) => blockedUrls.has(u)));
+  const jsBuilt = affectedPages.filter(
+    (p) => contentNeedsJs(p) && (p.siteHints?.ownScripts ?? []).some((u) => blockedUrls.has(u)),
   ).length;
   const rules = [...new Set(blocked.map((b) => b.rule))];
   const list = blocked
@@ -826,11 +834,14 @@ export function cssJsBlockedIssue(
     .map((b) => `<li><a href="${escapeHtml(b.url)}">${escapeHtml(b.url)}</a> (Disallow: ${escapeHtml(b.rule)})</li>`)
     .join('');
   const more = blocked.length > MAX_LISTED ? `<li>and ${blocked.length - MAX_LISTED} more</li>` : '';
+  const why = jsBuilt
+    ? ` On ${jsBuilt} of these page(s) the main content is built by JavaScript, so Google cannot see it without the blocked scripts.`
+    : '';
   return {
     message: 'CSS/JS files may be blocked',
-    detail: `robots.txt stops Googlebot from fetching ${blocked.length} render-blocking script or stylesheet file(s) that ${affected} crawled page(s) load (${listFirst(rules.map((r) => `"Disallow: ${escapeHtml(r)}"`), ', ')}). Google needs these files to render the page as visitors see it:<ul>${list}${more}</ul>`,
+    detail: `robots.txt stops Googlebot from fetching ${blocked.length} script or stylesheet file(s) that ${affectedPages.length} crawled page(s) need to render (${listFirst(rules.map((r) => `"Disallow: ${escapeHtml(r)}"`), ', ')}). Google needs these files to render the page as visitors see it.${why}<ul>${list}${more}</ul>`,
     severity: SEVERITY.HIGH,
-    pages: affected,
+    pages: affectedPages.length,
   };
 }
 

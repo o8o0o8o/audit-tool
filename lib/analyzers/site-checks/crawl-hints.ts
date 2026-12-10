@@ -42,6 +42,11 @@ export interface SiteHints {
    * be blocked"). Absent when the page could not be read and on pages crawled before it was captured.
    */
   renderAssets?: string[];
+  /**
+   * The other scripts the page itself loaded from its own host (async, deferred, modules, injected):
+   * judged against robots.txt only on pages whose main content is built by JavaScript.
+   */
+  ownScripts?: string[];
 }
 
 const CAP = { scripts: 30, assets: 60, api: 10, hosts: 40, cta: 20, nav: 80, render: 30 };
@@ -105,6 +110,7 @@ export function buildSiteHints(
     replayVendors: [],
   };
   const renderAssets: string[] = [];
+  const ownScripts: string[] = [];
   const hosts = new Set<string>();
   for (const [reqUrl, r] of Object.entries(requests)) {
     if (!/^https?:/i.test(reqUrl)) continue;
@@ -113,14 +119,12 @@ export function buildSiteHints(
     const type = r.resourceType ?? '';
     const sameSite = orgDomain(host) === site;
     if (type === 'script' && hints.scripts.length < CAP.scripts) hints.scripts.push(reqUrl);
-    if (
-      opts.renderBlocking?.has(reqUrl) &&
-      (type === 'script' || type === 'stylesheet') &&
-      !r.subframeOnly &&
-      bareHost(host) === bareHost(pageHost) &&
-      renderAssets.length < CAP.render
-    )
-      renderAssets.push(reqUrl);
+    const ownMainFrame = !r.subframeOnly && bareHost(host) === bareHost(pageHost);
+    if (opts.renderBlocking && ownMainFrame && (type === 'script' || type === 'stylesheet')) {
+      if (opts.renderBlocking.has(reqUrl)) {
+        if (renderAssets.length < CAP.render) renderAssets.push(reqUrl);
+      } else if (type === 'script' && ownScripts.length < CAP.render) ownScripts.push(reqUrl);
+    }
     if (['image', 'media', 'font', 'script', 'stylesheet'].includes(type) && hints.assets.length < CAP.assets)
       hints.assets.push(reqUrl);
     if (sameSite && (type === 'fetch' || type === 'xhr') && hints.api.length < CAP.api)
@@ -128,7 +132,10 @@ export function buildSiteHints(
     if (!sameSite && (type === 'script' || type === 'document') && reqUrl !== url) hosts.add(host);
   }
   hints.thirdPartyHosts = [...hosts].slice(0, CAP.hosts);
-  if (opts.renderBlocking) hints.renderAssets = renderAssets;
+  if (opts.renderBlocking) {
+    hints.renderAssets = renderAssets;
+    hints.ownScripts = ownScripts;
+  }
   hints.replayVendors = detectReplayVendors(Object.keys(requests));
   for (const a of anchors) {
     if (hints.ctaLinks.length >= CAP.cta) break;

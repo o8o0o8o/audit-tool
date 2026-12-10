@@ -459,7 +459,7 @@ audit-results/
 
 ### robots.txt: blocked CSS/JS
 
-- "CSS/JS files may be blocked" (HIGH) is decided after the crawl from the render-blocking scripts and stylesheets the pages themselves (not iframes) loaded from the site's host (`www.` and the apex count as one), matched against Googlebot's rules. A blocked file that does not hold up the first render (an async tracker, a checkout preload) and a Disallow on a URL no page loads are not reported. Pages crawled before these files were recorded (older checkpoints) are not judged
+- "CSS/JS files may be blocked" (HIGH) is decided after the crawl from the files the pages themselves (not iframes) loaded from the site's host (`www.` and the apex count as one), matched against Googlebot's rules: the render-blocking scripts and stylesheets of every page, and on a page whose main content is built by JavaScript (title, H1 or most of the text missing from the served HTML, as the JavaScript-rendering check finds) its other own scripts too (an async or deferred app bundle). On a server-rendered page a blocked script that does not hold up the first render (an async tracker, a checkout preload) is not reported, nor is a Disallow on a URL no page loads. Pages crawled before these files were recorded (older checkpoints) are not judged
 
 ### Sitemap Issues
 

@@ -17,7 +17,7 @@ import { copyrightYear } from '../lib/analyzers/content/freshness-analyzer';
 import { AdvancedSchemaValidator } from '../lib/analyzers/seo/advanced-schema-validator';
 import { hasPlaceholderText } from '../lib/analyzers/visual/text-integrity-analyzer';
 import { isPinnedUrl, needsSri } from '../lib/analyzers/security/sri-analyzer';
-import { JavaScriptRenderingAnalyzer } from '../lib/analyzers/seo/javascript-rendering-analyzer';
+import { JavaScriptRenderingAnalyzer, mainContentNeedsJs } from '../lib/analyzers/seo/javascript-rendering-analyzer';
 import {
   allowsSharedCache,
   assetDeliveryIssues,
@@ -145,12 +145,41 @@ void describe('CSS/JS files may be blocked', () => {
     ]);
     const hints = buildSiteHints(page, requests, [], { renderBlocking });
     assert.deepStrictEqual(hints.renderAssets, [...renderBlocking]);
-    assert.strictEqual(cssJsBlockedIssue(robots, 'https://www.allbirds.com', { [page]: { siteHints: hints } }), null);
+    // Its content is server-rendered: the async wpm / preload scripts are not needed to see it.
+    const serverRendered = { missingInRaw: { title: false, h1: false, mainContent: false } };
+    assert.strictEqual(
+      cssJsBlockedIssue(
+        robots,
+        'https://www.allbirds.com',
+        { [page]: { siteHints: hints, jsRenderingData: serverRendered } },
+        (p) => mainContentNeedsJs(p.jsRenderingData),
+      ),
+      null,
+    );
     // Were the wpm file render-blocking, it would be reported.
     const blockingWpm = buildSiteHints(page, requests, [], {
       renderBlocking: new Set(['https://www.allbirds.com/cdn/wpm/b517eed15w99d63b05pbbd1414fm5ce255ddm.js']),
     });
     assert.ok(cssJsBlockedIssue(robots, 'https://www.allbirds.com', { [page]: { siteHints: blockingWpm } }));
+  });
+
+  void it('a blocked async app bundle is reported HIGH when the page builds its main content with JavaScript', () => {
+    const robots = rules('User-agent: *\nDisallow: /static/js/');
+    const page = 'https://app.test/';
+    const bundle = 'https://app.test/static/js/main.4f2a9c1d.js';
+    const hints = buildSiteHints(page, { [bundle]: { resourceType: 'script' } }, [], { renderBlocking: new Set() });
+    assert.deepStrictEqual(hints.ownScripts, [bundle]);
+    const needsJs = (p: { jsRenderingData?: unknown }) => mainContentNeedsJs(p.jsRenderingData);
+    const spa = { siteHints: hints, jsRenderingData: { missingInRaw: { title: false, h1: true, mainContent: true } } };
+    const f = cssJsBlockedIssue(robots, 'https://app.test', { [page]: spa }, needsJs);
+    assert.strictEqual(f?.severity, SEVERITY.HIGH);
+    assert.match(f.detail, /main content is built by JavaScript/);
+    // The same blocked bundle on a server-rendered page: no finding.
+    const ssr = {
+      siteHints: hints,
+      jsRenderingData: { missingInRaw: { title: false, h1: false, mainContent: false } },
+    };
+    assert.strictEqual(cssJsBlockedIssue(robots, 'https://app.test', { [page]: ssr }, needsJs), null);
   });
 
   void it('leaves out iframe-only requests, treats www. and the apex as one host, and needs recorded data', () => {

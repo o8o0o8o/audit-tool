@@ -155,7 +155,7 @@ import { MixedContentAnalyzer } from '../analyzers/security/mixed-content-analyz
 import { HTTPProtocolAnalyzer } from '../analyzers/performance/http-protocol-analyzer';
 import { PWAAnalyzer } from '../analyzers/performance/pwa-analyzer';
 import { AboveFoldAnalyzer } from '../analyzers/performance/above-fold-analyzer';
-import { JavaScriptRenderingAnalyzer } from '../analyzers/seo/javascript-rendering-analyzer';
+import { JavaScriptRenderingAnalyzer, mainContentNeedsJs } from '../analyzers/seo/javascript-rendering-analyzer';
 import { AnchorTextAnalyzer } from '../analyzers/seo/anchor-text-analyzer';
 import { ExternalLinksAnalyzer } from '../analyzers/seo/external-links-analyzer';
 import { CrawlBudgetAnalyzer } from '../analyzers/seo/crawl-budget-analyzer';
@@ -1043,7 +1043,9 @@ class AuditOrchestrator {
         name: 'robots.txt Blocks Scripts or Styles',
         run: () => {
           const issue = options.robotsUserAgents
-            ? cssJsBlockedIssue(options.robotsUserAgents, origin, contentPages)
+            ? cssJsBlockedIssue(options.robotsUserAgents, origin, contentPages, (p) =>
+                mainContentNeedsJs(p.jsRenderingData),
+              )
             : null;
           return { issues: issue ? [issue] : [] };
         },

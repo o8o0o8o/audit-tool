@@ -262,17 +262,34 @@ function currentSystemInfo(): SystemInfo {
 /** Share of total memory the crawl may plan for on macOS. */
 const DARWIN_MEMORY_SHARE = 0.5;
 const MB = 1024 * 1024;
+/** Below this much reported free memory a Mac is really short of memory, not just caching. */
+const DARWIN_LOW_FREE_MB = 300;
+/**
+ * What a Mac under `DARWIN_LOW_FREE_MB` free plans for: the 512 MB reserve plus three pages (less
+ * on a Mac whose half of total memory is smaller). The free figure there is unreliable, so the
+ * crawl slows down rather than stopping; a run samples it once (`calculateSafeConcurrency`).
+ */
+const DARWIN_LOW_MEMORY_PLAN_MB = 1024;
+
+function darwinLowOnMemory(info: SystemInfo): boolean {
+  return info.platform === 'darwin' && info.freemem / MB < DARWIN_LOW_FREE_MB;
+}
 
 /**
  * Memory the crawl can plan for, in MB.
  * - macOS: half of total memory. `os.freemem()` (and `process.availableMemory()`) there count only
  *   "pages free", not the inactive, speculative and purgeable memory the system hands out on
- *   demand, so a Mac with 24 GB often reports 1 GB free.
+ *   demand, so a Mac with 24 GB often reports 1 GB free. Under `DARWIN_LOW_FREE_MB` free the Mac may
+ *   be under real pressure, and the crawl plans for `DARWIN_LOW_MEMORY_PLAN_MB` (or half of total
+ *   memory, when that is less).
  * - Linux and others: `process.availableMemory()` when Node has it (it respects a container's
  *   memory limit), else `os.freemem()`.
  */
 export function availableMemoryMB(info: SystemInfo = currentSystemInfo()): number {
-  if (info.platform === 'darwin') return Math.floor((info.totalmem * DARWIN_MEMORY_SHARE) / MB);
+  if (info.platform === 'darwin') {
+    const shareMB = Math.floor((info.totalmem * DARWIN_MEMORY_SHARE) / MB);
+    return darwinLowOnMemory(info) ? Math.min(DARWIN_LOW_MEMORY_PLAN_MB, shareMB) : shareMB;
+  }
   const bytes = info.availableMemory !== undefined && info.availableMemory > 0 ? info.availableMemory : info.freemem;
   return Math.floor(bytes / MB);
 }
@@ -282,7 +299,20 @@ export function availableMemoryMB(info: SystemInfo = currentSystemInfo()): numbe
  * Each browser context uses ~50-100MB of memory
  * @returns {object} { maxSafe: number, reason: string }
  */
-function calculateSafeConcurrency(info: SystemInfo = currentSystemInfo()) {
+let _runConcurrency: ReturnType<typeof planConcurrency> | undefined;
+
+/**
+ * Safe concurrency for this machine. Without `info` the machine is sampled once per process, so
+ * every caller in one run (parseArgs, resolveConcurrency, the status line) sees the same cap and
+ * the low-memory warning prints once.
+ */
+function calculateSafeConcurrency(info?: SystemInfo) {
+  if (info) return planConcurrency(info, false);
+  _runConcurrency ??= planConcurrency(currentSystemInfo(), true);
+  return _runConcurrency;
+}
+
+function planConcurrency(info: SystemInfo, warn: boolean) {
   const MEMORY_PER_BROWSER_MB = 150; // Conservative estimate including overhead
   const MIN_FREE_MEMORY_MB = 512; // Keep at least 512MB free for system
 
@@ -300,7 +330,10 @@ function calculateSafeConcurrency(info: SystemInfo = currentSystemInfo()) {
   const maxSafe = Math.max(1, Math.min(memoryBasedMax, cpuBasedMax, 20));
 
   let reason: string;
-  if (memoryBasedMax < cpuBasedMax) {
+  if (darwinLowOnMemory(info)) {
+    reason = `low free memory on macOS (${Math.floor(info.freemem / MB)}MB free, planning for ${freeMemoryMB}MB)`;
+    if (warn) console.warn(`⚠️  macOS reports under ${DARWIN_LOW_FREE_MB}MB free memory: crawling at most ${maxSafe} pages at a time.`);
+  } else if (memoryBasedMax < cpuBasedMax) {
     reason = `memory (${freeMemoryMB}MB available, ~${MEMORY_PER_BROWSER_MB}MB per browser)`;
   } else {
     reason = `CPU cores (${cpuCores} cores)`;

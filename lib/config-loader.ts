@@ -681,11 +681,17 @@ function applyConfigToConstants(config: ConfigRecord, constants: Record<string, 
 
 /**
  * Whether the config's `excludeUrls` / `includeUrls` keep this URL in a full audit's sitemap
- * selection. A pattern that starts with `/` is matched against the path (and query), any other
- * against the whole URL; `*` matches anything. With `includeUrls` set, a URL must match one of them.
+ * selection. A pattern that starts with `/` is matched from the start of the path (and query), so
+ * `/en` keeps `/en/...` and `/english` but not `/blog/en-route`; any other pattern is matched
+ * anywhere in the whole URL; `*` matches anything. With `includeUrls` set, a URL must match one of them.
  */
 function urlSelectedByConfig(url: string, config: Pick<ConfigRecord, 'excludeUrls' | 'includeUrls'>): boolean {
-  const matches = (pattern: string) => matchesPattern(pattern.startsWith('/') ? urlPathOf(url) : url, pattern);
+  const matches = (pattern: string) => {
+    if (!pattern.startsWith('/')) return matchesPattern(url, pattern);
+    const path = urlPathOf(url);
+    // matchesPattern anchors a glob at the start already; a plain pattern it matches anywhere.
+    return pattern.includes('*') ? matchesPattern(path, pattern) : path.startsWith(pattern);
+  };
   if (config.excludeUrls?.some(matches)) return false;
   if (config.includeUrls?.length) return config.includeUrls.some(matches);
   return true;

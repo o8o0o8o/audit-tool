@@ -61,7 +61,7 @@ This runs the whole flow: crawl + Lighthouse field data + PSI lab scores per rep
 | `--repo=<path>`       | off           | Run source-code analysis against a local repo (framework detection, Next.js anti-patterns, package.json hygiene)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `--llm`               | off           | Enable all optional LLM passes (one flag): rewrite per-section "Analysis" prose; find emergent functional/UX bugs the rule-based analyzers miss (dead buttons, CTAs to 404s, never-terminating pagination, broken layout) via screenshot + signals; reason over the source repo (with `--repo`) to find issues no rule enumerates, confirm whether the source explains each crawl finding, and propose code-aware fixes; and revalidate findings (drop confirmed dupes/false positives) before the final report. Uses `ANTHROPIC_API_KEY`, else the keyless `claude` CLI, else degrades silently. AI findings are additive (never drop a deterministic one), tagged "🔍 AI-discovered". Disk-cached. ~$0.02–$0.05 per sampled page. |
 | `--verify`            | off           | Phase 3: fact-check every reported finding and emit a separate `audit-report.verified.{md,pdf}` (the normal report is never touched). Default is a live re-fetch of each finding's first example; `SEO_AUDIT_VERIFY_OFFLINE=1` selects the deterministic disk pass (no network), whose stage 2 hands the leftovers to Claude via whichever transport is available — an injected `verify-verdicts.json`, the API (`ANTHROPIC_API_KEY`), or, with **no key**, the `claude` CLI spawned headless (disable with `SEO_AUDIT_SKIP_CLAUDE_CLI=1`). Standalone re-runnable: re-verify an existing audit anytime via `runVerifyPhase(runDir)` — no re-crawl. |
-| `--concurrency=<n>`   | 5             | Pages loaded at a time (1–20). A typed `--concurrency` wins, then a `--preset` on the command line (`quick` 10, `deep` 3), then `crawl.concurrency` in the config file, then a preset from the config file. Any value is capped by what the machine's memory (half of total memory on macOS, the memory available to the process elsewhere, which respects a container limit) and CPU cores allow; a lead scan never goes above 3 |
+| `--concurrency=<n>`   | 5             | Pages loaded at a time (1–20). A typed `--concurrency` wins, then a `--preset` on the command line (`quick` 10, `deep` 3), then `crawl.concurrency` in the config file, then a preset from the config file. Any value is capped by what the machine's memory (half of total memory on macOS, or at most 1024 MB when macOS reports under 300 MB free, with a low-memory warning; the memory available to the process elsewhere, which respects a container limit) and CPU cores allow; a lead scan never goes above 3 |
 | `--limit=<n>`         | none          | Load at most N sitemap pages (plus up to N pages found through links); useful for large sites |
 | `--max-pages=<n>` | 5000 | Page cap of a full audit: the crawl stops after N page loads. When the site has more pages, they are chosen across page templates (one of each, then a second of each…) instead of in sitemap order; 90% of the cap goes to sitemap pages, the rest to pages found through links. The report says the cap was reached. `--proceed --max-pages=<more>` continues the same run; `0` removes the cap. Not used by `--lead` and `--page` |
 | `--save-html`         | off           | Save full HTML snapshot of every crawled page                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -116,6 +116,7 @@ An unknown flag (`--pasive`), a value flag without its value (`--origin`) or a s
 | 2    | Bad arguments or config (a `--config` file that does not exist included), or a missing input file; nothing was audited | no |
 | 3    | The audit finished, but the `--ci` score is below the threshold | no |
 | 4    | A `--sites` batch finished, but at least one site failed | no |
+| 130  | Stopped by the user (Ctrl-C); progress is saved, resume by hand with `--proceed` | no |
 
 A process killed by a signal or out of memory is restarted too, except a `--sites` batch: it has no checkpoint, so a restart would audit every site again.
 
@@ -263,7 +264,7 @@ Run the script without arguments for every command and option. Design and rules:
 - `--config=<path>` loads another file; the one loaded config is used by the whole run (crawler and site-wide checks included).
 - `crawl.concurrency` beats a preset from the config file, but not `--concurrency` or a `--preset` typed on the command line.
 - `crawl.timeout` (page load timeout, ms), `crawl.retryAttempts` (loads per page, 1–10) and `crawl.maxDiscoveredUrls` (links collected for the crawl) apply to the crawl. `crawl.batchSize` is not supported and is ignored with a warning.
-- `excludeUrls` / `includeUrls` choose the sitemap URLs a full audit loads (like `--exclude`). A pattern that starts with `/` is matched against the path, any other against the whole URL; `*` matches anything. With `includeUrls` set, only matching URLs are loaded. Pages found through links are still crawled, and lead scans and `--page` ignore both.
+- `excludeUrls` / `includeUrls` choose the sitemap URLs a full audit loads (like `--exclude`). A pattern that starts with `/` is matched from the start of the path (`/en` keeps `/en/...` and `/english`, not `/blog/en-route`), any other against the whole URL; `*` matches anything. With `includeUrls` set, only matching URLs are loaded. Pages found through links are still crawled, and lead scans and `--page` ignore both.
 
 ## Wall time and cost
 
@@ -288,7 +289,7 @@ You always get a PDF.
 
 ## Resuming after interruption
 
-If the process crashes or you hit Ctrl-C, `start.ts` auto-restarts up to 3 times with `--proceed`. You can also resume manually:
+If the process crashes, `start.ts` auto-restarts up to 3 times with `--proceed`. Ctrl-C saves progress and ends the run; resume it by hand:
 
 ```bash
 npx tsx start.ts --origin=https://example.com --proceed

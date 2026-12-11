@@ -16,6 +16,8 @@ export const EXIT_CODES = {
   CI_FAILED: 3,
   /** A `--sites` batch finished, but at least one site failed (the others' reports are written). */
   SITES_FAILED: 4,
+  /** Stopped by the user (Ctrl+C): `robots.ts` saves progress on SIGINT and exits with this. */
+  INTERRUPTED: 130,
 } as const;
 
 /** Codes that mean the run ended on purpose. */
@@ -24,11 +26,13 @@ const FINAL_EXIT_CODES: ReadonlySet<number> = new Set([
   EXIT_CODES.USAGE,
   EXIT_CODES.CI_FAILED,
   EXIT_CODES.SITES_FAILED,
+  EXIT_CODES.INTERRUPTED,
 ]);
 
 /**
  * Whether `start.ts` should resume the child with `--proceed`: after a crash, a signal (code null)
- * or an out-of-memory abort, never after a finished run, bad arguments or a failed `--ci` gate.
+ * or an out-of-memory abort, never after a finished run, bad arguments, a failed `--ci` gate or an interrupt
+ * (resume that one by hand with `--proceed`).
  * A `--sites` batch is never restarted: it has no checkpoint of its own, so a restart would audit
  * every site again.
  */

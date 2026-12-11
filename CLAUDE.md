@@ -36,7 +36,7 @@ Full file tree and design notes live in `docs/architecture.md`. **Read the match
 
 ### start.ts
 
-Entry point that spawns the audit process as a child process. Restarts it with `--proceed` only after a crash (exit 1, a signal, out of memory); a finished run, bad arguments or config (exit 2), a failed `--ci` gate (exit 3) and a `--sites` batch (exit 4 when a site failed) are not restarted (`lib/exit-codes.ts`).
+Entry point that spawns the audit process as a child process. Restarts it with `--proceed` only after a crash (exit 1, a signal, out of memory); a finished run, bad arguments or config (exit 2), a failed `--ci` gate (exit 3), a `--sites` batch (exit 4 when a site failed) and an interrupt (Ctrl-C, exit 130; resume it by hand with `--proceed`) are not restarted (`lib/exit-codes.ts`).
 
 ### robots.ts
 
@@ -572,7 +572,7 @@ viewport: { width: 414, height: 896 } // Mobile viewport
 
 ### Automatic Restart
 
-If the process crashes (exit 1, a signal, out of memory), `start.ts` restarts it with `--proceed` to resume from the last checkpoint, up to 3 times. Exit 0 (done), 2 (bad arguments or config), 3 (`--ci` score below the threshold) and 4 (a `--sites` site failed) end the run; a `--sites` batch is never restarted (`lib/exit-codes.ts`).
+If the process crashes (exit 1, a signal, out of memory), `start.ts` restarts it with `--proceed` to resume from the last checkpoint, up to 3 times. Exit 0 (done), 2 (bad arguments or config), 3 (`--ci` score below the threshold), 4 (a `--sites` site failed) and 130 (an interrupt, Ctrl-C; resume it by hand with `--proceed`) end the run; a `--sites` batch is never restarted (`lib/exit-codes.ts`).
 
 ### Retry Logic
 

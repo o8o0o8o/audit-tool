@@ -42,18 +42,30 @@ import { PresetError, applyPresetRunOptions, resolvePreset, type ResolvedPreset 
 
 // Graceful Ctrl+C handler - save progress before exiting
 let _seoInstance: SEOData | null = null;
-process.on('SIGINT', () => {
+let _interrupted = false;
+process.on('SIGINT', async () => {
+  if (_interrupted) process.exit(EXIT_CODES.INTERRUPTED); // a second Ctrl+C ends at once
+  _interrupted = true;
   console.log('\n\n⚠️  Audit interrupted (Ctrl+C)');
   if (_seoInstance) {
+    console.log('Saving progress before exit...');
+    const SAVE_TIMEOUT_MS = 10_000;
+    let timer: NodeJS.Timeout | undefined;
     try {
-      console.log('Saving progress before exit...');
-      void _seoInstance.saveData();
-      console.log('Progress saved. Resume with --proceed flag.');
+      const saved = await Promise.race([
+        _seoInstance.saveData().then(() => true),
+        new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), SAVE_TIMEOUT_MS); }),
+      ]);
+      console.log(saved
+        ? 'Progress saved. Resume with --proceed flag.'
+        : `Progress was not saved within ${SAVE_TIMEOUT_MS / 1000}s; --proceed resumes from the last checkpoint.`);
     } catch (e: unknown) {
       console.error('Could not save progress:', (e as Error).message);
+    } finally {
+      clearTimeout(timer);
     }
   }
-  process.exit(130);
+  process.exit(EXIT_CODES.INTERRUPTED);
 });
 
 // Global error handlers for unhandled rejections and uncaught exceptions

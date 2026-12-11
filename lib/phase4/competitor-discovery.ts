@@ -10,7 +10,7 @@
 import { CONTENT_RESEARCH } from '../constants';
 import { validateURL, isFetchAllowed } from '../../validators';
 import { callLlmText, extractJson } from './llm-client';
-import { normaliseOrigin } from './competitor-crawl';
+import { normaliseOrigin, uniqueCompetitorOrigins } from './competitor-crawl';
 
 export interface ProductSummary {
   origin: string;
@@ -44,27 +44,18 @@ function buildUserPrompt(s: ProductSummary): string {
 
 /**
  * Validate and de-duplicate an LLM-supplied competitor list. Anti-hallucination
- * guard: each item must be a parseable, public-host URL; our own host and
- * duplicates are dropped; capped at MAX_COMPETITORS. Pure and exported for
+ * guard: each item must be a parseable, public-host URL; our own site and
+ * duplicates (apex and `www.` count as one) are dropped; capped at MAX_COMPETITORS. Pure and exported for
  * tests. Non-string / unparseable / private items are silently dropped.
  */
 export function filterValidCompetitors(items: unknown[], ourHost: string): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (const item of items) {
-    if (typeof item !== 'string') continue;
+  const valid = items.filter((item): item is string => {
+    if (typeof item !== 'string') return false;
     const origin = normaliseOrigin(item);
-    if (!origin) continue;
-    if (!validateURL(origin).valid) continue;
-    if (!isFetchAllowed(origin).allowed) continue;
-    const host = new URL(origin).host;
-    if (host === ourHost) continue; // never "compete" against ourselves
-    if (seen.has(host)) continue;
-    seen.add(host);
-    out.push(origin);
-    if (out.length >= CONTENT_RESEARCH.MAX_COMPETITORS) break;
-  }
-  return out;
+    return !!origin && validateURL(origin).valid && isFetchAllowed(origin).allowed;
+  });
+  // Same dedupe as a user-supplied list: apex and `www.` are one site, never our own.
+  return uniqueCompetitorOrigins(valid, ourHost, CONTENT_RESEARCH.MAX_COMPETITORS);
 }
 
 /**

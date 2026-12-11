@@ -2069,8 +2069,10 @@ export interface CrawlerCallbacks {
 
 /** Fetch outcome for a site-level text file (security.txt, ads.txt, app-ads.txt). */
 export interface SiteTextFileInfo {
-  /** true = served, false = absent, undefined = network error (state unknown) */
+  /** true = served, false = absent, undefined = not checked (network or server error, or blocked) */
   found: boolean | undefined;
+  /** Why the fetch was blocked (refusal or bot challenge), when that is why `found` is undefined. */
+  blocked?: string;
   url?: string;
   invalidLines?: number;
 }

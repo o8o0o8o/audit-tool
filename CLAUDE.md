@@ -100,9 +100,9 @@ Centralized CLI argument parsing. ~40 flags total — see `lib/args-parser.ts` (
 - `--save-html` - Save HTML snapshots
 - `--screenshots` - Capture page screenshots
 - `--concurrency=<n>` - Parallel crawling (1-20, default: 5)
-- `--verify` - Phase 3 live verification (see Phase 3 above)
+- `--verify` - Phase 3 live verification (see Phase 3 above). A re-fetch the site refuses (401/403/429/999) or answers with a bot challenge is never evidence: the finding stays unverified (`blocked`), never confirmed or refuted. A re-fetch that answers an error status (5xx, or 404/410: the page is gone) leaves page-level findings unverified (`unreachable`)
 - `--llm` - run all optional LLM passes (section narrative, emergent-bug findings, source-repo reasoning, finding-revalidation; also Phase 4 competitor discovery + content-plan synthesis)
-- `--content-research` - Phase 4 competitive content research (opt-in; see Phase 4 below)
+- `--content-research` - Phase 4 competitive content research (opt-in; see Phase 4 below). Competitor pages that answer non-2xx or a bot challenge are skipped; apex and `www.` are one competitor, and the audited site is never its own competitor
 - `--competitors=<csv|file>` - competitor hosts for `--content-research` (optional; LLM discovers when omitted; also `competitors: []` in `.seoauditrc`)
 - `--phase2` / `--no-phase2` - curated Phase 2 report, Markdown + HTML (on by default)
 - `--pdf` - print PDFs of the Phase 2/3/4 reports (off by default; also `pdf: true` in `.seoauditrc`). `scripts/render-pdf.ts <run dir> --kind=…` prints one for a finished run
@@ -501,7 +501,7 @@ audit-results/
 
 - security.txt: missing (LOW); no `Contact` (MEDIUM); `Expires` missing, unparseable or past (MEDIUM); `Expires` more than a year ahead (LOW); not `text/plain` (LOW); only at legacy `/security.txt` (LOW). PGP cleartext-signed files are unwrapped (signature not verified)
 - ads.txt / app-ads.txt: invalid record lines (LOW); missing ads.txt (MEDIUM) only when a crawled page has a detected ad network (decided post-crawl; refetched on resume from an older checkpoint)
-- An HTML / soft-404 response or a redirect to another host (apex ↔ `www.` counts as same host) counts as a missing file; network errors give no finding
+- An HTML / soft-404 response or a redirect to another host (apex ↔ `www.` counts as same host) counts as a missing file; network errors, 5xx answers and a refused (401/403/429) or bot-challenged request give no finding; the Domain & Exposure table shows such a file as "Not checked" ("Not checked (blocked)" for a refusal or challenge; ads.txt / app-ads.txt only when a crawled page has a detected ad network). These rows never make the scan partial: only a site probe in `REFUSABLE_PROBE_IDS` that marked itself `blocked` does (`countRefusedProbes`, `lib/model/scan-quality.ts`). When `/.well-known/security.txt` is not readable the legacy `/security.txt` is still tried. Fetched with a browser user agent, redirects checked hop by hop
 
 ### Domain & Exposure Issues
 

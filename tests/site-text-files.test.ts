@@ -13,19 +13,23 @@ const ORIGIN = 'https://example.com';
 const NOW = new Date('2026-11-12T00:00:00Z');
 const realFetch = globalThis.fetch;
 
+/** `url`: the request redirects there (one 301 hop), where the same body is served. */
 type Route = { status?: number; body?: string; type?: string; url?: string } | 'error';
 
 function stubFetch(routes: Record<string, Route>): void {
+  const served = new Map<string, Route>();
+  for (const [url, r] of Object.entries(routes)) {
+    if (r !== 'error' && r.url && r.url !== url) served.set(r.url, { ...r, url: undefined });
+  }
   globalThis.fetch = (async (input: string | URL | Request) => {
     const url = String(input);
-    const r = routes[url] ?? { status: 404, body: 'nope', type: 'text/plain' };
+    const r = routes[url] ?? served.get(url) ?? { status: 404, body: 'nope', type: 'text/plain' };
     if (r === 'error') throw new TypeError('fetch failed');
-    const res = new Response(r.body ?? '', {
+    if (r.url && r.url !== url) return new Response(null, { status: 301, headers: { location: r.url } });
+    return new Response(r.body ?? '', {
       status: r.status ?? 200,
       headers: { 'content-type': r.type ?? 'text/plain; charset=utf-8' },
     });
-    Object.defineProperty(res, 'url', { value: r.url ?? url });
-    return res;
   }) as typeof fetch;
 }
 

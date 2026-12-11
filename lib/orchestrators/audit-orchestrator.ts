@@ -21,7 +21,7 @@ import type {
   SiteTextFilesData,
   FindingKind,
 } from '../types';
-import { SiteTextFilesAnalyzer } from '../analyzers/seo/site-text-files-analyzer';
+import { SiteTextFilesAnalyzer, firstAdNetworkPage } from '../analyzers/seo/site-text-files-analyzer';
 import { evenSample, selectLeadPages, type HomeLink } from '../leads/page-selector';
 import type { LeadScanInfo } from '../leads/types';
 import { keepSinglePageSitemapEntries, MULTI_PAGE_VALIDATORS, type SinglePageInfo } from './single-page';
@@ -1106,7 +1106,7 @@ class AuditOrchestrator {
     saveError: SaveErrorFn,
     siteTextFiles?: SiteTextFilesData,
   ): Promise<void> {
-    const adPage = Object.entries(pages).find(([, p]) => (p.adDensityData?.adNetworks?.length ?? 0) > 0);
+    const adPage = firstAdNetworkPage(pages);
     if (!adPage) return;
     let found = siteTextFiles?.adsTxt?.found;
     if (!siteTextFiles) {

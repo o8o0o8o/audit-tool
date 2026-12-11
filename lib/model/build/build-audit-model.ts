@@ -466,7 +466,8 @@ export function buildAuditModel(input: BuildInput, source?: RunSource): SiteDocu
     : [];
   const gateRuns = gateFiles
     .map((f) => readJson(path.join(gateDir, f)))
-    .filter((l): l is Json => !!l && typeof l.checkedAt === 'string')
+    // A run marked inconclusive (a re-check that could not look) is not a result: never the latest.
+    .filter((l): l is Json => !!l && typeof l.checkedAt === 'string' && !l.inconclusive)
     .map((l) => ({
       runAt: l.rerankedAt ?? l.checkedAt,
       source: input.gateSource ?? ('workflow' as const),

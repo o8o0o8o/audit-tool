@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { and, desc, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Db } from '../../db/client';
-import { auditAttempts, audits, leadFacts, leadGateRuns } from '../../db/schema';
+import { auditAttempts, audits, leadFacts, leadGateRuns, sites } from '../../db/schema';
 import type { FileStore } from '../platform/types';
 import { comparableKey, normalizeRunOptions, profileHash } from '@model/run-options';
 import { factDependsOn } from '@model/vendor-kinds';
@@ -187,12 +187,19 @@ export const GateRunInput = z
 export async function appendGateRun(db: Db, principal: Principal, auditId: string, raw: unknown) {
   requireScope(principal, 'audits:publish');
   const lead = GateRunInput.parse(raw);
+  if ((lead as { inconclusive?: unknown }).inconclusive)
+    throw new CoreError('invalid_input', 'an inconclusive gate run (nothing could be checked) is not a result');
   const [audit] = await db
-    .select({ id: audits.id, owner: audits.createdByClientId })
+    .select({ id: audits.id, owner: audits.createdByClientId, host: sites.host })
     .from(audits)
+    .innerJoin(sites, eq(sites.id, audits.siteId))
     .where(eq(audits.id, z.uuid().parse(auditId)));
   if (!audit) throw new CoreError('not_found', 'audit not found');
   assertOwnImport(principal, audit.owner);
+  // A gate run is a contact with the site's facts for outreach: refused once the domain is
+  // do_not_contact or suppressed, even when the pipeline read its list before the mark.
+  const guard = await checkGuard(db, audit.host);
+  if (!guard.allowed) throw new CoreError('do_not_contact', `${guard.registrableDomain} must not be contacted`);
   const runAt = new Date(lead.rerankedAt ?? lead.checkedAt);
   const [existing] = await db
     .select({ id: leadGateRuns.id })

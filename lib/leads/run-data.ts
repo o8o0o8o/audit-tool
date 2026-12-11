@@ -58,6 +58,8 @@ export interface RunMetadata {
     metrics?: Record<string, RunCruxMetric>;
   } | null;
   leadScan?: LeadScanInfo;
+  /** When the audit ran; `startTime` is kept across a resume. */
+  timing?: { startTime?: string | null } | null;
   passive?: boolean;
   siteChecks?: {
     domain?: string;
@@ -118,4 +120,10 @@ export function okPages(run: RunData): RunPage[] {
 export function formatDateParts(d: DateParts | undefined): string | null {
   if (!d) return null;
   return `${d.year}-${String(d.month).padStart(2, '0')}-${String(d.day).padStart(2, '0')}`;
+}
+
+/** When the scan (or audit) behind a run started, from its metadata; null when it did not record it. */
+export function runScanTime(run: Pick<RunData, 'metadata'>): string | null {
+  const start = run.metadata.timing?.startTime;
+  return typeof start === 'string' && !Number.isNaN(Date.parse(start)) ? start : null;
 }

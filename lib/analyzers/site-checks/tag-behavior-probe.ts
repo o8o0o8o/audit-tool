@@ -21,6 +21,7 @@ import {
   duplicatePageViews,
   type TagRequest,
 } from '../analytics/tag-runtime-analyzer';
+import { collectSameSiteLinks, pickSafeLink } from '../visual/safe-link';
 import { orgDomain, type SiteCheckResult, type SiteProbeResult } from './site-checks-types';
 
 interface ProbeRequest {
@@ -87,6 +88,18 @@ export function spaVerdict(navigatedTo: string, newPageViews: number): Issue[] {
   ];
 }
 
+const FULL_PAGE_LOAD_NOTE = 'link caused a full page load';
+
+/**
+ * Page loads the probe made, read from its check rows: the homepage once when it ran (its rows are
+ * there, also when that load failed), and the link's page when the click was a full load. A lead scan adds them to its total.
+ */
+export function tagProbePageLoads(checks: Array<{ id: string; note?: string | null }>): number {
+  const spa = checks.find((c) => c.id === 'spa-pageview');
+  if (!spa) return 0;
+  return spa.note === FULL_PAGE_LOAD_NOTE ? 2 : 1;
+}
+
 export class TagBehaviorProbe {
   static async probe(
     browser: ProbeBrowser,
@@ -103,7 +116,17 @@ export class TagBehaviorProbe {
         if (/\/g\/collect\b/.test(r.url()))
           hits[`${r.url()}#${Object.keys(hits).length}`] = { postData: r.postData() ?? undefined };
       });
-      await page.goto(homeUrl, { waitUntil: 'load', timeout: 30000 });
+      const loaded = await page.goto(homeUrl, { waitUntil: 'load', timeout: 30000 }).then(
+        () => true,
+        () => false,
+      );
+      if (!loaded) {
+        // Both rows are written all the same: the load was made, and a lead scan counts it.
+        const note = 'the homepage did not load';
+        checks.push({ id: 'ga4-linker', label: 'Cross-domain linker', status: 'skipped', note });
+        checks.push({ id: 'spa-pageview', label: 'SPA page views', status: 'skipped', note });
+        return { issues, checks };
+      }
       // gtag batches repeat hits to the same property for ~5 s, so a duplicate
       // page_view from a second config call only shows up this late.
       await page.waitForTimeout(6000);
@@ -173,7 +196,7 @@ export class TagBehaviorProbe {
       }
 
       // SPA virtual page views
-      const target = await page.evaluate(() => {
+      const spaApp = await page.evaluate(() => {
         const w = window as unknown as Record<string, unknown>;
         const spa = !!(
           w.__NEXT_DATA__ ||
@@ -182,24 +205,26 @@ export class TagBehaviorProbe {
           w.___gatsby ||
           document.querySelector('[data-reactroot], #__next, #___gatsby, [ng-version], #app[data-v-app]')
         );
-        if (!spa) return null;
-        w.__seoAuditMarker = 1;
-        const here = location.href.split('#')[0];
-        const a = Array.from(document.querySelectorAll('a[href]')).find((el) => {
-          const link = el as HTMLAnchorElement;
-          return (
-            link.origin === location.origin &&
-            link.href.split('#')[0] !== here &&
-            !link.target &&
-            !link.hasAttribute('download')
-          );
-        }) as HTMLAnchorElement | undefined;
-        if (!a) return null;
-        a.click();
-        return a.href;
+        return spa;
       }, undefined);
+      // A header or navigation link first, and never one that signs out, fills a cart or deletes.
+      const pick = spaApp ? pickSafeLink(await page.evaluate(collectSameSiteLinks, undefined)) : null;
+      const target = pick
+        ? await page.evaluate((index: number) => {
+            const a = document.querySelector<HTMLAnchorElement>(`[data-audit-link="${index}"]`);
+            if (!a) return null;
+            (window as unknown as Record<string, unknown>).__seoAuditMarker = 1;
+            a.click();
+            return a.href;
+          }, pick.index)
+        : null;
       if (!target) {
-        checks.push({ id: 'spa-pageview', label: 'SPA page views', status: 'skipped', note: 'not a single-page app' });
+        checks.push({
+          id: 'spa-pageview',
+          label: 'SPA page views',
+          status: 'skipped',
+          note: spaApp ? 'no same-site link that is safe to click' : 'not a single-page app',
+        });
       } else {
         const before = Object.keys(hits).length;
         await page.waitForTimeout(3000);
@@ -211,7 +236,7 @@ export class TagBehaviorProbe {
             id: 'spa-pageview',
             label: 'SPA page views',
             status: 'skipped',
-            note: 'link caused a full page load',
+            note: FULL_PAGE_LOAD_NOTE,
           });
         } else {
           const after = Object.fromEntries(Object.entries(hits).slice(before));

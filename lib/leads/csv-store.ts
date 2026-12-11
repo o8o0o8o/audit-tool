@@ -25,16 +25,34 @@ export type CompanyRecord = Record<string, string>;
 
 export interface CompaniesTable {
   header: string[];
-  /** Data rows, each padded to the header length. */
+  /** Data rows, each padded to the header length; a blank line of the file is an empty array. */
   rows: string[][];
   eol: '\n' | '\r\n';
+  /** The file started with a byte-order mark; it is written back. */
+  bom?: boolean;
 }
 
-export function parseCsv(text: string): string[][] {
+export interface CsvParse {
+  rows: string[][];
+  /** 1-based line on which each row starts. */
+  lines: number[];
+  /** The text ended inside a quoted field: everything after the opening quote was swallowed. */
+  unterminated: boolean;
+}
+
+/**
+ * RFC 4180: a quote opens a quoted field only at the start of a field; inside one, `""` is a quote.
+ * A quote anywhere else is an ordinary character (`12" screens`), so it cannot swallow the rows after it.
+ */
+export function parseCsvDetailed(text: string): CsvParse {
   const rows: string[][] = [];
+  const lines: number[] = [];
   let row: string[] = [];
   let field = '';
   let quoted = false;
+  let fieldStart = true;
+  let line = 1;
+  let rowLine = 1;
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
     if (quoted) {
@@ -42,53 +60,94 @@ export function parseCsv(text: string): string[][] {
         field += '"';
         i++;
       } else if (c === '"') quoted = false;
-      else field += c;
-    } else if (c === '"') quoted = true;
-    else if (c === ',') {
+      else {
+        if (c === '\n' || (c === '\r' && text[i + 1] !== '\n')) line++;
+        field += c;
+      }
+    } else if (c === '"' && fieldStart) {
+      quoted = true;
+      fieldStart = false;
+    } else if (c === ',') {
       row.push(field);
       field = '';
+      fieldStart = true;
     } else if (c === '\n' || c === '\r') {
       if (c === '\r' && text[i + 1] === '\n') i++;
       row.push(field);
       rows.push(row);
+      lines.push(rowLine);
       row = [];
       field = '';
-    } else field += c;
+      fieldStart = true;
+      rowLine = ++line;
+    } else {
+      field += c;
+      fieldStart = false;
+    }
   }
-  if (field || row.length) {
+  if (field || row.length || quoted) {
     row.push(field);
     rows.push(row);
+    lines.push(rowLine);
   }
-  return rows;
+  return { rows, lines, unterminated: quoted };
+}
+
+export function parseCsv(text: string): string[][] {
+  return parseCsvDetailed(text).rows;
 }
 
 const escapeField = (v: string) => (/[",\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
 
+/** An empty array is written as a blank line. */
 export function serializeCsv(rows: string[][], eol: string = '\n'): string {
   return rows.map((r) => r.map(escapeField).join(',')).join(eol) + eol;
 }
 
-export function parseTable(text: string): CompaniesTable {
-  const all = parseCsv(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
-  const header = all[0] ?? [];
-  const rows = all.slice(1).map((r) => {
+const isBlankLine = (r: string[]) => r.length === 0 || (r.length === 1 && r[0] === '');
+
+/**
+ * Reads the table and refuses one whose shape shows it was not read as written: a quote left open
+ * at the end, or a row with more or fewer cells than the header. Reading such a file could hide rows
+ * (a do_not_contact row among them) and writing it back would lose them, so both stop here.
+ */
+export function parseTable(text: string, source = 'CSV'): CompaniesTable {
+  const bom = text.charCodeAt(0) === 0xfeff;
+  const parsed = parseCsvDetailed(bom ? text.slice(1) : text);
+  const header = parsed.rows[0] ?? [];
+  const problems: string[] = [];
+  if (parsed.unterminated) {
+    problems.push(`a quoted field opened on line ${parsed.lines[parsed.lines.length - 1]} is never closed`);
+  }
+  const rows = parsed.rows.slice(1).map((r, i) => {
+    if (isBlankLine(r)) return [];
+    if (r.length !== header.length && problems.length < 5) {
+      problems.push(`line ${parsed.lines[i + 1]} has ${r.length} cells, the header ${header.length}`);
+    }
     const padded = r.slice();
     while (padded.length < header.length) padded.push('');
     return padded;
   });
-  return { header, rows, eol: text.includes('\r\n') ? '\r\n' : '\n' };
+  if (problems.length) {
+    throw new Error(
+      `${source} cannot be read safely (${problems.join('; ')}). Fix the file by hand; nothing was written.`,
+    );
+  }
+  return { header, rows, eol: text.includes('\r\n') ? '\r\n' : '\n', bom };
 }
 
 export function readTable(csvPath: string = DEFAULT_COMPANIES_CSV): CompaniesTable {
-  return parseTable(fs.readFileSync(csvPath, 'utf8'));
+  return parseTable(fs.readFileSync(csvPath, 'utf8'), csvPath);
 }
 
 export function toRecords(table: CompaniesTable): CompanyRecord[] {
-  return table.rows.map((row) => {
-    const record: CompanyRecord = {};
-    table.header.forEach((name, i) => (record[name] = row[i] ?? ''));
-    return record;
-  });
+  return table.rows
+    .filter((row) => row.length)
+    .map((row) => {
+      const record: CompanyRecord = {};
+      table.header.forEach((name, i) => (record[name] = row[i] ?? ''));
+      return record;
+    });
 }
 
 export function readCompanies(csvPath: string = DEFAULT_COMPANIES_CSV): CompanyRecord[] {
@@ -114,9 +173,45 @@ export function originOf(website: string): string {
 
 export const isDoNotContact = (record: CompanyRecord): boolean => record.stage?.trim() === DO_NOT_CONTACT;
 
-/** Rows a pipeline command may act on: they have a website and are not marked do-not-contact. */
+/**
+ * Domains with at least one row marked do_not_contact. The mark belongs to the company, not to the
+ * row: a second row for the same domain (another spelling of the website) is off limits too.
+ */
+export function doNotContactDomains(records: CompanyRecord[]): Set<string> {
+  const out = new Set<string>();
+  for (const r of records) if (r[KEY_COLUMN]?.trim() && isDoNotContact(r)) out.add(domainOf(r[KEY_COLUMN]));
+  return out;
+}
+
+/** The rows whose website normalises to this domain, in file order. */
+export function rowsOfDomain(records: CompanyRecord[], domain: string): CompanyRecord[] {
+  const want = domainOf(domain);
+  return records.filter((r) => r[KEY_COLUMN]?.trim() && domainOf(r[KEY_COLUMN]) === want);
+}
+
+/**
+ * Rows a pipeline command may act on: they have a website, and no row of their domain is marked
+ * do-not-contact. Pass the whole list: a single row cannot show that another row of its domain is marked.
+ */
 export function actionable(records: CompanyRecord[]): CompanyRecord[] {
-  return records.filter((r) => r[KEY_COLUMN]?.trim() && !isDoNotContact(r));
+  const blocked = doNotContactDomains(records);
+  return records.filter((r) => r[KEY_COLUMN]?.trim() && !blocked.has(domainOf(r[KEY_COLUMN])));
+}
+
+/**
+ * The row a one-domain command (`approve`, `mark`, `disclosed`…) acts on: the first row of the
+ * domain, refused when any row of the domain is marked do-not-contact.
+ */
+export function findProspect(
+  records: CompanyRecord[],
+  domain: string | undefined,
+): { record: CompanyRecord; rows: CompanyRecord[] } | { error: string } {
+  if (!domain?.trim()) return { error: 'A domain is required.' };
+  const rows = rowsOfDomain(records, domain);
+  if (!rows.length) return { error: `No row for ${domain}` };
+  if (rows.some(isDoNotContact))
+    return { error: `${domainOf(domain)} is marked do_not_contact; nothing is done for it.` };
+  return { record: rows[0]!, rows };
 }
 
 export interface RowUpdate {
@@ -124,21 +219,37 @@ export interface RowUpdate {
   values: Record<string, string>;
 }
 
+/**
+ * Applies the updates to a table read from disk under the lock. A row marked do_not_contact, or any
+ * row of a domain that has such a row, is not written at all (no column, not only `stage`): the mark
+ * may have been set by hand or by another command after the caller read the list. The one write
+ * such a domain still takes is the mark itself, so `mark <domain> do_not_contact` reaches every row.
+ */
 export function applyUpdates(
   table: CompaniesTable,
   updates: RowUpdate[],
-): { table: CompaniesTable; missing: string[] } {
+): { table: CompaniesTable; missing: string[]; refused: string[] } {
   const header = table.header.slice();
   const rows = table.rows.map((r) => r.slice());
   const keyIndex = header.indexOf(KEY_COLUMN);
   if (keyIndex < 0) throw new Error(`CSV has no "${KEY_COLUMN}" column`);
-  const stageIndex = header.indexOf('stage');
+  let stageIndex = header.indexOf('stage');
   const missing: string[] = [];
+  const refused: string[] = [];
+  const domainOfRow = (r: string[]) => domainOf(r[keyIndex] ?? '');
+  const isMarked = (r: string[]) => stageIndex >= 0 && r[stageIndex]?.trim() === DO_NOT_CONTACT;
+  const blocked = new Set(rows.filter((r) => r[keyIndex]?.trim() && isMarked(r)).map(domainOfRow));
 
   for (const update of updates) {
-    const targets = rows.filter((r) => r[keyIndex] === update.website);
-    if (!targets.length) {
+    const matching = rows.filter((r) => r.length && r[keyIndex] === update.website);
+    if (!matching.length) {
       missing.push(update.website);
+      continue;
+    }
+    const marks = update.values.stage?.trim() === DO_NOT_CONTACT;
+    const targets = matching.filter((r) => !isMarked(r) && (marks || !blocked.has(domainOfRow(r))));
+    if (!targets.length) {
+      refused.push(update.website);
       continue;
     }
     for (const [column, value] of Object.entries(update.values)) {
@@ -146,16 +257,14 @@ export function applyUpdates(
       if (index < 0) {
         header.push(column);
         index = header.length - 1;
-        for (const r of rows) r.push('');
+        if (column === 'stage') stageIndex = index;
+        for (const r of rows) if (r.length) r.push(''); // a blank line stays blank
       }
-      for (const row of targets) {
-        // do_not_contact is permanent: nothing but an explicit hand edit of the CSV may change it.
-        if (column === 'stage' && stageIndex >= 0 && row[stageIndex]?.trim() === DO_NOT_CONTACT) continue;
-        row[index] = value;
-      }
+      for (const row of targets) row[index] = value;
     }
+    if (marks) for (const row of targets) blocked.add(domainOfRow(row));
   }
-  return { table: { header, rows, eol: table.eol }, missing };
+  return { table: { header, rows, eol: table.eol, bom: table.bom }, missing, refused };
 }
 
 const LOCK_WAIT_MS = 15_000;
@@ -213,10 +322,23 @@ export function withFileLock<T>(file: string, fn: () => T): T {
   }
 }
 
+/**
+ * Writes a temp file next to the target and renames it over the target (atomic on one filesystem),
+ * so a crash mid-write leaves the old file, never half of the new one.
+ */
+export function writeFileAtomic(file: string, data: string): void {
+  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.tmp`);
+  try {
+    fs.writeFileSync(tmp, data);
+    fs.renameSync(tmp, file);
+  } catch (error) {
+    fs.rmSync(tmp, { force: true });
+    throw error;
+  }
+}
+
 export function writeTableAtomic(csvPath: string, table: CompaniesTable): void {
-  const tmp = path.join(path.dirname(csvPath), `.${path.basename(csvPath)}.${process.pid}.tmp`);
-  fs.writeFileSync(tmp, serializeCsv([table.header, ...table.rows], table.eol));
-  fs.renameSync(tmp, csvPath);
+  writeFileAtomic(csvPath, (table.bom ? '\ufeff' : '') + serializeCsv([table.header, ...table.rows], table.eol));
 }
 
 /**
@@ -224,10 +346,21 @@ export function writeTableAtomic(csvPath: string, table: CompaniesTable): void {
  * moment of the write. Returns the websites that were not found.
  */
 export function updateCompanies(csvPath: string, updates: RowUpdate[]): string[] {
-  if (!updates.length) return [];
+  return writeCompanies(csvPath, updates).missing;
+}
+
+/** Websites an update did not reach: not in the list, or refused (a do_not_contact row or domain). */
+export interface UpdateResult {
+  missing: string[];
+  refused: string[];
+}
+
+/** `updateCompanies`, also returning the websites whose rows refused the write. */
+export function writeCompanies(csvPath: string, updates: RowUpdate[]): UpdateResult {
+  if (!updates.length) return { missing: [], refused: [] };
   return withFileLock(csvPath, () => {
-    const { table, missing } = applyUpdates(readTable(csvPath), updates);
+    const { table, missing, refused } = applyUpdates(readTable(csvPath), updates);
     writeTableAtomic(csvPath, table);
-    return missing;
+    return { missing, refused };
   });
 }

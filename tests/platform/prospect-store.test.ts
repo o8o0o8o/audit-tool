@@ -54,12 +54,13 @@ function fakeApi() {
 async function exercise(store: ProspectStore) {
   await store.load();
   assert.equal(store.records().length, 2);
-  const missing = store.update([
+  const { missing, refused } = store.update([
     { website: 'acme.example', values: { stage: 'selected', scan_note: 'x' } },
     { website: 'nope.example', values: { stage: 'selected' } },
     { website: 'ghost.example', values: { stage: 'selected' } },
   ]);
   assert.deepEqual(missing, ['ghost.example']);
+  assert.deepEqual(refused, ['nope.example']);
   await store.flush();
   const after = store.records();
   assert.equal(after.find((r) => r.website === 'acme.example')!.stage, 'selected');

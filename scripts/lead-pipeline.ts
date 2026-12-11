@@ -48,7 +48,10 @@
  *                 One highlight refused → rejected. --factual: the fact itself is wrong; the finding
  *                 type is suspended until `resume-type <type>`.
  *   recheck <domain>                   Re-run the gate on the day of sending; a fact that no longer
- *                 holds sends the row back for review.
+ *                 holds sends the row back for review. When nothing could be checked the row stays
+ *                 approved and the command exits non-zero.
+ *                 --abandon=teaser_ready|rejected --reason="…"   give up on an approved teaser that
+ *                 cannot be rechecked: back to review, or set aside (nothing is asked of the site)
  *   mark <domain> <stage>              Record an outcome: sent, replied, no_reply, call_booked,
  *                 full_audit, do_not_contact. `sent` needs a recheck made the same day.
  *   precision     Approval rate per finding type, from docs/gtm/review-log.csv.
@@ -81,11 +84,12 @@ import {
   KEY_COLUMN,
   actionable,
   domainOf,
+  findProspect,
   originOf,
   type CompanyRecord,
   type RowUpdate,
 } from '../lib/leads/csv-store';
-import { openProspectStore, type ApiProspectStore } from '../lib/leads/prospect-store';
+import { mayContact, openProspectStore, type ApiProspectStore } from '../lib/leads/prospect-store';
 import { publishGateRun, publishRun } from '../lib/leads/publish';
 import {
   BrowserSession,
@@ -99,8 +103,12 @@ import { defaultDohResolvers } from '../lib/leads/doh';
 import {
   buildLeadFile,
   gateRunStamp,
+  keepGateRun,
   leadDir,
+  readGateRun,
   readLeadFile,
+  recheckVerdict,
+  type RecheckVerdict,
   rewriteLeadFile,
   writeLeadFile,
   type LeadFile,
@@ -114,18 +122,34 @@ import {
   suspendType,
 } from '../lib/leads/review-log';
 import { buildReviewPage, type ReviewCard } from '../lib/leads/review-page';
-import { TEASER_CSS, TeaserError, buildTeaser, loadTeaserConfig } from '../lib/leads/teaser';
+import { TEASER_CSS, TeaserError, buildTeaser, loadTeaserConfig, teaserHighlights } from '../lib/leads/teaser';
 import { renderMarkdownToPdf } from '../lib/reports/pdf-renderer';
 import { pdfRequested } from '../lib/reports/pdf-policy';
 import { LEAD_RESULTS_DIR, stackJsonPath } from '../lib/leads/paths';
 import { chooseScanOrigin } from '../lib/leads/scan-origin';
 import { loadRun } from '../lib/leads/run-data';
-import { GATE_DEFAULTS, rankHighlights, runGate } from '../lib/leads/truth-gate';
+import { GATE_DEFAULTS, rankHighlights, runGate, vitalsHighlightsFrom } from '../lib/leads/truth-gate';
 import { isTeaserReady } from '../lib/leads/fact-weight';
-import type { FingerprintResult } from '../lib/leads/types';
+import type { FingerprintResult, StackProfile } from '../lib/leads/types';
+import type { RunMetadata } from '../lib/leads/run-data';
+import type { Highlight } from '../lib/leads/truth-gate';
+import { CrUXAPI } from '../lib/crawler/crux-api';
+import { loadConfig } from '../lib/config-loader';
 import { readLatestRun, runAuditProcess } from '../lib/leads/run-audit';
 import { DEFAULT_WEIGHTS_PATH, formatReasons, loadWeights, rank, type Ranked } from '../lib/leads/score';
-import { MAX_SCAN_RETRIES, SELECTABLE_STAGES, canMove, isStage, stageOf, stageValues } from '../lib/leads/stages';
+import {
+  ABANDON_TARGETS,
+  GATE_MOVES_STAGES,
+  MAX_SCAN_RETRIES,
+  abandonValues,
+  inconclusiveGateValues,
+  SELECTABLE_STAGES,
+  canMove,
+  isStage,
+  stageOf,
+  stageValues,
+  teaserLocked,
+} from '../lib/leads/stages';
 
 // The same .env that start.ts loads for each scan, so checks here see what the scans will see.
 loadDotEnv(path.join(__dirname, '..'));
@@ -145,12 +169,30 @@ const outDir = option('out') ?? LEAD_RESULTS_DIR;
 const store = openProspectStore({ csvPath, store: option('store') ?? (option('csv') ? 'csv' : null) });
 const readCompanies = (_path: string) => store.records();
 const updateCompanies = (_path: string, updates: RowUpdate[]) => store.update(updates);
+
+/**
+ * A write the command depends on (approve, reject, recheck, mark, disclosed): when a row refused it
+ * (do_not_contact, or marked since it was read) or is gone, say so and exit non-zero instead of
+ * reporting success.
+ */
+function mustUpdate(updates: RowUpdate[]): boolean {
+  const { missing, refused } = updateCompanies(csvPath, updates);
+  if (!missing.length && !refused.length) return true;
+  if (refused.length) console.error(`Not written (do_not_contact): ${refused.map(domainOf).join(', ')}`);
+  if (missing.length) console.error(`Not written (no such row any more): ${missing.join(', ')}`);
+  process.exitCode = 1;
+  return false;
+}
 const api = () => (store.kind === 'api' ? (store as ApiProspectStore) : null);
 
-/** The platform's scan guard (or the CSV's do_not_contact rows), asked before fingerprint and scan. */
-async function guarded(domain: string): Promise<boolean> {
-  const g = await store.guard(domain);
-  if (!g.allowed) console.log(`  ✗ ${domain}: refused by the scan guard (${g.reason ?? 'blocked'}); skipped`);
+/**
+ * Asked right before any request to a site (fingerprint, scan, gate, re-check): the row read again
+ * and still actionable, and the platform's scan guard (or the CSV's do_not_contact rows).
+ */
+async function guarded(website: string): Promise<boolean> {
+  const g = await mayContact(store, website);
+  if (!g.allowed)
+    console.log(`  ✗ ${domainOf(website)}: refused by the scan guard (${g.reason ?? 'blocked'}); skipped`);
   return !g.allowed;
 }
 
@@ -260,8 +302,9 @@ async function fingerprint() {
   const kinds: string[] = [];
   const flush = () => {
     if (!pending.length) return;
-    const missing = updateCompanies(csvPath, pending);
+    const { missing, refused } = updateCompanies(csvPath, pending);
     if (missing.length) console.warn(`  ⚠️  Not found in the CSV any more: ${missing.join(', ')}`);
+    if (refused.length) console.warn(`  ⚠️  Marked do_not_contact meanwhile, not written: ${refused.join(', ')}`);
     pending = [];
   };
   const onSigint = () => {
@@ -273,7 +316,7 @@ async function fingerprint() {
   try {
     await runPool(todo, concurrency, async (record: CompanyRecord) => {
       const website = record[KEY_COLUMN];
-      if (await guarded(domainOf(website))) return;
+      if (await guarded(website)) return;
       const result = await fingerprintSite(website, { readInBrowser });
       const file = stackJsonPath(result.domain, outDir);
       fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -495,6 +538,15 @@ async function scan() {
     const stage = stageOf(r);
     return stage === 'selected' || (retryFailed && stage === 'failed' && attemptsOf(r) <= MAX_SCAN_RETRIES);
   });
+  // A new scan would move an approved (or already emailed) company back to `scanned` and rebuild its teaser.
+  const locked = todo.filter((r) => teaserLocked(stageOf(r)));
+  for (const r of locked) {
+    console.error(
+      `${domainOf(r[KEY_COLUMN])} is ${stageOf(r)}: its teaser was approved, so it is not scanned again. Use \`recheck\` before sending.`,
+    );
+    process.exitCode = 1;
+  }
+  todo = todo.filter((r) => !locked.includes(r));
   todo = todo.slice(0, numberOption('limit', todo.length));
   if (!todo.length) {
     console.log('Nothing to scan. Run `select --top=<n>` first, or use --only=<domain>.');
@@ -522,12 +574,12 @@ async function scan() {
   const outcomes: string[] = [];
   for (const record of todo) {
     // The row may have been marked do_not_contact (or scanned by another run) since the list was read.
-    const fresh = readCompanies(csvPath).find((r) => r[KEY_COLUMN] === record[KEY_COLUMN]);
-    if (!fresh || !actionable([fresh]).length) continue;
+    const fresh = actionable(readCompanies(csvPath)).find((r) => r[KEY_COLUMN] === record[KEY_COLUMN]);
+    if (!fresh) continue;
 
     const website = record[KEY_COLUMN];
     const domain = domainOf(website);
-    if (await guarded(domain)) continue;
+    if (await guarded(website)) continue;
     const { origin, note: originNote } = await scanOrigin(record);
     const startedAt = new Date();
     const logFile = path.join(outDir, domain, 'scan.log');
@@ -573,7 +625,7 @@ async function scan() {
       String(seconds),
       String(summary?.pagesOk ?? 0),
       String(summary?.pagesFailed ?? 0),
-      String(summary?.leadScan?.pagesLoaded ?? ''),
+      String(summary?.leadScan?.pageLoads?.total ?? summary?.leadScan?.pagesLoaded ?? ''),
       String(summary?.leadScan?.requests?.total ?? ''),
       summary ? (summary.hasFieldData ? 'yes' : 'no') : '',
       note,
@@ -616,10 +668,41 @@ function readStack(domain: string): FingerprintResult | null {
   }
 }
 
+function warnDisclosure(lead: LeadFile): void {
+  if (!lead.disclosure.length) return;
+  console.log(
+    `      ⚠️  Security exposure found (${lead.disclosure.map((d) => d.check).join(', ')}): disclose it before any outreach. Row marked disclosed=pending.`,
+  );
+}
+
+/** Data a re-check fetched again, used in place of what the scan and the fingerprint stored. */
+interface GateRefresh {
+  cruxData?: RunMetadata['cruxData'];
+  stack?: StackProfile | null;
+  /**
+   * Says why the finished run concludes nothing (a re-check that could not look), or null. By
+   * default a run whose control could not read the site is inconclusive.
+   */
+  inconclusive?: (lead: LeadFile) => string | null;
+}
+
+/** A gate run that could not read the site at all is not a result. */
+const unreadableSite = (lead: LeadFile): string | null =>
+  lead.control.blocked ? `the site could not be read (${lead.control.note ?? 'the control failed'})` : null;
+
 /** Runs the gate for one row on one run folder, writes lead.json and moves the row's stage. */
-async function gateOne(record: CompanyRecord, runDir: string, useBrowser: boolean): Promise<LeadFile | null> {
-  const website = record[KEY_COLUMN];
+async function gateOne(
+  given: CompanyRecord,
+  runDir: string,
+  useBrowser: boolean,
+  refresh: GateRefresh = {},
+): Promise<LeadFile | null> {
+  const website = given[KEY_COLUMN];
   const domain = domainOf(website);
+  // The gate sends requests to the site: the row is read again and the guard asked first, every time
+  // (a long batch reads the list once; a mark or a suppression may have come since).
+  if (await guarded(website)) return null;
+  const record = actionable(readCompanies(csvPath)).find((r) => r[KEY_COLUMN] === website) ?? given;
   let run;
   try {
     run = loadRun(runDir);
@@ -627,7 +710,8 @@ async function gateOne(record: CompanyRecord, runDir: string, useBrowser: boolea
     console.log(`    ✗ gate: ${(error as Error).message}`);
     return null;
   }
-  const stack = readStack(domain)?.profile ?? null;
+  if (refresh.cruxData !== undefined) run.metadata.cruxData = refresh.cruxData;
+  const stack = refresh.stack !== undefined ? refresh.stack : (readStack(domain)?.profile ?? null);
   // Each gate run keeps its evidence in its own folder, so a later run never overwrites it.
   const runStamp = gateRunStamp(new Date().toISOString());
   const browser = useBrowser
@@ -648,25 +732,43 @@ async function gateOne(record: CompanyRecord, runDir: string, useBrowser: boolea
       stack,
       gate,
       fitScore: record.fit_score ? Number(record.fit_score) : null,
-      scannedAt: record.stage_at ?? null,
       runStamp,
     });
   } finally {
     await browser?.close();
   }
+  const inconclusive = (refresh.inconclusive ?? unreadableSite)(lead);
+  if (inconclusive) lead.inconclusive = inconclusive;
   const file = writeLeadFile(lead);
 
   const stage = stageOf(record);
+  if (inconclusive) {
+    // Kept on disk (with its evidence) and marked, but it moves no fact into the row and is not
+    // published as the prospect's latest lead summary. A batch gate counts the attempt (a site that
+    // keeps refusing us becomes unreadable); a re-check reports its own outcome and counts nothing.
+    // A disclosure comes from the scan data, not from this run, so it is recorded either way.
+    const values = refresh.inconclusive
+      ? lead.disclosure.length && !record.disclosed?.trim()
+        ? { disclosed: 'pending' }
+        : {}
+      : inconclusiveGateValues(record, inconclusive, { disclosure: lead.disclosure.length > 0 });
+    if (Object.keys(values).length) updateCompanies(csvPath, [{ website, values }]);
+    const moved = 'stage' in values ? ` → ${String((values as Record<string, string>).stage)}` : '';
+    console.log(`    gate: inconclusive — ${inconclusive}${moved}`);
+    warnDisclosure(lead);
+    console.log(`      ${file}`);
+    return lead;
+  }
   const next = lead.teaserReady ? 'teaser_ready' : 'no_teaser';
   const values: Record<string, string> = {
     run_dir: runDir,
     gate_at: lead.checkedAt,
     gate_causes: lead.causes.join('; '),
+    gate_attempts: '',
+    gate_note: '',
   };
   // Only rows in the scan part of the lifecycle move; a row already approved or sent keeps its stage.
-  if (
-    ['scanned', 'no_teaser', 'teaser_ready', 'selected', 'failed', 'fingerprinted', 'parked', 'new'].includes(stage)
-  ) {
+  if (GATE_MOVES_STAGES.includes(stage)) {
     Object.assign(values, stageValues(next, new Date()));
   }
   if (lead.disclosure.length && !record.disclosed?.trim()) values.disclosed = 'pending';
@@ -692,13 +794,12 @@ async function gateOne(record: CompanyRecord, runDir: string, useBrowser: boolea
       console.log(`        ${c.rootCause} ${what}`.slice(0, 400));
     }
   }
-  if (lead.disclosure.length) {
-    console.log(
-      `      ⚠️  Security exposure found (${lead.disclosure.map((d) => d.check).join(', ')}): disclose it before any outreach. Row marked disclosed=pending.`,
-    );
-  }
+  warnDisclosure(lead);
   console.log(`      ${file}`);
-  if (lead.teaserReady && !lead.disclosure.length) await writeTeaser(lead);
+  if (teaserLocked(stage)) {
+    // The teaser a reviewer approved is the one that is sent: a later run never rewrites it.
+    if (lead.teaserReady) console.log(`      teaser left as approved (row is ${stage})`);
+  } else if (lead.teaserReady && !lead.disclosure.length) await writeTeaser(lead);
   await publishAfterGate(website, runDir, lead);
   return lead;
 }
@@ -741,17 +842,43 @@ async function writeTeaser(lead: LeadFile): Promise<boolean> {
 
 const positional = (n: number) => argv.filter((a) => !a.startsWith('--'))[n];
 
+/** The first row of a domain; exits when there is none or when any row of the domain is do_not_contact. */
 function findRow(domain: string | undefined): CompanyRecord {
-  const record = domain ? readCompanies(csvPath).find((r) => domainOf(r[KEY_COLUMN]) === domainOf(domain)) : undefined;
-  if (!record) {
-    console.error(domain ? `No row for ${domain} in ${csvPath}` : 'A domain is required.');
+  return findRowWithSiblings(domain).record;
+}
+
+function findRowWithSiblings(domain: string | undefined): { record: CompanyRecord; rows: CompanyRecord[] } {
+  const found = findProspect(readCompanies(csvPath), domain);
+  if ('error' in found) {
+    console.error(found.error.startsWith('No row') ? `${found.error} in ${csvPath}` : found.error);
     process.exit(1);
   }
-  if (!actionable([record]).length) {
-    console.error(`${domainOf(record[KEY_COLUMN])} is marked do_not_contact; nothing is done for it.`);
+  return found;
+}
+
+/** The columns that name an approved gate run: its stamp and its run folder. */
+function approvedRunValues(lead: LeadFile): Record<string, string> {
+  return { approved_run: keepGateRun(lead), approved_run_dir: lead.runDir };
+}
+
+/**
+ * The lead whose teaser the reviewer approved: the gate run recorded at approval (`approved_run`),
+ * in the folder recorded with it (`approved_run_dir`),
+ * kept under lead/gate-runs/. Rows approved before that column existed fall back to lead.json.
+ */
+function approvedLeadOf(record: CompanyRecord): LeadFile {
+  const stamp = record.approved_run?.trim();
+  // The folder is stored with the stamp: a later gate --run or scan may point run_dir elsewhere.
+  const runDir = record.approved_run_dir?.trim() || record.run_dir?.trim();
+  if (stamp && runDir) {
+    const kept = readGateRun(runDir, stamp);
+    if (kept) return kept;
+    console.error(
+      `${domainOf(record[KEY_COLUMN])}: the approved gate run ${stamp} is missing from ${runDir}/lead/gate-runs.`,
+    );
     process.exit(1);
   }
-  return record;
+  return leadOf(record);
 }
 
 function leadOf(record: CompanyRecord): LeadFile {
@@ -776,9 +903,20 @@ async function teaser() {
   }
   for (const record of todo) {
     const domain = domainOf(record[KEY_COLUMN]);
+    const stage = stageOf(record);
     console.log(`\n${domain}`);
     if (record.disclosed === 'pending') {
       console.log('      blocked: a security disclosure is pending for this company.');
+      continue;
+    }
+    if (teaserLocked(stage)) {
+      // The approved text again (for the PDF), never a later run's facts; dated with the last re-check.
+      const approved = approvedLeadOf(record);
+      await writeTeaser({ ...approved, checkedAt: record.rechecked_at?.trim() || approved.checkedAt });
+      continue;
+    }
+    if (stage !== 'teaser_ready') {
+      console.log(`      skipped: the row is ${stage}; only a teaser_ready or approved row has a teaser.`);
       continue;
     }
     await writeTeaser(leadOf(record));
@@ -812,8 +950,15 @@ function approve() {
   }
   const lead = leadOf(record);
   const now = new Date();
+  // The approved run is kept by its stamp and folder: a re-check compares against it, and its teaser is the one sent.
+  if (
+    !mustUpdate([
+      { website: record[KEY_COLUMN], values: { ...stageValues('approved', now), ...approvedRunValues(lead) } },
+    ])
+  )
+    return;
   appendReviewRows(
-    lead.highlights.slice(0, 3).map((h, i) => ({
+    teaserHighlights(lead).map((h, i) => ({
       reviewedAt: now.toISOString(),
       domain,
       highlight: i + 1,
@@ -825,7 +970,6 @@ function approve() {
       fact: h.fact,
     })),
   );
-  updateCompanies(csvPath, [{ website: record[KEY_COLUMN], values: stageValues('approved', now) }]);
   console.log(
     `${domain}: approved. On the day of sending run \`recheck ${domain}\`, then send email.md with teaser.pdf (\`teaser --only=${domain} --pdf\` prints it).`,
   );
@@ -848,6 +992,7 @@ function reject() {
   }
   const factual = flag('factual');
   const now = new Date();
+  if (!mustUpdate([{ website: record[KEY_COLUMN], values: stageValues('rejected', now) }])) return;
   appendReviewRows([
     {
       reviewedAt: now.toISOString(),
@@ -861,7 +1006,6 @@ function reject() {
       fact: highlight.fact,
     },
   ]);
-  updateCompanies(csvPath, [{ website: record[KEY_COLUMN], values: stageValues('rejected', now) }]);
   console.log(`${domain}: highlight ${n} rejected (${reason}).`);
   if (factual) {
     suspendType(highlight.type, domain, reason);
@@ -872,42 +1016,169 @@ function reject() {
 }
 
 async function recheck() {
-  const record = findRow(positional(1));
-  const domain = domainOf(record[KEY_COLUMN]);
+  let record = findRow(positional(1));
+  const website = record[KEY_COLUMN];
+  const domain = domainOf(website);
   if (stageOf(record) !== 'approved') {
     console.error(`${domain} is ${stageOf(record)}; only an approved teaser is rechecked.`);
     process.exit(1);
   }
-  const before = leadOf(record);
-  const shown = before.highlights.slice(0, 3).map((h) => h.rootCause);
+  if (argv.some((a) => a === '--abandon' || a.startsWith('--abandon='))) return abandonRecheck(record);
+  if (await guarded(website)) {
+    process.exitCode = 1;
+    return;
+  }
+  if (!record.approved_run?.trim()) {
+    // Approved before the approved run was recorded: record it now, before a new gate run replaces lead.json.
+    if (!mustUpdate([{ website, values: approvedRunValues(leadOf(record)) }])) return;
+    record = findRow(domain);
+  }
+  const approved = approvedLeadOf(record);
+  const shown = teaserHighlights(approved);
   console.log(`${domain}: checking the ${shown.length} approved point(s) again…`);
-  const after = await gateOne(record, before.runDir, gateBrowserEnabled());
-  const stillTrue = after ? shown.filter((cause) => after.causes.slice(0, 3).includes(cause)) : [];
+  const { refresh, refreshed, failures } = await refreshStoredFacts(website, shown);
+  // A source that did not answer is not evidence that a fact went away: nothing is concluded.
+  if (failures.length) return cannotRecheck(domain, failures);
+  // Judged inside the gate run, so a run that could not look is marked inconclusive before it is
+  // saved, and moves nothing. Speed facts are read for the approved metric from today's CrUX directly:
+  // the gate keeps one per root cause, and another metric that also turned poor would hide it.
+  const judged: { verdict?: RecheckVerdict } = {};
+  const after = await gateOne(record, approved.runDir, gateBrowserEnabled(), {
+    ...refresh,
+    inconclusive: (lead) => {
+      const base = {
+        control: { homepage: lead.control.homepage, randomMissing: lead.control.randomMissing },
+        checkedAt: lead.checkedAt,
+      };
+      const direct = refresh.cruxData ? vitalsHighlightsFrom(refresh.cruxData, base) : [];
+      judged.verdict = recheckVerdict(shown, lead, refreshed, direct);
+      return judged.verdict.outcome === 'not-checked' ? judged.verdict.reasons.join('; ') : null;
+    },
+  });
+  const verdict = judged.verdict ?? recheckVerdict(shown, null, refreshed);
+  if (verdict.outcome === 'not-checked' || !after) return cannotRecheck(domain, verdict.reasons);
   const now = new Date();
-  if (after && stillTrue.length === shown.length && !after.disclosure.length) {
-    updateCompanies(csvPath, [{ website: record[KEY_COLUMN], values: { rechecked_at: now.toISOString() } }]);
+  if (verdict.pass) {
+    // The approved wording, dated with today's check; a speed fact carries today's figure.
+    const sent = new Map(shown.map((h, i) => [h, verdict.send[i] ?? h]));
+    const updated = approved.highlights.some((h) => sent.has(h) && sent.get(h) !== h);
+    const lead: LeadFile = {
+      ...approved,
+      checkedAt: after.checkedAt,
+      highlights: approved.highlights.map((h) => sent.get(h) ?? h),
+    };
+    if (!(await writeTeaser(lead))) return cannotRecheck(domain, ['the teaser could not be rebuilt']);
+    const values: Record<string, string> = { rechecked_at: now.toISOString() };
+    // The text now sent (today's speed figure) becomes the approved run that later re-checks and
+    // `teaser --only` read.
+    if (updated)
+      Object.assign(
+        values,
+        approvedRunValues({ ...lead, runStamp: `${after.runStamp ?? gateRunStamp(after.checkedAt)}-sent` }),
+      );
+    if (!mustUpdate([{ website, values }])) return;
     console.log(
       `\n${domain}: all ${shown.length} point(s) still hold. The teaser carries today's date; send it today, then run \`mark ${domain} sent\`.`,
     );
-  } else {
-    const gone = shown.filter((c) => !stillTrue.includes(c));
-    updateCompanies(csvPath, [
-      { website: record[KEY_COLUMN], values: { ...stageValues('scanned', now), rechecked_at: '' } },
-    ]);
-    // The fresh gate result decides where the row goes next.
-    const row = readCompanies(csvPath).find((r) => r[KEY_COLUMN] === record[KEY_COLUMN]);
-    if (row && after)
-      updateCompanies(csvPath, [
-        { website: record[KEY_COLUMN], values: stageValues(after.teaserReady ? 'teaser_ready' : 'no_teaser', now) },
-      ]);
-    console.log(
-      `\n${domain}: no longer true: ${gone.join(', ') || 'the result changed'}. Do not send. The row needs a new review.`,
-    );
+    return;
   }
+  // A fact was observed changed or gone: the fresh gate result decides where the row goes next,
+  // and its teaser (if any) goes to review.
+  updateCompanies(csvPath, [
+    {
+      website,
+      values: {
+        ...stageValues(after.teaserReady ? 'teaser_ready' : 'no_teaser', now),
+        rechecked_at: '',
+        approved_run: '',
+        approved_run_dir: '',
+      },
+    },
+  ]);
+  if (after.teaserReady && !after.disclosure.length) await writeTeaser(after);
+  console.log(`\n${domain}: ${verdict.reasons.join('; ')}. Do not send. The row needs a new review.`);
+  process.exitCode = 1;
+}
+
+/**
+ * `recheck <domain> --abandon=teaser_ready|rejected --reason="…"`: an approved teaser that cannot be
+ * rechecked (the site keeps refusing us, a source stays down) is moved by the operator back to review
+ * or set aside. Nothing is asked of the site; the reason is kept on the row and printed.
+ */
+function abandonRecheck(record: CompanyRecord): void {
+  const domain = domainOf(record[KEY_COLUMN]);
+  const to = option('abandon') ?? '';
+  const reason = option('reason')?.trim();
+  if (!(ABANDON_TARGETS as readonly string[]).includes(to) || !reason) {
+    console.error(`Usage: recheck <domain> --abandon=<${ABANDON_TARGETS.join('|')}> --reason="…"`);
+    process.exit(1);
+  }
+  const target = to as (typeof ABANDON_TARGETS)[number];
+  if (!mustUpdate([{ website: record[KEY_COLUMN], values: abandonValues(target, reason) }])) return;
+  console.log(
+    `${domain}: approved → ${target} (${reason}). The approved teaser is withdrawn${target === 'teaser_ready' ? '; it is back in review' : ''}.`,
+  );
+}
+
+/** The re-check could not look: say why, exit non-zero, and leave the row approved and as it was. */
+function cannotRecheck(domain: string, reasons: string[]): void {
+  console.error(
+    `\n${domain}: cannot recheck: ${reasons.join('; ')}. The row stays approved and was not changed; do not send today, try again later.`,
+  );
+  process.exitCode = 1;
+}
+
+/** The CrUX key the lead scan uses: CRUX_API_KEY, else the audit config's `apiKeys.crux`. */
+function cruxApiKey(): string | null {
+  if (process.env.CRUX_API_KEY) return process.env.CRUX_API_KEY;
+  const config = loadConfig() as { apiKeys?: { crux?: string | null } };
+  return config.apiKeys?.crux ?? null;
+}
+
+/**
+ * Facts the gate reads from stored data (real-user figures from the scan, versions from the
+ * fingerprint) prove nothing when the same data is read again: a re-check fetches them anew.
+ * CrUX goes to Google; the fingerprint is the homepage and robots.txt, like stage 1. When a source
+ * cannot be read, `failures` says why and the re-check stops without a verdict.
+ */
+async function refreshStoredFacts(
+  website: string,
+  shown: Highlight[],
+): Promise<{ refresh: GateRefresh; refreshed: Set<string>; failures: string[] }> {
+  const refresh: GateRefresh = {};
+  const refreshed = new Set<string>();
+  const failures: string[] = [];
+  const vitals = shown.find((h) => h.type === 'poor-vitals');
+  if (vitals) {
+    const key = cruxApiKey();
+    const origin = new URL(vitals.url).searchParams.get('url') ?? originOf(website);
+    const crux = key ? await CrUXAPI.fetchOriginCrUX(origin, key, 'PHONE').catch(() => null) : null;
+    if (crux) {
+      refresh.cruxData = crux as RunMetadata['cruxData'];
+      refreshed.add('poor-vitals');
+    } else {
+      failures.push(
+        key
+          ? 'the Chrome UX Report gave no real-user data for the site'
+          : 'no CrUX API key (CRUX_API_KEY or apiKeys.crux in the audit config) to fetch real-user data again',
+      );
+    }
+  }
+  if (shown.some((h) => h.type === 'end-of-life')) {
+    const fp = await fingerprintSite(website).catch(() => null);
+    if (fp && !fp.unreadableReason) {
+      refresh.stack = fp.profile;
+      refreshed.add('end-of-life');
+    } else
+      failures.push(
+        `the homepage could not be read for the software versions (${fp?.unreadableReason ?? 'no answer'})`,
+      );
+  }
+  return { refresh, refreshed, failures };
 }
 
 function mark() {
-  const record = findRow(positional(1));
+  const { record, rows } = findRowWithSiblings(positional(1));
   const domain = domainOf(record[KEY_COLUMN]);
   const to = positional(2) ?? '';
   const allowed = ['sent', 'replied', 'no_reply', 'call_booked', 'full_audit', 'do_not_contact'];
@@ -929,7 +1200,10 @@ function mark() {
       process.exit(1);
     }
   }
-  updateCompanies(csvPath, [{ website: record[KEY_COLUMN], values: stageValues(to, new Date()) }]);
+  // do_not_contact is about the company: every row of the domain gets it, whatever its spelling.
+  const targets = to === 'do_not_contact' ? rows : [record];
+  const now = new Date();
+  if (!mustUpdate(targets.map((r) => ({ website: r[KEY_COLUMN], values: stageValues(to, now) })))) return;
   console.log(`${domain}: ${from} → ${to}${to === 'do_not_contact' ? ' (permanent)' : ''}`);
 }
 
@@ -972,12 +1246,19 @@ async function gate() {
   for (const [i, record] of todo.entries()) {
     const runDir = explicitRun ?? record.run_dir?.trim();
     console.log(`\n[${i + 1}/${todo.length}] ${domainOf(record[KEY_COLUMN])}`);
+    if (explicitRun && teaserLocked(stageOf(record))) {
+      console.error(
+        `    ✗ the row is ${stageOf(record)}: its approved teaser belongs to its own run. Use \`recheck\` (approved) or leave it; --run is refused.`,
+      );
+      process.exitCode = 1;
+      continue;
+    }
     if (!runDir) {
       console.log('    ✗ no run folder on the row; scan it first or pass --run=<dir>');
       continue;
     }
     const lead = await gateOne(record, runDir, gateBrowserEnabled());
-    if (lead) results.push(lead.teaserReady ? 'teaser_ready' : 'no_teaser');
+    if (lead) results.push(lead.inconclusive ? 'inconclusive' : lead.teaserReady ? 'teaser_ready' : 'no_teaser');
   }
   if (results.length > 1) {
     printTable(
@@ -1006,8 +1287,16 @@ async function rerank() {
   const moved: string[] = [];
   for (const record of rows) {
     const domain = domainOf(record[KEY_COLUMN]);
+    if (teaserLocked(stageOf(record))) {
+      console.log(`${domain}: ${stageOf(record)}; its approved facts and teaser are left as they are.`);
+      continue;
+    }
     const lead = record.run_dir?.trim() ? readLeadFile(record.run_dir.trim()) : null;
     if (!lead) continue;
+    if (lead.inconclusive) {
+      console.log(`${domain}: the latest gate run was inconclusive (${lead.inconclusive}); gate it again first.`);
+      continue;
+    }
     const before = lead.highlights.map((h) => `${h.rootCause}:${h.weight ?? ''}`).join('|');
     lead.highlights = rankHighlights(lead.highlights);
     lead.causes = lead.highlights.map((h) => h.rootCause);
@@ -1057,15 +1346,13 @@ async function rerank() {
 }
 
 function disclosed() {
-  const domain = argv.filter((a) => !a.startsWith('--'))[1];
-  const record = domain ? readCompanies(csvPath).find((r) => domainOf(r[KEY_COLUMN]) === domainOf(domain)) : null;
-  if (!record) {
+  if (!positional(1)) {
     console.error('Usage: lead-pipeline.ts disclosed <domain>');
     process.exit(1);
   }
-  updateCompanies(csvPath, [
-    { website: record[KEY_COLUMN], values: { disclosed: new Date().toISOString().slice(0, 10) } },
-  ]);
+  const record = findRow(positional(1));
+  if (!mustUpdate([{ website: record[KEY_COLUMN], values: { disclosed: new Date().toISOString().slice(0, 10) } }]))
+    return;
   console.log(`${domainOf(record[KEY_COLUMN])}: disclosure recorded as sent today. Outreach is no longer blocked.`);
 }
 
@@ -1077,6 +1364,15 @@ async function main() {
   }
   // These read only the review log: they need no prospect list, so they also work with the platform down.
   if (command === 'precision' || command === 'resume-type') return run();
+  if (['scan', 'gate', 'recheck'].includes(command)) {
+    // Fails closed before any site is touched: an unreadable suspension file is not "nothing suspended".
+    try {
+      readSuspended();
+    } catch (error) {
+      console.error((error as Error).message);
+      process.exit(1);
+    }
+  }
   try {
     await store.load();
   } catch (error) {

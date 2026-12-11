@@ -43,6 +43,7 @@ import {
   TEMPLATE_CODE,
   buildCandidates,
   findingsNotOnAllowlist,
+  vitalsCandidates,
   type AnalyticsGapCandidate,
   type BlockedByPolicyCandidate,
   type BrokenImageCandidate,
@@ -302,6 +303,8 @@ export interface Highlight {
     source?: string;
     /** What the gate saw while it checked this fact, in the order it happened. */
     observations?: Observation[];
+    /** Real-user speed facts: the Core Web Vital the fact is about. */
+    metric?: 'LCP' | 'INP' | 'CLS';
   };
   gate: 'pass';
   /** How much the fact weighs as a reason to hire developers (`fact-weight.ts`). Set once facts are grouped. */
@@ -314,6 +317,7 @@ export interface DroppedCandidate {
     | 'not-on-allowlist'
     | 'control-failed'
     | 'blocked'
+    | 'no-answer'
     | 'second-method-disagrees'
     | 'no-second-method-available'
     | 'not-well-inside-poor-band'
@@ -349,6 +353,25 @@ export interface GateResult {
 }
 
 const GONE = (status: number | null | undefined) => status === 404 || status === 410;
+
+const REFUSED = (status: number | null | undefined) => status === 401 || status === 403 || status === 429;
+
+/**
+ * Why a "is it gone?" re-check that did not see 404/410 dropped the fact. Only an answer that shows
+ * the address works (2xx, 3xx, another 4xx) disagrees; a refusal is `blocked`, and no response, no
+ * status or a server error is `no-answer`. A re-check treats the last two as "not checked".
+ */
+function goneCheckDrop(status: number | null | undefined): DroppedCandidate['reason'] {
+  if (status === null || status === undefined || status >= 500) return 'no-answer';
+  return REFUSED(status) ? 'blocked' : 'second-method-disagrees';
+}
+
+/**
+ * Why a browser visit that should have loaded the page did not: a refusal is `blocked`, no response
+ * or a server error is `no-answer`, and an answer that shows the page gone or moved (404, 410,
+ * another status) disagrees: the page the fact is about is not there any more.
+ */
+const visitDrop = goneCheckDrop;
 
 const pathOf = (url: string) => {
   try {
@@ -474,7 +497,7 @@ async function checkDeadLink(c: DeadLinkCandidate, ctx: CheckContext): Promise<H
     if (GONE(c.crawledStatus)) {
       ctx.dropped.push({
         type: c.type,
-        reason: plain && [401, 403, 429].includes(plain.status) ? 'blocked' : 'second-method-disagrees',
+        reason: goneCheckDrop(plain?.status),
         rootCause: c.rootCause,
         detail: `${c.target}: crawl saw ${c.crawledStatus}, plain GET saw ${plain?.status ?? 'no answer'}`,
       });
@@ -504,7 +527,7 @@ async function checkDeadLink(c: DeadLinkCandidate, ctx: CheckContext): Promise<H
   if (!clicked || !GONE(clicked.status)) {
     ctx.dropped.push({
       type: c.type,
-      reason: 'second-method-disagrees',
+      reason: goneCheckDrop(clicked?.status),
       rootCause: c.rootCause,
       detail: `${c.target}: plain GET saw ${plain.status}, the browser saw ${clicked?.status ?? 'no answer'}`,
     });
@@ -910,16 +933,30 @@ async function checkMissingPageStatus(c: MissingPageStatusCandidate, ctx: CheckC
  * the "poor" band, and only origin-level phone data counts.
  */
 function checkVitals(c: VitalsCandidate, ctx: CheckContext): Highlight | null {
-  const threshold = POOR_THRESHOLD[c.metric];
-  if (c.formFactor !== 'PHONE' || c.p75 < threshold * (1 + ctx.options.vitalsMargin)) {
+  const highlight = vitalsHighlight(c, ctx.options.vitalsMargin, evidenceBase(ctx));
+  if (!highlight) {
+    const threshold = POOR_THRESHOLD[c.metric];
     ctx.dropped.push({
       type: c.type,
       reason: 'not-well-inside-poor-band',
       rootCause: c.rootCause,
       detail: `${c.metric} p75 ${c.p75} (${c.formFactor}); needs ${threshold * (1 + ctx.options.vitalsMargin)} or more on phones`,
     });
-    return null;
   }
+  return highlight;
+}
+
+/**
+ * The real-user speed fact for one candidate, in the gate's fixed wording, or null when the value is
+ * not well inside the poor band on phones. The metric is kept in the evidence.
+ */
+export function vitalsHighlight(
+  c: VitalsCandidate,
+  margin: number,
+  base: Pick<Highlight['evidence'], 'control' | 'checkedAt'>,
+): Highlight | null {
+  const threshold = POOR_THRESHOLD[c.metric];
+  if (c.formFactor !== 'PHONE' || c.p75 < threshold * (1 + margin)) return null;
   const fact =
     c.metric === 'LCP'
       ? `For real visitors on phones the main content takes ${(c.p75 / 1000).toFixed(1)} s to appear at the 75th percentile (Google rates anything above 4.0 s as poor)`
@@ -934,12 +971,29 @@ function checkVitals(c: VitalsCandidate, ctx: CheckContext): Highlight | null {
     url: `https://pagespeed.web.dev/analysis?url=${encodeURIComponent(c.origin)}&form_factor=mobile`,
     evidence: {
       value: c.p75,
+      metric: c.metric,
       methods: ['chrome-ux-report'],
       source: `Chrome UX Report, origin level, phones${c.periodEnd ? `, 28 days to ${c.periodEnd}` : ''}`,
-      ...evidenceBase(ctx),
+      ...base,
     },
     gate: 'pass',
   };
+}
+
+/**
+ * Today's speed fact for each metric, from freshly fetched CrUX data, as the gate would word it
+ * (null entries left out). A re-check reads the approved metric here: the gate keeps one speed fact
+ * per root cause, so another metric that also turned poor would hide the approved one.
+ */
+export function vitalsHighlightsFrom(
+  cruxData: RunData['metadata']['cruxData'],
+  base: Pick<Highlight['evidence'], 'control' | 'checkedAt'>,
+  margin: number = GATE_DEFAULTS.vitalsMargin,
+): Highlight[] {
+  const run = { runDir: '', kind: 'lead', metadata: { cruxData }, pages: {}, findings: {} } as RunData;
+  return vitalsCandidates(run)
+    .map((c) => vitalsHighlight(c, margin, base))
+    .filter((h): h is Highlight => h !== null);
 }
 
 /**
@@ -1005,7 +1059,7 @@ async function checkBrokenImage(c: BrokenImageCandidate, ctx: CheckContext): Pro
   if (!res || !GONE(res.status)) {
     ctx.dropped.push({
       type: c.type,
-      reason: res && [401, 403, 429].includes(res.status) ? 'blocked' : 'second-method-disagrees',
+      reason: goneCheckDrop(res?.status),
       rootCause: c.rootCause,
       detail: `${c.image}: did not render in the browser, plain GET saw ${res?.status ?? 'no answer'}`,
     });
@@ -1272,15 +1326,18 @@ async function checkSitemapDead(c: SitemapDeadCandidate, ctx: CheckContext): Pro
     return null;
   }
   const confirmed: Array<{ url: string; status: number }> = [];
+  let unanswered = 0;
   for (const g of gone) {
     ctx.requests.n++;
     const opened = await ctx.io.browser.openPage(g.url);
     if (GONE(opened?.status)) confirmed.push(g);
+    else if (goneCheckDrop(opened?.status) !== 'second-method-disagrees') unanswered++;
   }
   if (confirmed.length < ctx.options.minDeadSitemapUrls) {
     ctx.dropped.push({
       type: c.type,
-      reason: 'second-method-disagrees',
+      // Only pages the browser saw working disagree; with the unanswered ones the fact could still hold.
+      reason: confirmed.length + unanswered >= ctx.options.minDeadSitemapUrls ? 'no-answer' : 'second-method-disagrees',
       rootCause: c.rootCause,
       detail: `${gone.length} sitemap URLs returned 404/410 to a plain GET, ${confirmed.length} in the browser`,
     });
@@ -1345,7 +1402,7 @@ async function checkLibraryInScript(
   if (!res || res.status !== 200) {
     ctx.dropped.push({
       type: c.type,
-      reason: res && (res.status === 404 || res.status === 410) ? 'second-method-disagrees' : 'blocked',
+      reason: GONE(res?.status) ? 'second-method-disagrees' : REFUSED(res?.status) ? 'blocked' : 'no-answer',
       rootCause: c.rootCause,
       detail: `${c.label} ${c.version}: ${script.url} answered ${res?.status ?? 'nothing'}`,
     });
@@ -1467,7 +1524,7 @@ async function checkTrackingBeforeConsent(
   if (!visit || visit.status === null || visit.status < 200 || visit.status >= 300) {
     ctx.dropped.push({
       type: c.type,
-      reason: visit && [401, 403, 429].includes(visit.status ?? 0) ? 'blocked' : 'second-method-disagrees',
+      reason: visitDrop(visit?.status),
       rootCause: c.rootCause,
       detail: `${c.url}: the first visit answered ${visit?.status ?? 'nothing'}`,
     });
@@ -1589,7 +1646,7 @@ async function checkUnnamedControls(c: UnnamedControlsCandidate, ctx: CheckConte
   if (!seen || seen.status === null || seen.status < 200 || seen.status >= 300) {
     ctx.dropped.push({
       type: c.type,
-      reason: seen && [401, 403, 429].includes(seen.status ?? 0) ? 'blocked' : 'second-method-disagrees',
+      reason: visitDrop(seen?.status),
       rootCause: c.rootCause,
       detail: `${c.url}: the page answered ${seen?.status ?? 'nothing'}`,
     });
@@ -1817,10 +1874,7 @@ async function checkAnalyticsGap(c: AnalyticsGapCandidate, ctx: CheckContext): P
   }
   const s = await ctx.tagSession;
   if (!s || s.status === null || s.status < 200 || s.status >= 300) {
-    return drop(
-      s && [401, 403, 429].includes(s.status ?? 0) ? 'blocked' : 'second-method-disagrees',
-      `the page answered ${s?.status ?? 'nothing'}`,
-    );
+    return drop(visitDrop(s?.status), `the page answered ${s?.status ?? 'nothing'}`);
   }
   const base = { type: c.type, rootCause: c.rootCause, angle: c.angle, url: c.url, gate: 'pass' as const };
 

@@ -129,6 +129,22 @@ export async function getProspect(db: Db, principal: Principal, domain: string):
   return row ? toView(row) : null;
 }
 
+/**
+ * Is another prospect of the same registrable domain do_not_contact? The mark is about the company,
+ * so a second row of it (`www.`, a shop subdomain) is never changed either, except to mark it too.
+ */
+async function domainMarked(db: Db, domains: string[]): Promise<boolean> {
+  if (!domains.length) return false;
+  const [hit] = await db
+    .select({ id: prospects.id })
+    .from(prospects)
+    .where(and(eq(prospects.doNotContact, true), arrayOverlaps(prospects.registrableDomains, domains)))
+    .limit(1);
+  return !!hit;
+}
+
+const DOMAIN_MARKED = 'another prospect of this domain is do_not_contact; only a do_not_contact mark is accepted';
+
 /** Creates a prospect, or updates the one with the same website. */
 export async function upsertProspect(
   db: Db,
@@ -141,6 +157,8 @@ export async function upsertProspect(
   // A do_not_contact row is never changed, by this path or any other.
   const [existing] = await db.select().from(prospects).where(eq(prospects.website, values.website));
   if (existing?.doNotContact) throw new CoreError('do_not_contact', 'a do_not_contact prospect is never changed');
+  if (!values.doNotContact && (await domainMarked(db, values.registrableDomains)))
+    throw new CoreError('do_not_contact', DOMAIN_MARKED);
   const [row] = await db
     .insert(prospects)
     .values(values)
@@ -161,7 +179,8 @@ export async function upsertProspect(
 
 /**
  * Updates some columns of a prospect. A `do_not_contact` row is never changed (and never leaves
- * that stage); a move into do_not_contact is logged.
+ * that stage), nor is any other row of its registrable domain unless the write marks it too; a move
+ * into do_not_contact is logged.
  */
 export async function patchProspect(
   db: Db,
@@ -178,6 +197,8 @@ export async function patchProspect(
   if (row.doNotContact) throw new CoreError('do_not_contact', 'a do_not_contact prospect is never changed');
   const merged = { ...toView(row).record, ...values };
   const next = rowFromRecord(merged);
+  if (!next.doNotContact && (await domainMarked(db, row.registrableDomains)))
+    throw new CoreError('do_not_contact', DOMAIN_MARKED);
   const [updated] = await db
     .update(prospects)
     .set({ ...next, website: row.website })

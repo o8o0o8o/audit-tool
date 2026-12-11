@@ -196,6 +196,8 @@ export interface CrawlResults {
     truncatedPaginationSeries?: Record<string, number>;
     /** Queued URLs a full audit did not load because of its page budget or `--limit`, across resumes. */
     urlsLeftUnloaded?: number;
+    /** A lead scan's page loads started so far (`NavigationBudget`), kept so a resumed run continues the count. */
+    pageLoadsStarted?: number;
     /**
      * Both crawl passes of a full audit ran to the end. Cleared when a page is loaded, so a checkpoint
      * saved mid-crawl does not read as finished; a resume that only skips loaded pages keeps it.
@@ -297,6 +299,8 @@ export interface CrawlPageResult {
   isMultiLang?: boolean;
   failed: boolean;
   errorType?: string;
+  /** A lead scan's page budget ran out before this page could load: left unloaded, not failed. */
+  leftUnloaded?: boolean;
 }
 
 export type ReportIssueFn = (message: string, detail: string, severity: string, kind?: FindingKind) => void;

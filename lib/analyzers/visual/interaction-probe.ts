@@ -164,7 +164,7 @@ export function responded(o: ClickOutcome): boolean {
 
 /** Button texts and labels the probe leaves alone: they buy, send, sign in, change consent or remove something. */
 export const UNSAFE_CONTROL =
-  /\b(?:add to|cart|basket|bag|buy|purchase|checkout|check out|order|pay|book|reserve|submit|send|subscribe|sign|log ?in|log ?out|register|join|apply|delete|remove|clear|accept|agree|allow|reject|decline|deny|consent|cookies?|donate|download|install|share|print|call|chat|kaufen|bestellen|warenkorb|buchen|senden|anmelden|akzeptieren|ablehnen|acheter|panier|envoyer|accepter|refuser|comprar|carrito|enviar|aceptar|rechazar)\b/i;
+  /\b(?:add to|cart|basket|bag|buy|purchase|checkout|check out|order|pay|book|reserve|submit|send|subscribe|unsubscribe|sign|sign ?out|sign ?off|log ?in|log ?out|log ?off|register|join|apply|delete|remove|clear|accept|agree|allow|reject|decline|deny|consent|cookies?|donate|download|install|share|print|call|chat|kaufen|bestellen|warenkorb|buchen|senden|anmelden|abmelden|ausloggen|uitloggen|afmelden|d[ée]connexion|d[ée]connecter|cerrar sesi[oó]n|akzeptieren|ablehnen|acheter|panier|envoyer|accepter|refuser|comprar|carrito|enviar|aceptar|rechazar)\b/i;
 
 /** A word of 4 to 14 letters from the page's own navigation or heading, to search the site for. */
 export function searchWord(texts: string[]): string | null {

@@ -101,6 +101,21 @@ void test('model: site profile, stack, tracking ids, gate facts with depends_on'
   }
 });
 
+void test('model: a gate run marked inconclusive is left out, so it is never the latest', () => {
+  const { runDir, cleanup } = writeFixtureRun({ lead: true, gateRun: GATE_RUN });
+  try {
+    writeFileSync(
+      path.join(runDir, 'lead', 'gate-runs', '2026-11-21T10-00-00-000Z.json'),
+      JSON.stringify({ ...GATE_RUN, checkedAt: '2026-11-21T10:00:00.000Z', highlights: [], inconclusive: 'blocked' }),
+    );
+    const d = buildAuditModel({ runDir, auditId: ID });
+    assert.equal(d.gateRuns.length, 1);
+    assert.equal(d.gateRuns[0]?.facts.length, 3);
+  } finally {
+    cleanup();
+  }
+});
+
 /** Rewrites one gzipped JSON file of a fixture run. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- fixture JSON is edited freely
 function editGz(runDir: string, file: string, edit: (v: Record<string, any>) => void): void {

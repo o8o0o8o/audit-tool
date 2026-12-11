@@ -3,6 +3,7 @@
  * Shared interfaces used across all modules
  */
 
+import type { RunSettings } from './scoring/run-settings';
 import type { SiteHints } from './analyzers/site-checks/crawl-hints';
 import type { TagRuntimeInfo } from './analyzers/analytics/tag-runtime-analyzer';
 
@@ -1396,13 +1397,22 @@ export interface SpellingData {
 
 // ─── Scoring ─────────────────────────────────────────────────────────────────
 
+/**
+ * Category scores, 0–100. A category that was not measured is absent, never a guessed 0 or 100:
+ * it is left out of the overall blend and of deltas, and readers show "not measured". When no page
+ * loaded (every page an error, e.g. a firewall answering 403), every category is absent.
+ */
 export interface CategoryScores {
-  seo: number;
+  /** Absent when no page loaded. */
+  seo?: number;
   /** Absent when the run measured nothing: no lab metrics and no real-user (CrUX) data. Never a guessed 0. */
   performance?: number;
-  accessibility: number;
-  security: number;
-  technical: number;
+  /** Absent when no page carried accessibility results (the analyzers run only on pages that loaded). */
+  accessibility?: number;
+  /** Absent when no page carried a security score (the analyzers run only on pages that loaded). */
+  security?: number;
+  /** Absent when no page loaded. */
+  technical?: number;
   /** Agentic Browsing; shown beside the others but kept out of the overall blend. Absent when no page ran the checks. */
   agentic?: number;
 }
@@ -1431,7 +1441,8 @@ export interface AuditSummary {
   mediumCount: number;
   lowCount: number;
   categoryScores: CategoryScores;
-  overallScore: number;
+  /** Absent when no category was measured (no page loaded): there is no score, never 0. */
+  overallScore?: number;
   passRate: number;
   quickWins: QuickWinFull[];
   /** Present when at least one page ran the agentic checks. */
@@ -1638,6 +1649,13 @@ export interface ReportSectionData {
   previousAudit?: AuditSnapshot | null;
   /** False when this audit and the previous one were scored by different scoring rules. */
   scoresComparable?: boolean;
+  /** Settings of the run this report shows (`lib/scoring/run-settings.ts`). */
+  runSettings?: RunSettings;
+  /**
+   * True when a findings filter (--checks, a role preset) rescored this report from part of the
+   * findings: earlier audits counted every finding, so History compares no scores or issue counts.
+   */
+  findingsFiltered?: boolean;
   sitemaps?: Record<string, unknown>;
   robots?: Record<string, unknown>;
   isMultiLang?: boolean;
@@ -1854,7 +1872,8 @@ export interface SEODataOptions {
 // ─── History Types ──────────────────────────────────────────────────────────
 
 export interface AuditSnapshotSummary {
-  overallScore: number;
+  /** null when the run had no score (no page loaded); never compared or charted as 0. */
+  overallScore: number | null;
   totalIssues: number;
   criticalCount: number;
   highCount: number;
@@ -1903,6 +1922,10 @@ export interface AuditSnapshot {
   quickWins: Array<{ issue: string; affectedPages: number; severity: SeverityLevel }>;
   /** url → contentHash, for the diff classifier's "site changed" signal. */
   pageHashes?: Record<string, string>;
+  /** Version of the scoring rules (`lib/scoring/scoring-version.ts`); absent on the oldest snapshots. */
+  scoringVersion?: number;
+  /** Settings the run used (`lib/scoring/run-settings.ts`); absent on snapshots saved before they were recorded. */
+  settings?: RunSettings;
 }
 
 export interface AuditHistory {
@@ -1914,7 +1937,8 @@ export interface AuditComparison {
   timestamp: string;
   oldDate: string;
   newDate: string;
-  scoreChange: number;
+  /** null when either audit had no overall score (no page loaded). */
+  scoreChange: number | null;
   improvements: string[];
   regressions: string[];
   fixed: string[];
@@ -1976,11 +2000,12 @@ export interface IssueTrend {
 
 export interface TrendData {
   labels: string[];
-  overallScores: number[];
+  /** null where an audit had no score (a gap in the chart, never 0). */
+  overallScores: (number | null)[];
   totalIssues: number[];
   criticalIssues: number[];
   highIssues: number[];
-  categoryScores: Record<string, number[]>;
+  categoryScores: Record<string, (number | null)[]>;
   performance: {
     ttfb: (string | null)[];
     lcp: (string | null)[];
@@ -2046,8 +2071,10 @@ export interface CrawlerCallbacks {
 
 /** Fetch outcome for a site-level text file (security.txt, ads.txt, app-ads.txt). */
 export interface SiteTextFileInfo {
-  /** true = served, false = absent, undefined = network error (state unknown) */
+  /** true = served, false = absent, undefined = not checked (network or server error, or blocked) */
   found: boolean | undefined;
+  /** Why the fetch was blocked (refusal or bot challenge), when that is why `found` is undefined. */
+  blocked?: string;
   url?: string;
   invalidLines?: number;
 }

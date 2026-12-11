@@ -3,8 +3,13 @@
  *
  *   • With `ANTHROPIC_API_KEY` it POSTs to the Anthropic API; otherwise, if the
  *     `claude` CLI is on PATH it spawns it headless (keyless, user's login).
- *   • Low-effort policy: no extended thinking on the API; the CLI inherits the
- *     user's default model with no override.
+ *   • Low-effort policy: no extended thinking on the API; the CLI runs at
+ *     `--effort low` with no tools (see claude-cli.ts) and inherits the user's
+ *     default model with no override.
+ *   • At most {@link LLM_MAX_CONCURRENT} calls run at once across the process;
+ *     an API reply of 429 / 529 (overloaded) is retried with backoff.
+ *   • A reply cut off at max_tokens (or a CLI error envelope) counts as failed
+ *     and is never cached.
  *   • Returns null on any failure so callers fall back to deterministic output.
  *
  * Every LLM call of the audit goes through here; usage is recorded against the
@@ -14,16 +19,24 @@
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import { callClaudeCli, isClaudeCliAvailable } from '../phase2/claude-cli';
+import { callClaudeCli, isClaudeCliAvailable, isCompleteStopReason } from '../phase2/claude-cli';
 import { recordApiUsage, recordCacheHit, type ApiUsage, type LlmCategory } from '../utils/llm-usage-tracker';
 
 const ANTHROPIC_ENDPOINT = 'https://api.anthropic.com/v1/messages';
 const LLM_API_TIMEOUT_MS = 120_000;
 const DEFAULT_MODEL = 'claude-sonnet-4-6';
 const ANTHROPIC_VERSION = '2023-06-01';
+/** Calls in flight at once, over every caller (the passes fan out with Promise.all). */
+export const LLM_MAX_CONCURRENT = 4;
+/** API attempts per call when the reply is 429 / 529 (overloaded). */
+export const LLM_MAX_ATTEMPTS = 3;
+const RETRY_BASE_MS = 2_000;
+const RETRY_MAX_MS = 30_000;
 
-/** Read at call time so tests can stand in for the CLI. */
-export const llmClientDeps = { isClaudeCliAvailable, callClaudeCli };
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** Read at call time so tests can stand in for the CLI and the backoff wait. */
+export const llmClientDeps = { isClaudeCliAvailable, callClaudeCli, sleep };
 
 export function llmTransportAvailable(): boolean {
   return !!process.env.ANTHROPIC_API_KEY || llmClientDeps.isClaudeCliAvailable();
@@ -73,7 +86,45 @@ function cacheKey(parts: string[]): string {
   return hash.digest('hex');
 }
 
+/** One API attempt: the text, or a failure that may be worth retrying. */
+type ApiAttempt = { text: string | null; retryAfterMs?: number | null };
+
+/** HTTP statuses worth another attempt: rate limited, overloaded. */
+function isRetryableStatus(status: number): boolean {
+  return status === 429 || status === 529;
+}
+
+/**
+ * The wait before attempt `attempt + 1`: the server's `retry-after` when given,
+ * else exponential (capped). Null when the server asks for a longer wait than
+ * {@link RETRY_MAX_MS}: retrying earlier would only be refused again. Exported for tests.
+ */
+export function retryDelayMs(attempt: number, retryAfter: string | null): number | null {
+  const seconds = retryAfter !== null ? Number(retryAfter) : NaN;
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000 > RETRY_MAX_MS ? null : seconds * 1000;
+  return Math.min(RETRY_BASE_MS * 2 ** (attempt - 1), RETRY_MAX_MS);
+}
+
+/** Each attempt takes its own slot, so a call waiting to retry does not hold one. */
 async function callAnthropicApi(req: LlmJsonRequest, apiKey: string, model: string): Promise<string | null> {
+  for (let attempt = 1; ; attempt++) {
+    const { text, retryAfterMs } = await withLlmSlot(() => callAnthropicApiOnce(req, apiKey, model, attempt));
+    if (retryAfterMs === undefined || attempt >= LLM_MAX_ATTEMPTS) return text;
+    if (retryAfterMs === null) {
+      if (req.verbose) console.warn(`${req.category} LLM busy for longer than ${RETRY_MAX_MS / 1000}s, giving up`);
+      return text;
+    }
+    if (req.verbose) console.warn(`${req.category} LLM busy, retrying in ${Math.round(retryAfterMs / 1000)}s`);
+    await llmClientDeps.sleep(retryAfterMs);
+  }
+}
+
+async function callAnthropicApiOnce(
+  req: LlmJsonRequest,
+  apiKey: string,
+  model: string,
+  attempt: number,
+): Promise<ApiAttempt> {
   const content = req.image
     ? [
         { type: 'image', source: { type: 'base64', media_type: req.image.mediaType, data: req.image.data } },
@@ -99,22 +150,29 @@ async function callAnthropicApi(req: LlmJsonRequest, apiKey: string, model: stri
       signal: ctrl.signal,
     });
     if (!res.ok) {
-      if (req.verbose) {
-        const body = await res.text().catch(() => '');
-        console.warn(`${req.category} LLM HTTP ${res.status}: ${body.slice(0, 200)}`);
-      }
-      return null;
+      const body = await res.text().catch(() => '');
+      if (req.verbose) console.warn(`${req.category} LLM HTTP ${res.status}: ${body.slice(0, 200)}`);
+      // 529 also arrives as an `overloaded_error` body under other statuses.
+      const retryable = isRetryableStatus(res.status) || /overloaded_error/.test(body);
+      return retryable
+        ? { text: null, retryAfterMs: retryDelayMs(attempt, res.headers.get('retry-after')) }
+        : { text: null };
     }
     const json = (await res.json()) as {
       content?: Array<{ type: string; text?: string }>;
       model?: string;
       usage?: ApiUsage;
+      stop_reason?: string | null;
     };
     recordApiUsage(req.category, json.model ?? model, json.usage);
-    return json.content?.find((c) => c.type === 'text')?.text?.trim() ?? null;
+    if (!isCompleteStopReason(json.stop_reason)) {
+      if (req.verbose) console.warn(`${req.category} LLM reply not used: stop_reason ${json.stop_reason}`);
+      return { text: null };
+    }
+    return { text: json.content?.find((c) => c.type === 'text')?.text?.trim() ?? null };
   } catch (error: unknown) {
     if (req.verbose) console.warn(`${req.category} LLM failed: ${(error as Error).message}`);
-    return null;
+    return { text: null };
   } finally {
     clearTimeout(timer);
   }
@@ -162,14 +220,33 @@ function writeCache(cacheFile: string, text: string): void {
   }
 }
 
+/** A FIFO slot gate shared by every call of the process. */
+let inFlight = 0;
+const waiting: Array<() => void> = [];
+
+async function withLlmSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (inFlight >= LLM_MAX_CONCURRENT) await new Promise<void>((resolve) => waiting.push(resolve));
+  else inFlight++;
+  try {
+    return await fn();
+  } finally {
+    // Hand the slot straight to the next waiter, or free it.
+    const next = waiting.shift();
+    if (next) next();
+    else inFlight--;
+  }
+}
+
 function callTransport(req: LlmJsonRequest, transport: LlmTransportChoice): Promise<string | null> {
   if (transport.useCli) {
-    return llmClientDeps.callClaudeCli(
-      `${req.system}\n\n${req.user}`,
-      req.model,
-      req.verbose ?? false,
-      undefined,
-      req.category,
+    return withLlmSlot(() =>
+      llmClientDeps.callClaudeCli(
+        `${req.system}\n\n${req.user}`,
+        req.model,
+        req.verbose ?? false,
+        undefined,
+        req.category,
+      ),
     );
   }
   return callAnthropicApi(req, transport.apiKey, req.model ?? DEFAULT_MODEL);

@@ -13,6 +13,7 @@ import { PageMatcher } from './page-matcher';
 import { generateTimestamp, formatElapsedTime, escapeHtml, getOpenCommand, readCompressedJson, writeCompressedJson, getHostname } from '../utils';
 import { generateHTML } from '../../generateHTML';
 import type { PageInfo, Issue, AuditSummary, SEODataOptions } from '../types';
+import { pageStatus } from '../utils/page-status';
 
 interface ComparisonOptions {
   proceed: boolean;
@@ -38,18 +39,66 @@ interface PageDelta {
   path: string;
   originUrl: string;
   compareUrl: string;
-  status: { origin: number; compare: number };
-  deltas: Record<string, number>;
+  /** HTTP status of each side; null when the record has none. */
+  status: { origin: number | null; compare: number | null };
+  /** compare − origin per metric; null when either side did not measure it. */
+  deltas: Record<string, number | null>;
   changes: Record<string, { origin: string; compare: string; changed: boolean }>;
   issues: { fixed: string[]; new: string[]; persistent: string[] };
-  metrics: { origin: Record<string, unknown>; compare: Record<string, unknown> };
+  metrics: { origin: PageMetrics; compare: PageMetrics };
 }
 
 interface UnmatchedPageInfo {
   url: string;
   title: string;
-  status: number;
+  status: number | null;
   issues: number;
+}
+
+interface PageMetrics {
+  LCP: number | null;
+  CLS: number | null;
+  TTFB: number | null;
+  FCP: number | null;
+  pageSize: number | null;
+  requestCount: number | null;
+}
+
+const finiteOrNull = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+/** The metrics a page comparison shows, read from the fields the crawler writes; null = not measured. */
+export function pageMetrics(page: PageInfo): PageMetrics {
+  return {
+    LCP: finiteOrNull(page.LCP),
+    CLS: finiteOrNull(page.CLS),
+    TTFB: finiteOrNull(page.TTFB),
+    FCP: finiteOrNull(page.FCP),
+    pageSize: finiteOrNull(page.totalResponseSize),
+    requestCount: finiteOrNull(page.totalNumberOfRequests),
+  };
+}
+
+/** Per-metric deltas, compare minus origin (positive = compare higher; for these metrics, worse); null when either side is missing. */
+export function pageMetricDeltas(origin: PageMetrics, compare: PageMetrics): Record<keyof PageMetrics, number | null> {
+  const delta = (key: keyof PageMetrics): number | null => {
+    const a = origin[key];
+    const b = compare[key];
+    return a === null || b === null ? null : b - a;
+  };
+  return {
+    LCP: delta('LCP'),
+    CLS: delta('CLS'),
+    TTFB: delta('TTFB'),
+    FCP: delta('FCP'),
+    pageSize: delta('pageSize'),
+    requestCount: delta('requestCount'),
+  };
+}
+
+/** The page's H1 texts, from the heading analysis (`headings.h1`). */
+export function pageH1(page: PageInfo): string {
+  const h1 = page.headings?.h1;
+  return Array.isArray(h1) ? h1.join(', ') : '';
 }
 
 interface MatchedPageEntry {
@@ -60,14 +109,17 @@ interface MatchedPageEntry {
   comparePage: PageInfo;
 }
 
+/**
+ * null: not measured (no page loaded; for Performance also no lab run and no real-user data), so no
+ * score; a delta is null when either side is.
+ */
 interface ScoreSet {
-  overall: number;
-  seo: number;
-  /** null: not measured on at least one side (no lab run, no real-user data), so no score and no delta. */
+  overall: number | null;
+  seo: number | null;
   performance: number | null;
-  accessibility: number;
-  security: number;
-  technical: number;
+  accessibility: number | null;
+  security: number | null;
+  technical: number | null;
 }
 
 interface IssueSet {
@@ -346,12 +398,12 @@ class ComparisonAudit {
     const compareSummary = compareData.analysis?.summary ?? {};
 
     const extractScores = (s: Partial<AuditSummary>): ScoreSet => ({
-      overall: s.overallScore ?? 0,
-      seo: s.categoryScores?.seo ?? 0,
+      overall: s.overallScore ?? null,
+      seo: s.categoryScores?.seo ?? null,
       performance: s.categoryScores?.performance ?? null,
-      accessibility: s.categoryScores?.accessibility ?? 0,
-      security: s.categoryScores?.security ?? 0,
-      technical: s.categoryScores?.technical ?? 0,
+      accessibility: s.categoryScores?.accessibility ?? null,
+      security: s.categoryScores?.security ?? null,
+      technical: s.categoryScores?.technical ?? null,
     });
 
     const extractIssues = (s: Partial<AuditSummary>): IssueSet => ({
@@ -362,13 +414,16 @@ class ComparisonAudit {
       low: s.lowCount ?? 0,
     });
 
+    // Every delta is compare minus origin, the "origin → compare" reading the report and the
+    // console show (and the direction of the HTML report's comparison).
+    const diff = (x: number | null, y: number | null): number | null => (x === null || y === null ? null : x - y);
     const diffScores = (a: ScoreSet, b: ScoreSet): ScoreSet => ({
-      overall: a.overall - b.overall,
-      seo: a.seo - b.seo,
-      performance: a.performance === null || b.performance === null ? null : a.performance - b.performance,
-      accessibility: a.accessibility - b.accessibility,
-      security: a.security - b.security,
-      technical: a.technical - b.technical,
+      overall: diff(a.overall, b.overall),
+      seo: diff(a.seo, b.seo),
+      performance: diff(a.performance, b.performance),
+      accessibility: diff(a.accessibility, b.accessibility),
+      security: diff(a.security, b.security),
+      technical: diff(a.technical, b.technical),
     });
     const diffIssues = (a: IssueSet, b: IssueSet): IssueSet => ({
       total: a.total - b.total,
@@ -400,8 +455,8 @@ class ComparisonAudit {
         originOnlyPages: matchStats.originOnlyCount,
         compareOnlyPages: matchStats.compareOnlyCount,
         matchPercentage: matchStats.matchPercentage,
-        scoreComparison: { origin: oScores, compare: cScores, delta: diffScores(oScores, cScores) },
-        issueComparison: { origin: oIssues, compare: cIssues, delta: diffIssues(oIssues, cIssues) },
+        scoreComparison: { origin: oScores, compare: cScores, delta: diffScores(cScores, oScores) },
+        issueComparison: { origin: oIssues, compare: cIssues, delta: diffIssues(cIssues, oIssues) },
       },
       pageComparisons,
       originOnly: this.#formatUnmatchedPages(matchResult.originOnly),
@@ -420,19 +475,13 @@ class ComparisonAudit {
     const origin = match.originPage;
     const compare = match.comparePage;
 
-    // Get performance metrics
-    const originPerf = (origin.performanceMetrics ?? {}) as Record<string, number>;
-    const comparePerf = (compare.performanceMetrics ?? {}) as Record<string, number>;
+    // The crawler stores the vitals at the top of the page record (TTFB, LCP, CLS, FCP), the
+    // transfer size as `totalResponseSize` and the request count as `totalNumberOfRequests`.
+    // A value missing on either side gives no delta (null), never a difference against 0.
+    const originMetrics = pageMetrics(origin);
+    const compareMetrics = pageMetrics(compare);
 
-    // Calculate metric deltas (positive = origin is worse)
-    const deltas = {
-      LCP: (originPerf.LCP ?? 0) - (comparePerf.LCP ?? 0),
-      CLS: (originPerf.CLS ?? 0) - (comparePerf.CLS ?? 0),
-      TTFB: (originPerf.TTFB ?? 0) - (comparePerf.TTFB ?? 0),
-      FCP: (originPerf.FCP ?? 0) - (comparePerf.FCP ?? 0),
-      pageSize: (origin.pageSize ?? 0) - (compare.pageSize ?? 0),
-      requestCount: (origin.requestCount ?? 0) - (compare.requestCount ?? 0),
-    };
+    const deltas = pageMetricDeltas(originMetrics, compareMetrics);
 
     // Check for content changes
     const changes = {
@@ -452,9 +501,9 @@ class ComparisonAudit {
         changed: (origin.canonical ?? '') !== (compare.canonical ?? ''),
       },
       h1: {
-        origin: Array.isArray(origin.h1) ? origin.h1.join(', ') : (origin.h1 ?? ''),
-        compare: Array.isArray(compare.h1) ? compare.h1.join(', ') : (compare.h1 ?? ''),
-        changed: String(origin.h1 ?? '') !== String(compare.h1 ?? ''),
+        origin: pageH1(origin),
+        compare: pageH1(compare),
+        changed: pageH1(origin) !== pageH1(compare),
       },
     };
 
@@ -463,8 +512,8 @@ class ComparisonAudit {
     const compareIssues = new Set(compare.issues?.map((i: Issue) => i.message ?? String(i)) ?? []);
 
     const issues = {
-      fixed: [...compareIssues].filter((i) => !originIssues.has(i)), // In compare but not origin = fixed
-      new: [...originIssues].filter((i) => !compareIssues.has(i)), // In origin but not compare = new
+      fixed: [...originIssues].filter((i) => !compareIssues.has(i)), // In origin but not compare = fixed
+      new: [...compareIssues].filter((i) => !originIssues.has(i)), // In compare but not origin = new
       persistent: [...originIssues].filter((i) => compareIssues.has(i)), // In both
     };
 
@@ -473,30 +522,13 @@ class ComparisonAudit {
       originUrl: match.originUrl,
       compareUrl: match.compareUrl,
       status: {
-        origin: origin.statusCode ?? 200,
-        compare: compare.statusCode ?? 200,
+        origin: pageStatus(origin) ?? null,
+        compare: pageStatus(compare) ?? null,
       },
       deltas,
       changes,
       issues,
-      metrics: {
-        origin: {
-          LCP: originPerf.LCP,
-          CLS: originPerf.CLS,
-          TTFB: originPerf.TTFB,
-          FCP: originPerf.FCP,
-          pageSize: origin.pageSize,
-          requestCount: origin.requestCount,
-        },
-        compare: {
-          LCP: comparePerf.LCP,
-          CLS: comparePerf.CLS,
-          TTFB: comparePerf.TTFB,
-          FCP: comparePerf.FCP,
-          pageSize: compare.pageSize,
-          requestCount: compare.requestCount,
-        },
-      },
+      metrics: { origin: originMetrics, compare: compareMetrics },
     };
   }
 
@@ -513,7 +545,7 @@ class ComparisonAudit {
       result[page.path] = {
         url: page.url,
         title: page.page?.title ?? '',
-        status: page.page?.statusCode ?? 200,
+        status: pageStatus(page.page) ?? null,
         issues: page.page?.issues?.length ?? 0,
       };
     }
@@ -840,9 +872,9 @@ class ComparisonAudit {
             <tr>
               <th>Path</th>
               <th>Status</th>
-              <th>LCP Delta</th>
-              <th>CLS Delta</th>
-              <th>TTFB Delta</th>
+              <th title="Compare site minus origin site">LCP (compare − origin)</th>
+              <th title="Compare site minus origin site">CLS (compare − origin)</th>
+              <th title="Compare site minus origin site">TTFB (compare − origin)</th>
               <th>Fixed</th>
               <th>New Issues</th>
               <th>Changes</th>
@@ -946,14 +978,20 @@ class ComparisonAudit {
   /**
    * Get summary banner HTML
    */
-  #getSummaryBanner(scoreDelta: number, improvements: number, regressions: number) {
+  #getSummaryBanner(scoreDelta: number | null, improvements: number, regressions: number) {
+    // scoreDelta is compare minus origin.
+    if (scoreDelta === null) {
+      return `<div class="summary-banner mixed">
+        One of the sites has no overall score (no page loaded). ${improvements} pages improved, ${regressions} regressed.
+      </div>`;
+    }
     if (scoreDelta > 5) {
       return `<div class="summary-banner improved">
-        Origin scores ${scoreDelta} points higher overall with ${improvements} improved pages
+        ${escapeHtml(this.compareDomain)} scores ${scoreDelta} points higher overall than ${escapeHtml(this.originDomain)}, with ${improvements} improved pages
       </div>`;
     } else if (scoreDelta < -5) {
       return `<div class="summary-banner regressed">
-        Origin scores ${Math.abs(scoreDelta)} points lower overall with ${regressions} regressed pages
+        ${escapeHtml(this.compareDomain)} scores ${Math.abs(scoreDelta)} points lower overall than ${escapeHtml(this.originDomain)}, with ${regressions} regressed pages
       </div>`;
     } else {
       return `<div class="summary-banner mixed">
@@ -1021,8 +1059,8 @@ class ComparisonAudit {
           (c: { origin: string; compare: string; changed: boolean }) => c.changed,
         ).length;
 
-        const getDeltaClass = (val: number, inverse: boolean = false) => {
-          if (val === 0 || val === undefined) return 'same';
+        const getDeltaClass = (val: number | null | undefined, inverse: boolean = false) => {
+          if (val === 0 || val === undefined || val === null) return 'same';
           if (inverse) return val < 0 ? 'worse' : 'better';
           return val > 0 ? 'worse' : 'better';
         };
@@ -1031,13 +1069,13 @@ class ComparisonAudit {
           if (val === undefined || val === null) return '-';
           const sign = val > 0 ? '+' : '';
           if (Math.abs(val) > 1000) return `${sign}${(val / 1000).toFixed(1)}s`;
-          return `${sign}${val.toFixed(val < 1 ? 3 : 0)}${unit}`;
+          return `${sign}${val.toFixed(Math.abs(val) < 1 ? 3 : 0)}${unit}`;
         };
 
         return `
         <tr data-status="${status}">
           <td class="path-cell" title="${escapeHtml(page.path)}">${escapeHtml(page.path)}</td>
-          <td>${page.status.origin} / ${page.status.compare}</td>
+          <td>${page.status.origin ?? '-'} / ${page.status.compare ?? '-'}</td>
           <td class="delta-cell ${getDeltaClass(page.deltas.LCP)}">${formatDelta(page.deltas.LCP, 'ms')}</td>
           <td class="delta-cell ${getDeltaClass(page.deltas.CLS)}">${formatDelta(page.deltas.CLS)}</td>
           <td class="delta-cell ${getDeltaClass(page.deltas.TTFB)}">${formatDelta(page.deltas.TTFB, 'ms')}</td>
@@ -1060,7 +1098,7 @@ class ComparisonAudit {
       <tr>
         <td class="path-cell">${escapeHtml(path)}</td>
         <td>${escapeHtml(page.title || '-')}</td>
-        <td>${page.status}</td>
+        <td>${page.status ?? '-'}</td>
         <td>${page.issues}</td>
       </tr>
     `,

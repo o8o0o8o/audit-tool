@@ -11,7 +11,7 @@
 import { chromium, type Browser } from 'playwright';
 import { TechnologyDetector, stripCodeBlocks, type DetectedTechnology } from '../analyzers/seo/technology-detector';
 import { readRuntimeVersions } from '../analyzers/security/js-library-analyzer';
-import { isChallengeResponse } from '../utils/blocked-fetch';
+import { isChallengeResponse, mentionsChallenge } from '../utils/blocked-fetch';
 import { LINK_CHECK_HEADERS } from '../utils/link-status';
 import { domainOf, originOf } from './csv-store';
 import { formatEolHit } from './eol';
@@ -80,11 +80,6 @@ export const httpPageFetcher: PageFetcher = async (url, opts = {}) => {
   }
 };
 
-/** Text that only a bot-protection page shows. Checked on small pages only: real pages mention these services too. */
-const CHALLENGE_BODY =
-  /just a moment\.\.\.|attention required! \| cloudflare|<title>client challenge<\/title>|\/_fs-ch-[a-z0-9]+\/|enable javascript to proceed|cf-browser-verification|_cf_chl_opt|px-captcha|perimeterx|captcha-delivery\.com|incapsula incident id|request unsuccessful\. incapsula|ddos-guard|sucuri website firewall|access denied[\s\S]{0,400}reference(?:&#32;|\s)(?:&#35;|#)|verifying you are human|checking your browser before|enable javascript and cookies to continue|pardon our interruption|are you a robot|bot verification/i;
-const CHALLENGE_MAX_BODY = 20_000;
-
 /**
  * Why a response cannot be used as a picture of the site, or null when it can.
  * 403/429 and challenge pages mean we were refused; other errors mean there was nothing to read.
@@ -94,7 +89,7 @@ export function blockReason(status: number, headers: Record<string, string>, bod
   if (status >= 400) return `http-${status}`;
   if (status < 200 || status >= 300) return `http-${status}`;
   if (!body.trim()) return 'empty';
-  if (body.length < CHALLENGE_MAX_BODY && CHALLENGE_BODY.test(body)) return 'challenge-page';
+  if (mentionsChallenge(body)) return 'challenge-page';
   const contentType = headers['content-type'] ?? '';
   const looksHtml = /<html[\s>]|<!doctype html|<head[\s>]|<body[\s>]/i.test(body.slice(0, 5000));
   if (!looksHtml && !/html/i.test(contentType)) return 'not-html';

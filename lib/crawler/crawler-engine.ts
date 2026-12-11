@@ -473,6 +473,11 @@ class CrawlerEngine {
     this.#visual = value;
   }
 
+  /** Page-load budget; on `--proceed` the checkpoint's `--limit` may replace the CLI one. */
+  set maxPages(value: number | null) {
+    this.#options.maxPages = value;
+  }
+
   get agentic(): boolean {
     return this.#agentic;
   }

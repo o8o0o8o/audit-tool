@@ -217,11 +217,6 @@ function sameResource(a: string, b: string): boolean | null {
 }
 
 /**
- * Set by the platform worker on a resumed run (`AUDIT_SKIP_URL_MARK`): the restored checkpoint has
- * secrets in URLs replaced by this mark, so such an address is no longer the real one and loading
- * it would report a page that does not exist. Unset in every other run.
- */
-/**
  * A page that loaded is no longer a failed page: a URL that failed before a restart (its failure is
  * in the restored checkpoint) and loads in the resumed run's main pass leaves `byError` and
  * `totalWithError`, as one that loads on retry does. No-op for a URL with no failure recorded.
@@ -240,6 +235,11 @@ export function clearFailureOnLoad(
  */
 export const crawlStopHandlers = new WeakSet<(...args: never[]) => void>();
 
+/**
+ * Set by the platform worker on a resumed run (`AUDIT_SKIP_URL_MARK`): the restored checkpoint has
+ * secrets in URLs replaced by this mark, so such an address is no longer the real one and loading
+ * it would report a page that does not exist. Unset in every other run.
+ */
 export function isMaskedUrl(url: string, mark = process.env.AUDIT_SKIP_URL_MARK): boolean {
   return !!mark && (url.includes(mark) || url.includes(encodeURIComponent(mark)));
 }

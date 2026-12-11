@@ -216,6 +216,11 @@ export function seedLinkFrontier(
 }
 
 /** The links of `linkFrontier` not loaded yet: what a checkpoint keeps for a resumed run. */
+export function unloadedLinkFrontier(frontier: Iterable<string>, processed: Iterable<string>): string[];
+export function unloadedLinkFrontier(
+  frontier: Iterable<string> | undefined,
+  processed: Iterable<string>,
+): string[] | undefined;
 export function unloadedLinkFrontier(
   frontier: Iterable<string> | undefined,
   processed: Iterable<string>,

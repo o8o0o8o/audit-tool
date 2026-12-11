@@ -899,7 +899,6 @@ class SEOData {
       }
     } catch (error: unknown) {
       const err = error as Error;
-      // Save error with full details including stack trace
       // The crash goes into the checkpoint's metadata, not the findings: it is about this run,
       // not the site, and a resumed run that finishes clears it (`loadProgress` does not restore it).
       const errorMessage = err.message || String(error);

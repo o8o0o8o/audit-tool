@@ -946,6 +946,17 @@ function buildDegenerateCrawlBanner(artifacts: AuditArtifacts): string {
   ].join('\n');
 }
 
+const MARKDOWN_ENTITY: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;' };
+
+/** Banner for a run that stopped with an error (`metadata.crash`): its message's first line, never the stack. */
+function buildCrashBanner(artifacts: AuditArtifacts): string {
+  const message = (artifacts.metadata as { crash?: { message?: string } }).crash?.message;
+  const line = message?.split('\n')[0]!.trim();
+  if (!line) return '';
+  const escaped = line.replace(/[&<>`*_[\]\\]/g, (c) => MARKDOWN_ENTITY[c] ?? `\\${c}`);
+  return [`> **⚠️ Audit stopped early: ${escaped}**`, ''].join('\n');
+}
+
 /** Banner when every page fetch was refused (429/403/challenge) — the report then covers only those pages. */
 export function buildCrawlerBlockedBanner(artifacts: Pick<AuditArtifacts, 'manifest'>): string {
   const progress = artifacts.manifest.progress;
@@ -1635,6 +1646,7 @@ export function buildReportMarkdown(
   // never mistaken for a valid audit (empty string for a healthy crawl).
   parts.push(buildDegenerateCrawlBanner(artifacts));
   parts.push(buildCrawlerBlockedBanner(artifacts));
+  parts.push(buildCrashBanner(artifacts));
   // Verification banner (only on the `--verify` report) sits right under the
   // cover so the reader knows these findings were re-checked.
   if (verifyBanner) parts.push(verifyBanner);

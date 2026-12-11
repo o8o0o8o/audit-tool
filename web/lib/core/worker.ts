@@ -83,6 +83,30 @@ export async function registerWorker(
   };
 }
 
+/**
+ * The refusal of an ended attempt, carrying what is stored for it: a worker whose earlier try of a
+ * final status went through tells its own saved status apart from a cancel or the reaper.
+ */
+async function staleAttempt(db: Pick<Db, 'select'>, s: WorkerSession): Promise<CoreError> {
+  const [row] = await db
+    .select({ auditStatus: audits.status, error: audits.error, currentAttempt: audits.currentAttempt })
+    .from(audits)
+    .where(eq(audits.id, s.auditId));
+  const current = row?.currentAttempt === s.attempt;
+  const [attemptRow] = current
+    ? await db
+        .select({ status: auditAttempts.status })
+        .from(auditAttempts)
+        .where(and(eq(auditAttempts.auditId, s.auditId), eq(auditAttempts.attempt, s.attempt)))
+    : [];
+  return new CoreError('stale_attempt', 'this attempt is no longer current', {
+    auditStatus: row?.auditStatus ?? null,
+    auditError: row?.error ?? null,
+    current,
+    attemptStatus: attemptRow?.status ?? null,
+  });
+}
+
 /** Resolves a session token to its attempt; refuses an old attempt or an ended audit. */
 export async function workerSession(db: Db, authorization: string | null | undefined): Promise<WorkerSession> {
   const token = authorization?.match(/^Bearer\s+(\S+)$/i)?.[1];
@@ -99,7 +123,7 @@ export async function workerSession(db: Db, authorization: string | null | undef
     .where(eq(auditAttempts.sessionHash, sha256Hex(token)));
   if (!row) throw new CoreError('unauthorized', 'unknown session');
   if (row.attempt !== row.current || !['running', 'dispatched'].includes(row.status)) {
-    throw new CoreError('stale_attempt', 'this attempt is no longer current');
+    throw await staleAttempt(db, { auditId: row.auditId, attempt: row.attempt });
   }
   return { auditId: row.auditId, attempt: row.attempt };
 }
@@ -251,7 +275,7 @@ export async function reportStatus(
         ),
       )
       .returning({ id: audits.id });
-    if (!written.length) throw new CoreError('stale_attempt', 'this attempt is no longer current');
+    if (!written.length) throw await staleAttempt(tx, s);
     await tx
       .update(auditAttempts)
       .set({ status: input.status, heartbeatAt: now })

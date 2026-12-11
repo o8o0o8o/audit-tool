@@ -133,7 +133,7 @@ export function restoredLinkFrontier(
     try {
       const data = FileManager.readJsonFile(path.join(runDir, name)) as Partial<LinkFrontierData>;
       if (Array.isArray(data?.urls)) {
-        const urls = unloadedLinkFrontier(data.urls, manifest.progress?.processedPages ?? []) ?? [];
+        const urls = unloadedLinkFrontier(data.urls, manifest.progress?.processedPages ?? []);
         const left = new Set(urls);
         const foundOn = Object.entries(data.foundOn ?? {}).filter(
           (e): e is [string, string] => typeof e[1] === 'string' && left.has(e[0]),
@@ -854,7 +854,6 @@ class ProgressManager {
     // crawl-only copy before that, or a crash in between resumes from findings it cannot separate.
     if (results.crawlAnalysis) this.fileManager.writeManifest(manifest);
 
-    // Write analysis
     const analysisData = {
       overall: Array.from(results.analysis.overall),
       details: results.analysis.details,
@@ -863,7 +862,6 @@ class ProgressManager {
     };
     this.fileManager.writeAnalysis(analysisData);
 
-    // Write incoming links
     const incomingLinks = results.pageData.incomingLinks ?? {};
     this.fileManager.writeIncomingLinks(incomingLinks);
 

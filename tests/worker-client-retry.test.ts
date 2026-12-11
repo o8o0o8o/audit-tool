@@ -73,28 +73,67 @@ void describe('worker restore downloads', () => {
 });
 
 void describe('worker final status and uploads', () => {
-  void it('a 409 after a final-status try that timed out means that try went through', async (t) => {
-    const timedOut = () => {
-      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
-    };
-    const calls = fakeFetch(t, [timedOut, new Response('over', { status: 409 })]);
-    assert.deepEqual(await client().status({ status: 'built' }), { status: 'built' });
-    assert.equal(calls.length, 2);
+  const timedOut = () => {
+    throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+  };
+  const stale = (stored: Record<string, unknown>) =>
+    new Response(JSON.stringify({ error: 'stale_attempt', message: 'over', ...stored }), { status: 409 });
+
+  void it('a 409 saying an earlier try saved the final status is success, whatever failed before', async (t) => {
+    for (const failed of [timedOut, netError, new Response('oops', { status: 502 })]) {
+      const calls = fakeFetch(t, [
+        failed,
+        stale({ current: true, auditStatus: 'built', attemptStatus: 'built', auditError: null }),
+      ]);
+      assert.deepEqual(await client().status({ status: 'built' }), { status: 'built' });
+      assert.equal(calls.length, 2);
+      t.mock.restoreAll();
+    }
   });
 
-  void it('a 409 after a try that never reached the app, on the first try, or for a status that is not final, is stale', async (t) => {
-    fakeFetch(t, [netError, new Response('over', { status: 409 })]);
-    await assert.rejects(client().status({ status: 'built' }), StaleAttempt);
+  void it('a saved built stays success once the loader has moved the audit on', async (t) => {
+    for (const auditStatus of ['loading', 'succeeded']) {
+      fakeFetch(t, [timedOut, stale({ current: true, auditStatus, attemptStatus: 'built', auditError: null })]);
+      assert.deepEqual(await client().status({ status: 'built' }), { status: 'built' });
+      t.mock.restoreAll();
+    }
+  });
+
+  void it('a saved failed is success only when the stored error is the one sent', async (t) => {
+    fakeFetch(t, [timedOut, stale({ current: true, auditStatus: 'failed', attemptStatus: 'failed', auditError: 'boom' })]);
+    assert.deepEqual(await client().status({ status: 'failed', error: 'boom' }), { status: 'failed' });
     t.mock.restoreAll();
-    fakeFetch(t, [new Response('over', { status: 409 })]);
+    const reaped = { current: true, auditStatus: 'failed', attemptStatus: 'failed', auditError: 'stopped after 90 minutes' };
+    fakeFetch(t, [netError, stale(reaped)]);
+    await assert.rejects(client().status({ status: 'failed', error: 'boom' }), StaleAttempt);
+  });
+
+  void it('a 409 after a retry is stale unless the stored outcome is the status sent', async (t) => {
+    for (const stored of [
+      { current: false, auditStatus: 'built', attemptStatus: null },
+      { current: true, auditStatus: 'cancelled', attemptStatus: 'running' },
+      { current: true, auditStatus: 'failed', attemptStatus: 'lost' },
+      { current: true, auditStatus: 'failed', attemptStatus: 'stalled' },
+    ]) {
+      fakeFetch(t, [timedOut, stale(stored)]);
+      await assert.rejects(client().status({ status: 'failed' }), StaleAttempt);
+      t.mock.restoreAll();
+    }
+  });
+
+  void it('a 409 with no readable outcome is stale', async (t) => {
+    for (const body of ['', 'over', '{"error":"stale_attempt"}', `{"current":true,"auditStatus":"built"${' '.repeat(400)}`]) {
+      fakeFetch(t, [netError, new Response(body, { status: 409 })]);
+      await assert.rejects(client().status({ status: 'built' }), StaleAttempt);
+      t.mock.restoreAll();
+    }
+  });
+
+  void it('a 409 on the first try, or for a status that is not final, is stale', async (t) => {
+    fakeFetch(t, [stale({ current: true, auditStatus: 'failed', attemptStatus: 'failed' })]);
     await assert.rejects(client().status({ status: 'failed' }), StaleAttempt);
     t.mock.restoreAll();
-    fakeFetch(t, [
-      () => {
-        throw new DOMException('timeout', 'TimeoutError');
-      },
-      new Response('over', { status: 409 }),
-    ]);
+    fakeFetch(t, [timedOut, stale({ current: true, auditStatus: 'running', attemptStatus: 'running' })]);
     await assert.rejects(client().status({ status: 'running' }), StaleAttempt);
   });
 

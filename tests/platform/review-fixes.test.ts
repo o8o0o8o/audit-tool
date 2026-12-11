@@ -6,7 +6,7 @@ import { createTestDb, eq, SKIP_DB, type TestDb } from './db-harness';
 import { SECRET } from './helpers';
 import { artifacts, auditAttempts, audits, jobs, prospects, webhookDeliveries } from '../../web/db/schema';
 import { cancelAudit, startAudit } from '../../web/lib/core/audits';
-import { CoreError } from '../../web/lib/core/errors';
+import { CoreError, errorResponse } from '../../web/lib/core/errors';
 import { JOB_LIMITS, reapJobs, registerJob } from '../../web/lib/core/jobs';
 import { activeSessionPrincipal, login, revokeSession } from '../../web/lib/core/auth';
 import { runCronLoops } from '../../web/lib/platform/local/cron-loop';
@@ -314,3 +314,54 @@ void test(
     assert.equal(await statusOf(id), 'built');
   },
 );
+
+/** The reply body a refused status report sends the worker. */
+async function refusalBody(report: Promise<unknown>): Promise<Record<string, unknown>> {
+  const err = await report.then(
+    () => assert.fail('expected a refusal'),
+    (e: unknown) => e,
+  );
+  assert.ok(code('stale_attempt')(err));
+  const res = errorResponse(err);
+  assert.equal(res.status, 409);
+  return (await res.json()) as Record<string, unknown>;
+}
+
+void test('a stale status reply carries the stored outcome of the attempt', { skip: SKIP_DB }, async () => {
+  const saved = await audit('running');
+  await t.db.insert(auditAttempts).values({ auditId: saved, attempt: 1, status: 'running', dispatchNonce: 'n' });
+  await reportStatus(t.db, { auditId: saved, attempt: 1 }, { status: 'built' });
+  assert.deepEqual(await refusalBody(reportStatus(t.db, { auditId: saved, attempt: 1 }, { status: 'built' })), {
+    error: 'stale_attempt',
+    message: 'this attempt is no longer current',
+    auditStatus: 'built',
+    auditError: null,
+    current: true,
+    attemptStatus: 'built',
+  });
+
+  const cancelled = await audit('running');
+  await t.db.insert(auditAttempts).values({ auditId: cancelled, attempt: 1, status: 'running', dispatchNonce: 'n' });
+  await cancelAudit(t.db, internal, cancelled);
+  const afterCancel = await refusalBody(reportStatus(t.db, { auditId: cancelled, attempt: 1 }, { status: 'built' }));
+  assert.equal(afterCancel.auditStatus, 'cancelled');
+  assert.notEqual(afterCancel.attemptStatus, 'built');
+
+  const now = new Date('2026-11-21T10:00:00Z');
+  const old = new Date(now.getTime() - REAPER.maxRunMs - 60_000);
+  const reaped = await audit('running');
+  await t.db
+    .insert(auditAttempts)
+    .values({ auditId: reaped, attempt: 1, dispatchNonce: 'n', status: 'running', registeredAt: old, heartbeatAt: now });
+  await reap(t.db, { state: async () => 'running', cancel: async () => undefined }, { now });
+  const afterReap = await refusalBody(reportStatus(t.db, { auditId: reaped, attempt: 1 }, { status: 'built' }));
+  assert.equal(afterReap.auditStatus, 'failed');
+  assert.equal(afterReap.current, true);
+  assert.equal(afterReap.attemptStatus, 'failed');
+  assert.match(String(afterReap.auditError), /^stopped after \d+ minutes$/);
+});
+
+void test('only a stale_attempt reply carries stored details', async () => {
+  const res = errorResponse(new CoreError('conflict', 'busy', { auditStatus: 'built' }));
+  assert.deepEqual(await res.json(), { error: 'conflict', message: 'busy' });
+});

@@ -173,6 +173,8 @@ class ReportDataProcessor {
       ...((metadata as { singlePage?: unknown }).singlePage
         ? { singlePage: (metadata as { singlePage?: unknown }).singlePage }
         : {}),
+      // Present only when the run stopped with an error; the report says it stopped early.
+      ...((metadata as { crash?: unknown }).crash ? { crash: (metadata as { crash?: unknown }).crash } : {}),
       // Present only when the page cap stopped the crawl.
       ...((metadata as { pageCap?: unknown }).pageCap ? { pageCap: (metadata as { pageCap?: unknown }).pageCap } : {}),
       // The run's settings, for picking the audits its history compares with.

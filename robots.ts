@@ -1,6 +1,7 @@
 // Enable TypeScript imports via tsx
 import * as fs from 'fs';
 import { SCORING_VERSION, scoringVersionOf } from './lib/scoring/scoring-version';
+import { runSettingsOf } from './lib/scoring/run-settings';
 import * as path from 'path';
 import * as https from 'https';
 import * as http from 'http';
@@ -66,6 +67,11 @@ process.on('uncaughtException', (error) => {
 
 /** Severity ordering for prioritising which crawl findings to send to the LLM. */
 const SEVERITY_RANK: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 };
+
+/** An overall score for CLI lines and notifications: "72/100", or "not measured" when the run had none. */
+function scoreText(score: number | null | undefined): string {
+  return typeof score === 'number' ? `${score}/100` : 'not measured';
+}
 
 /** Previous audit's overall score for "vs Previous" — `??`, not `||`, so a real 0 isn't discarded as unmeasured. */
 export function previousScoreFrom(
@@ -192,17 +198,18 @@ async function audit() {
           );
           await batchSeo.audit();
 
-          const score = batchSeo.data.analysis?.summary?.overallScore ?? 0;
+          // No page loaded: no score (null), shown as "not measured" and left out of the average.
+          const score = batchSeo.data.analysis?.summary?.overallScore ?? null;
           const issues = batchSeo.data.analysis?.summary?.totalIssues ?? 0;
           results.push({ url: urls[i], score, issues, status: 'ok' });
-          console.log(noScore ? `  Issues: ${issues}` : `  Score: ${score}/100 | Issues: ${issues}`);
+          console.log(noScore ? `  Issues: ${issues}` : `  Score: ${scoreText(score)} | Issues: ${issues}`);
 
           await batchSeo.saveData();
           const batchHtmlPath = batchSeo.fileManager.getHtmlFilePath();
           generateHTML(batchSeo.file, batchSeo.domainName ?? 'unknown', batchHtmlPath, undefined, { noScore });
         } catch (e: unknown) {
           const err = e as Error;
-          results.push({ url: urls[i], score: 0, issues: 0, status: `error: ${err.message}` });
+          results.push({ url: urls[i], score: null, issues: 0, status: `error: ${err.message}` });
           console.error(`  Failed: ${err.message}`);
         }
       }
@@ -213,11 +220,15 @@ async function audit() {
       console.log('='.repeat(60));
       results.forEach((r) => {
         const icon =
-          r.status === 'ok' ? (r.score >= 70 ? '\x1b[32m\u2713\x1b[0m' : '\x1b[33m!\x1b[0m') : '\x1b[31m\u2717\x1b[0m';
+          r.status === 'ok'
+            ? (r.score ?? 0) >= 70
+              ? '\x1b[32m\u2713\x1b[0m'
+              : '\x1b[33m!\x1b[0m'
+            : '\x1b[31m\u2717\x1b[0m';
         console.log(
           noScore
             ? `  ${icon} ${r.url.padEnd(50)} Issues: ${r.issues}`
-            : `  ${icon} ${r.url.padEnd(50)} Score: ${String(r.score).padStart(3)} | Issues: ${r.issues}`,
+            : `  ${icon} ${r.url.padEnd(50)} Score: ${(r.score === null ? 'n/a' : String(r.score)).padStart(3)} | Issues: ${r.issues}`,
         );
       });
       console.log('='.repeat(60));
@@ -225,12 +236,10 @@ async function audit() {
         console.log('');
         process.exit(0);
       }
-      const avgScore =
-        Math.round(
-          results.filter((r) => r.status === 'ok').reduce((s, r) => s + r.score, 0) /
-            results.filter((r) => r.status === 'ok').length,
-        ) || 0;
-      console.log(`  Average score: ${avgScore}/100`);
+      const scored = results.flatMap((r) => (r.status === 'ok' && r.score !== null ? [r.score] : []));
+      console.log(
+        `  Average score: ${scored.length ? `${Math.round(scored.reduce((s, v) => s + v, 0) / scored.length)}/100` : 'not measured'}`,
+      );
       console.log('');
       process.exit(0);
     }
@@ -582,13 +591,16 @@ async function audit() {
       } else if (seo.data && seo.fileManager?.timestamp) {
         const manager = new HistoryManager(seo.domainName!);
 
-        // Get previous score before adding new snapshot
+        // Previous score before adding the new snapshot: the latest earlier run with the same
+        // settings, never this run's own snapshot (saved already if the run was restarted).
         try {
           const history = manager.loadHistory();
-          if (history?.audits && history.audits.length > 0) {
-            const lastAudit = history.audits[history.audits.length - 1];
-            seo.data.previousScore = previousScoreFrom(lastAudit);
-          }
+          const previous = HistoryManager.previousComparableAudit(
+            history?.audits ?? [],
+            seo.fileManager.timestamp,
+            runSettingsOf(seo.data),
+          );
+          if (previous) seo.data.previousScore = previousScoreFrom(previous);
         } catch (e: unknown) {
           console.debug('Could not load previous history:', (e as Error).message);
         }
@@ -716,14 +728,15 @@ async function audit() {
 
     // Extract summary once to avoid repeated deep property access
     const summary = seo.data.analysis?.summary ?? ({} as Record<string, unknown>);
-    const score = (summary.overallScore as number) ?? 0;
+    // No page loaded: no score. Reported as "not measured", never 0 (a CI check fails on it).
+    const measuredScore = typeof summary.overallScore === 'number' ? summary.overallScore : null;
     const totalIssues = (summary.totalIssues as number) ?? 0;
     const totalPages = Object.keys(seo.data.pageData?.pages ?? {}).length;
 
     // Generate SVG score badge
     try {
       const badgePath = path.join(seo.fileManager.resultsDir, 'badge.svg');
-      fs.writeFileSync(badgePath, generateBadgeSVG(score, seo.domainName!));
+      fs.writeFileSync(badgePath, generateBadgeSVG(measuredScore, seo.domainName!));
     } catch (e: unknown) {
       console.debug('Badge generation failed:', (e as Error).message);
     }
@@ -740,13 +753,18 @@ async function audit() {
       printAuditSummary(seo.data as AuditResultsExtended, seo.domainName!, clickableReportPath);
     }
 
-    // CI mode: exit with code 1 if score is below threshold
+    // CI mode: exit with code 1 if score is below threshold; a run with no score (no page loaded)
+    // always fails, whatever the threshold.
     if (args.ci !== null && args.ci !== undefined) {
-      if (score < args.ci) {
-        console.error(`\nCI check failed: score ${score} is below threshold ${args.ci}`);
+      if (measuredScore === null) {
+        console.error(`\nCI check failed: no score (no page loaded), threshold ${args.ci}`);
         process.exit(1);
       }
-      console.log(`\nCI check passed: score ${score} >= threshold ${args.ci}`);
+      if (measuredScore < args.ci) {
+        console.error(`\nCI check failed: score ${measuredScore} is below threshold ${args.ci}`);
+        process.exit(1);
+      }
+      console.log(`\nCI check passed: score ${measuredScore} >= threshold ${args.ci}`);
     }
 
     // Helper: POST JSON to a URL (used for Slack + webhooks)
@@ -769,11 +787,12 @@ async function audit() {
 
     // Send Slack notification if configured
     if (args.slack) {
-      const emoji = score >= 80 ? ':white_check_mark:' : score >= 60 ? ':warning:' : ':x:';
+      const emoji =
+        (measuredScore ?? 0) >= 80 ? ':white_check_mark:' : (measuredScore ?? 0) >= 60 ? ':warning:' : ':x:';
       postJson(
         args.slack,
         JSON.stringify({
-          text: `${emoji} *SEO Audit Complete: ${seo.domainName}*\nScore: *${score}/100* | Issues: ${totalIssues}\nCritical: ${(summary.criticalCount as number) ?? 0} | High: ${(summary.highCount as number) ?? 0}`,
+          text: `${emoji} *SEO Audit Complete: ${seo.domainName}*\nScore: *${scoreText(measuredScore)}* | Issues: ${totalIssues}\nCritical: ${(summary.criticalCount as number) ?? 0} | High: ${(summary.highCount as number) ?? 0}`,
         }),
         'Slack notification',
       );
@@ -791,7 +810,7 @@ async function audit() {
       if (process.platform === 'darwin' && !args.lead) {
         execFile('osascript', [
           '-e',
-          `display notification "Score: ${score}/100 | ${totalPages} pages crawled" with title "SEO Audit Complete" subtitle "${seo.domainName}"`,
+          `display notification "Score: ${scoreText(measuredScore)} | ${totalPages} pages crawled" with title "SEO Audit Complete" subtitle "${seo.domainName}"`,
         ]);
       }
     } catch (e: unknown) {
@@ -800,7 +819,7 @@ async function audit() {
 
     // Append to audit log
     try {
-      const logEntry = `${new Date().toISOString()} | ${seo.domainName} | Score: ${score} | Issues: ${totalIssues} | Pages: ${totalPages}\n`;
+      const logEntry = `${new Date().toISOString()} | ${seo.domainName} | Score: ${scoreText(measuredScore)} | Issues: ${totalIssues} | Pages: ${totalPages}\n`;
       fs.appendFileSync(`${args.lead ? LEAD_MODE.resultsBase : 'audit-results'}/audit.log`, logEntry);
     } catch (e: unknown) {
       console.debug('Audit log append failed:', (e as Error).message);

@@ -4,6 +4,7 @@
  * blocked or challenged. partial: 10–50 % blocked, or site probes refused.
  */
 import type { ScanQuality } from './site';
+import { pageStatus } from '../utils/page-status';
 
 export const BLOCKED_SHARE = 0.5;
 export const PARTIAL_SHARE = 0.1;
@@ -24,9 +25,15 @@ export const isBlockedErrorKey = (key: string): boolean => BLOCKED_ERROR_KEYS.ha
 /** A page answered with a status that means the site refused us. */
 export const isBlockedStatus = (status: unknown): boolean =>
   typeof status === 'number' && BLOCKED_ERROR_KEYS.has(String(status));
-/** A page was read when it answered 2xx; a page without a status was not read. */
-export const wasRead = (p: { status?: number | null; redirectOnly?: boolean }): boolean =>
-  !p.redirectOnly && typeof p.status === 'number' && p.status >= 200 && p.status < 300;
+/**
+ * A page was read when it answered 200, the same rule as `loadedPageCount` in the scores: a run where
+ * no page was read has no score. The status is the crawler's `status`, or `statusCode` on older
+ * salvage records (`pageStatus`).
+ */
+export const wasRead = (p: { status?: number | null; statusCode?: number | null; redirectOnly?: boolean }): boolean => {
+  const status = pageStatus(p);
+  return !p.redirectOnly && status === 200;
+};
 
 /**
  * Site probes whose `skipped` status can mean the site refused them. Only these count toward
@@ -54,7 +61,7 @@ export function countRefusedProbes(
 export interface ScanQualityInput {
   /** The URL that must be readable: the homepage, or the page of a single-page audit. */
   keyUrl: string;
-  pages: Array<{ url: string; finalUrl?: string | null; status?: number | null; redirectOnly?: boolean }>;
+  pages: Array<{ url: string; finalUrl?: string | null; status?: number | null; statusCode?: number | null; redirectOnly?: boolean }>;
   byError: Record<string, unknown>;
   sitemapTotal: number | null;
   sitemapCrawled: number | null;
@@ -84,11 +91,11 @@ export function computeScanQuality(input: ScanQualityInput): ScanQuality & { blo
     if (isBlockedErrorKey(key)) urls.forEach((u) => blockedUrls.add(u));
     else failed += urls.length;
   }
-  for (const p of input.pages) if (isBlockedStatus(p.status)) blockedUrls.add(p.url);
+  for (const p of input.pages) if (isBlockedStatus(pageStatus(p))) blockedUrls.add(p.url);
   const okPages = input.pages.filter((p) => !blockedUrls.has(p.url) && wasRead(p));
-  // A page record without a status, listed under no error, was still not read.
+  // A page that was not read and is listed under no error (no status, or 202, 204, 304…) still failed.
   failed += input.pages.filter(
-    (p) => !p.redirectOnly && typeof p.status !== 'number' && !errorUrls.has(p.url) && !blockedUrls.has(p.url),
+    (p) => !p.redirectOnly && !wasRead(p) && !errorUrls.has(p.url) && !blockedUrls.has(p.url),
   ).length;
   const blocked = blockedUrls.size;
   const requested = okPages.length + blocked + failed;

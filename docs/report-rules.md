@@ -75,6 +75,9 @@ against the measured `categoryScores`:
 
 Findings the catalog vets as error-tier (`isCataloguedErrorTier`: mixed content,
 noindex-in-sitemap, …) are exempt — known-serious regardless of the average.
+Agentic browsing and visual (UI) findings are exempt too: their severity is set
+by their own rules (the agentic check table, the visual analyzers), and they
+count in neither the SEO nor the Technical score.
 
 ## 4. Categorization
 
@@ -126,6 +129,19 @@ is ranked, categorized or de-duplicated.
 - With no preset, the history section sits after the main sections, just before
   the config block and pages table. Before a second audit exists it is one
   `.history-note` line, with no score cards.
+- History is read as of the run being rendered: its own snapshot is found by the
+  run folder name (`runTimestamp`), the trend stops there and the previous audit
+  is the one before it, so re-rendering an older run never compares it with a
+  later one. A run with no snapshot (a `--sites` batch run, a failed history
+  save) has no History. Only a history whose snapshots record no run falls back
+  to the newest two.
+- Scores of two audits are subtracted only when both were scored by the same
+  rules (`lib/scoring/scoring-version.ts`); otherwise History shows the "not
+  comparable" note instead of Score Change and category deltas.
+- With a findings filter (`--checks`, or a role preset that sets one), this
+  report's scores and issue counts come from part of the findings while earlier
+  audits counted all of them. History then shows no Score Change, Issues Change,
+  category deltas, score/issue trend charts or per-issue trends, and says why.
 - The HTML issues table (main and comparison) shows the first 10 issues after
   the severity/impact sort; the rest are hidden behind a "Show all (N)" toggle.
   A severity filter shows every issue of that severity; print shows all rows.
@@ -296,10 +312,23 @@ explanation cannot drift from the maths:
 - HTML report: an expandable "How is this score calculated?" block
   (`#score-rules`) in the executive summary; historical-progress score cards,
   the score trend chart, category deltas and the per-page Security / Cache /
-  A11y / Content columns link to it with an ⓘ.
+  A11y / Content columns link to it with an ⓘ. When `--sections` leaves the
+  executive summary out, the block goes into the Crawl setup panel, and the
+  "Skip to content" link points at the first section shown.
 - Phase 2 report: the Methodology section carries a category/weight/method
   table and the overall blend.
 - `generateComparison.ts` embeds the same block.
+
+**Not measured is not a score.** A category with nothing measured has no score
+(it is absent from `categoryScores`, never 0 or 100): Performance without lab
+or real-user data, Accessibility and Security when no page carried their
+results. It is left out of the overall blend and of every delta, and the HTML
+report, CSV exports, history, comparisons and CLI show "not measured" (or
+"n/a"). When no page loaded (every response an error, e.g. a firewall answering
+403), there is no score at all: no category and no overall score. Agentic
+browsing findings (their own Agentic score) and the opt-in visual (UI) findings
+never count in the SEO or Technical score; `classifyIssue` routes them by their
+`kind`, or by message for findings stored without one.
 
 The "estimated score after fixes" uses the same blend as the overall score
 (`blendOverallScore` in `lib/utils.ts`): each measured category recovers
@@ -313,3 +342,56 @@ recalculated from the filtered findings.
 `--no-score` removes every score and the rules text from both the HTML report
 and the Phase 2 report. The CSV export is unaffected. Covered by
 `tests/scoring-rules.test.ts`.
+
+## 8. History and exports
+
+- **One snapshot per run.** `HistoryManager.addAuditSnapshot` replaces the
+  snapshot with the same `runTimestamp`, so a run restarted with `--proceed`
+  after it saved its history does not add a second point to the trend.
+- **Only runs with the same settings are compared.** Each snapshot stores the
+  run settings that change what an audit finds (`lib/scoring/run-settings.ts`):
+  `--perf`, `--passive`, `--profile=public`, `--visual`, the agentic checks
+  and `--limit`. They are read from the run's results, and from
+  `metadata.json.gz` for the report (`agentic` is written only when off,
+  `limit` only when set). Settings follow the flags, not the site: a `--limit`
+  the whole sitemap fits in counts as no limit, and the page cap is recorded
+  but not compared (whether the default cap stops a crawl depends on the
+  site's size); a comparison where the cap cut a crawl carries a note. A speed
+  preset counts through what it sets (`quick` = `--limit=50`, `deep` =
+  `--perf`); `--sections`, `--checks` and `--no-score` only filter the report
+  and are not settings. When two snapshots differ, the comparison
+  (`compareAudits`, `generateComparison.ts`, the HTML History section) says
+  "Different settings (…)" and shows no score change, no deltas and no fixed /
+  new issues. A snapshot saved before settings were recorded is still
+  compared, with a note.
+- **The previous audit** of a run (HTML History, the CLI's "vs Previous") is
+  the latest earlier snapshot with the same settings
+  (`HistoryManager.previousComparableAudit`), never the run's own snapshot;
+  the trend keeps only the audits with the run's settings. A run resumed with
+  `--proceed` keeps the checkpoint's `--passive`, `--profile=public` and
+  `--limit` (passive and the public profile are never turned off); the site
+  probes get these resolved values (`siteProbeRunSettings`), not the command
+  line or `SEO_AUDIT_PROFILE`.
+- **Issue counts are page counts.** History snapshots, `issues_breakdown.csv`
+  and the HTML report's CSV export and "minimum pages" filter use the
+  finding's `count`, not the length of its example list (capped at 100).
+  Snapshots saved before that (no `settings`) stored the capped length: a count
+  of 100 there is a lower bound, so it gives no "Increased" line, no trend
+  direction and no change figure unless the newer count is below 100.
+- **CSV cells** follow one rule (`lib/utils/csv.ts`) in `generateCSV.ts` and in
+  the HTML report's download buttons, which embed the same functions: a text
+  starting with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading
+  `'`, a cell with a comma, quote, line break or carriage return is quoted, and
+  finding examples are written as text (tags dropped, entities decoded).
+- **A missing value is not 0.** Performance averages, page sizes and the
+  word-count chart read loaded HTML pages only (status 200, no redirect stub,
+  no file) and leave out a page without the value. In two-site comparisons a
+  category, metric or insight missing on either side gets no bar and no delta.
+  The HTML report's two-site comparison, its summary CSV and the `--compare`
+  comparison report (`lib/comparison/comparison-audit.ts`: scores, issue
+  counts, per-page metrics; "fixed" = on the origin page only) all give the
+  compare site minus the origin site, read as "origin → compare"; history
+  comparisons give the newer audit minus the older.
+- `summary.csv` labels the score "Overall score" and counts the whole sitemap
+  (the per-sitemap totals, as the executive summary does), not the part
+  `--limit` kept.

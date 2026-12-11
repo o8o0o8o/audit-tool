@@ -63,6 +63,7 @@ import {
   type Severity,
 } from './live-verifier';
 import type { IssueDetail } from '../phase2/types';
+import { firstExampleUrl, writeRefutedReport, type RefutedEntry } from '../phase2/refuted-report';
 
 export interface VerifyPhaseOptions {
   /** Surface API/cache errors and per-finding verdict logs. */
@@ -81,6 +82,8 @@ interface ResolvedState {
   narratives: Partial<Record<Section, string | null>>;
   anomalies: Anomaly[];
   suppressed: ReadonlySet<string>;
+  /** Findings the Phase 2 AI review removed, kept in `audit-report.refuted.md`. */
+  llmDropped: RefutedEntry[];
   noScore: boolean;
   selection: ReportSelection;
   verbose: boolean;
@@ -137,6 +140,7 @@ export async function runVerifyPhase(runDir: string, options: VerifyPhaseOptions
     narratives: (persisted?.narratives ?? {}) as Partial<Record<Section, string | null>>,
     anomalies: (persisted?.anomalies ?? []) as Anomaly[],
     suppressed: new Set(persisted?.suppressed ?? []),
+    llmDropped: Array.isArray(persisted?.llmDropped) ? persisted.llmDropped : [],
     noScore: options.noScore ?? persisted?.noScore ?? false,
     selection: {
       sections: persisted?.sections,
@@ -326,7 +330,13 @@ async function runOfflineVerification(artifacts: AuditArtifacts, state: Resolved
       reason: res?.reason ?? 'contradicted by crawl data',
     };
   });
-  const refutedPath = writeRefutedReport(artifacts.runDir, artifacts.manifest.domain, 'data', refutedEntries);
+  const refutedPath = writeRefutedReport(
+    artifacts.runDir,
+    artifacts.manifest.domain,
+    'data',
+    refutedEntries,
+    state.llmDropped,
+  );
   if (refutedPath) console.log(`📄 Refuted findings (dropped): ${refutedPath}`);
 
   return pdfPath;
@@ -408,74 +418,6 @@ export function verdictBreakdownLine(verdicts: LiveVerdict[]): string {
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .map(([c, n]) => `${n} ${REASON_LABELS[c] ?? c}`);
   return `> **Why findings are unverified** (${unverifiedCount} of the ${verdicts.length} live-checked findings remain unverified): ${parts.join(', ')}. None of these are defects — each is a deliberate non-decision.\n`;
-}
-
-/** First real http(s) URL across a finding's example strings (skips templated
- *  `{N}` series keys), or undefined. Examples may be markdown/HTML or bare URLs. */
-export function firstExampleUrl(examples: string[] | undefined): string | undefined {
-  for (const ex of examples ?? []) {
-    for (const url of ex.match(/https?:\/\/[^\s)\]<>"']+/g) ?? []) {
-      // Strip trailing sentence punctuation a bare URL in prose can pick up
-      // ("…available at https://e.com/x." → drop the period).
-      if (!/[{}]/.test(url)) return url.replace(/[.,;:]+$/, '');
-    }
-  }
-  return undefined;
-}
-
-/** One dropped finding, for the refuted-findings report. */
-export interface RefutedEntry {
-  title: string;
-  severity?: string;
-  /** Live checker kind that drove the refute (live pass only). */
-  kind?: string;
-  /** The example URL / signal that was re-checked. */
-  exampleUrl?: string;
-  /** Why it was dropped (the verdict's reason). */
-  reason: string;
-}
-
-/**
- * Write the findings the verification pass DROPPED to a separate
- * `audit-report.refuted.md`. These never appear in the verified report (they
- * were refuted — already-fixed or analyzer false positives), but they're worth
- * keeping: a recurring refute is a candidate analyzer bug. Returns the path, or
- * null when nothing was refuted (no empty file is written).
- */
-export function writeRefutedReport(
-  runDir: string,
-  domain: string,
-  mode: 'live' | 'data',
-  entries: RefutedEntry[],
-): string | null {
-  if (entries.length === 0) return null;
-  const stamp = `${new Date().toISOString().replace('T', ' ').slice(0, 16)} UTC`;
-  const intro =
-    mode === 'live'
-      ? `> **Refuted by the live verification pass** (${stamp}). Each issue below was in the audit report, but a live re-fetch of its first example **contradicted the claim**, so it was DROPPED from \`audit-report.verified.md\`. These are likely already-fixed issues or analyzer false positives. The live site can change, so this reflects a point in time.`
-      : `> **Refuted by the deterministic verification pass.** Each issue below was in the audit report, but the crawl data on disk **contradicted the claim**, so it was DROPPED from \`audit-report.verified.md\`. These are candidate analyzer false positives worth investigating.`;
-  const lines: string[] = [
-    `# ${domain} — refuted findings`,
-    '',
-    intro,
-    '',
-    `**${entries.length} finding(s) dropped.**`,
-    '',
-  ];
-  for (const e of entries) {
-    lines.push(`## ${stripHtml(e.title)}`, '');
-    const meta = [e.severity ? e.severity.toUpperCase() : null, e.kind ? `kind: \`${e.kind}\`` : null]
-      .filter(Boolean)
-      .join(' · ');
-    if (meta) lines.push(meta, '');
-    // The live pass re-fetches a specific URL; the data pass cross-checks crawl
-    // data on disk, so call the URL an "Example" there rather than "Re-checked".
-    if (e.exampleUrl) lines.push(`- **${mode === 'live' ? 'Re-checked' : 'Example'}:** ${e.exampleUrl}`);
-    lines.push(`- **Why dropped:** ${stripHtml(e.reason)}`, '');
-  }
-  const mdPath = path.join(runDir, 'audit-report.refuted.md');
-  fs.writeFileSync(mdPath, lines.join('\n'));
-  return mdPath;
 }
 
 /**
@@ -872,7 +814,13 @@ async function runLiveVerification(artifacts: AuditArtifacts, state: ResolvedSta
       reason: v?.reason ?? 'contradicted by the live page',
     };
   });
-  const refutedPath = writeRefutedReport(artifacts.runDir, artifacts.manifest.domain, 'live', refutedEntries);
+  const refutedPath = writeRefutedReport(
+    artifacts.runDir,
+    artifacts.manifest.domain,
+    'live',
+    refutedEntries,
+    state.llmDropped,
+  );
   if (refutedPath) console.log(`📄 Refuted findings (dropped): ${refutedPath}`);
 
   return pdfPath;

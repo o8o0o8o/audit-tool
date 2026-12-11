@@ -13,9 +13,16 @@
  */
 
 import type { SeverityLevel } from '../types';
+import { isFindingKind } from '../constants';
+import { isAgenticFinding } from '../analyzers/agentic/agentic-checks';
+import { isVisualFinding } from '../phase2/categorize';
 
 export type IssueTier = 'error' | 'warning' | 'notice';
-export type IssueCategory = 'seo' | 'performance' | 'accessibility' | 'security' | 'technical';
+/**
+ * `agentic` (the agentic browsing checks, scored by their own agentic score) and `ux` (the opt-in
+ * visual checks) are never counted in the SEO or Technical score.
+ */
+export type IssueCategory = 'seo' | 'performance' | 'accessibility' | 'security' | 'technical' | 'agentic' | 'ux';
 
 export interface IssueDescriptor {
   tier: IssueTier;
@@ -38,25 +45,27 @@ export function severityToTier(severity: SeverityLevel | string | undefined): Is
  */
 export const ISSUE_CATALOG: Record<string, IssueDescriptor> = {
   // ─── Visual ───────────────────────────────────────────────────────────────
-  'Broken images detected': { tier: 'error', category: 'technical' },
-  'Failed image or media requests': { tier: 'warning', category: 'technical' },
+  // The opt-in visual checks (--visual) are reported in the UX section and never scored: a run
+  // with them must not score lower than the same site without them.
+  'Broken images detected': { tier: 'error', category: 'ux' },
+  'Failed image or media requests': { tier: 'warning', category: 'ux' },
   'Images upscaled beyond natural resolution': { tier: 'notice', category: 'performance' },
   'CSS background images upscaled beyond natural resolution': { tier: 'notice', category: 'performance' },
-  'Unrendered template tokens in page text': { tier: 'error', category: 'technical' },
-  'Raw HTML or JSX code shown as page text': { tier: 'error', category: 'technical' },
-  'Placeholder text (lorem ipsum) on page': { tier: 'warning', category: 'technical' },
-  'Garbled characters (mojibake) in page text': { tier: 'warning', category: 'technical' },
-  'Text clipped by its container': { tier: 'notice', category: 'technical' },
-  'Text overlaps other text': { tier: 'warning', category: 'technical' },
-  'Image stretched out of proportion': { tier: 'warning', category: 'technical' },
-  'In-page link points to a missing section': { tier: 'notice', category: 'technical' },
-  'Duplicate entries in a list': { tier: 'notice', category: 'technical' },
-  'Large empty area on page': { tier: 'notice', category: 'technical' },
-  'Page scrolls sideways on desktop': { tier: 'warning', category: 'technical' },
-  'Menu button does not open a menu': { tier: 'error', category: 'technical' },
-  'Control does not respond to a click': { tier: 'warning', category: 'technical' },
-  'JavaScript error when a control is clicked': { tier: 'error', category: 'technical' },
-  'Site search does not work': { tier: 'error', category: 'technical' },
+  'Unrendered template tokens in page text': { tier: 'error', category: 'ux' },
+  'Raw HTML or JSX code shown as page text': { tier: 'error', category: 'ux' },
+  'Placeholder text (lorem ipsum) on page': { tier: 'warning', category: 'ux' },
+  'Garbled characters (mojibake) in page text': { tier: 'warning', category: 'ux' },
+  'Text clipped by its container': { tier: 'notice', category: 'ux' },
+  'Text overlaps other text': { tier: 'warning', category: 'ux' },
+  'Image stretched out of proportion': { tier: 'warning', category: 'ux' },
+  'In-page link points to a missing section': { tier: 'notice', category: 'ux' },
+  'Duplicate entries in a list': { tier: 'notice', category: 'ux' },
+  'Large empty area on page': { tier: 'notice', category: 'ux' },
+  'Page scrolls sideways on desktop': { tier: 'warning', category: 'ux' },
+  'Menu button does not open a menu': { tier: 'error', category: 'ux' },
+  'Control does not respond to a click': { tier: 'warning', category: 'ux' },
+  'JavaScript error when a control is clicked': { tier: 'error', category: 'ux' },
+  'Site search does not work': { tier: 'error', category: 'ux' },
   // ─── Browser-reported issues (Chrome Issues panel) ──────────────────────
   'Requests blocked by the browser (CORS)': { tier: 'warning', category: 'technical' },
   "Resources blocked by the site's own Content Security Policy": { tier: 'warning', category: 'technical' },
@@ -188,11 +197,15 @@ const TITLE_PATTERN_OVERRIDES: Array<{ rx: RegExp; descriptor: IssueDescriptor }
 ];
 
 /**
- * Classify an issue. Falls back to severity-based tier + keyword-based
- * category when not catalogued.
+ * Classify an issue. An agentic or visual finding is decided by its stable `kind` first (and, for
+ * findings stored without one, by its message): its category is `agentic` / `ux`, never SEO or
+ * Technical. Otherwise falls back to severity-based tier + keyword-based category when not
+ * catalogued.
  */
-export function classifyIssue(title: string, severity?: SeverityLevel | string): IssueDescriptor {
+export function classifyIssue(title: string, severity?: SeverityLevel | string, kind?: unknown): IssueDescriptor {
+  const family = findingFamily(title, kind);
   const exact = ISSUE_CATALOG[title];
+  if (family) return { tier: exact?.tier ?? severityToTier(severity), category: family };
   if (exact) return exact;
   for (const { rx, descriptor } of TITLE_PATTERN_OVERRIDES) {
     if (rx.test(title)) return descriptor;
@@ -243,6 +256,15 @@ const CATEGORY_PATTERNS: Array<{ category: IssueCategory; rx: RegExp }> = [
     rx: /\b(redirect chain|redirect loop|http error|5\d{2}|dns|ipv6|aaaa|iframe|doctype|deprecated|cms|framework|popup|interstitial|overlay|ad density|document\.write|open redirect|nameserver|spelling|misspell)\b/i,
   },
 ];
+
+/** `agentic` / `ux` for an agentic-browsing or visual finding (kind first, then message), else null. */
+function findingFamily(title: string, kind: unknown): 'agentic' | 'ux' | null {
+  if (isFindingKind(kind)) return kind.startsWith('agentic:') ? 'agentic' : 'ux';
+  const text = title.replace(/<[^>]*>/g, '').trim();
+  if (isVisualFinding(text)) return 'ux';
+  if (isAgenticFinding(text)) return 'agentic';
+  return null;
+}
 
 function inferCategory(title: string): IssueCategory {
   for (const { category, rx } of CATEGORY_PATTERNS) {

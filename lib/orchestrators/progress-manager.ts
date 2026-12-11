@@ -72,6 +72,7 @@ interface MetadataData {
   visual?: boolean;
   passive?: boolean;
   publicProfile?: boolean;
+  limit?: number;
   leadScan?: unknown;
   singlePage?: unknown;
   homeRedirect?: HomeRedirect;
@@ -189,10 +190,37 @@ export const RESTORED_METADATA_FIELDS = [
   'homeRedirect',
   'homeRedirectRefused',
   'pageCap',
+  'agentic',
+  'limit',
 ] as const;
 
 /** Metadata fields `loadProgress` does not copy as written: `visual` has its own rule, `crash` is dropped. */
 export const NOT_RESTORED_METADATA_FIELDS = ['visual', 'crash'] as const;
+
+/**
+ * On `--proceed` the checkpoint's settings carry on, like `visual`, so the whole run is one audit
+ * with one set of settings. `passive` and `publicProfile` only ever add a restriction: on if
+ * either the checkpoint or the command line has them (a checkpoint from before they were
+ * recorded cannot turn them off). The checkpoint's `--limit` wins when it recorded one.
+ */
+export function resolveResumeSettings(
+  requested: { passive: boolean; publicProfile: boolean; limit: number | null },
+  checkpoint: { passive?: unknown; publicProfile?: unknown; limit?: unknown },
+): { passive: boolean; publicProfile: boolean; limit: number | null; warnings: string[] } {
+  const warnings: string[] = [];
+  const passive = requested.passive || checkpoint.passive === true;
+  if (passive !== requested.passive) warnings.push('the resumed audit ran with --passive; keeping it on.');
+  const publicProfile = requested.publicProfile || checkpoint.publicProfile === true;
+  if (publicProfile !== requested.publicProfile) {
+    warnings.push('the resumed audit ran with --profile=public; keeping it.');
+  }
+  const saved = typeof checkpoint.limit === 'number' && checkpoint.limit > 0 ? checkpoint.limit : null;
+  const limit = saved ?? requested.limit;
+  if (saved !== null && saved !== requested.limit) {
+    warnings.push(`--limit is ${requested.limit ?? 'not set'} but the resumed audit ran with --limit=${saved}; keeping ${saved}.`);
+  }
+  return { passive, publicProfile, limit, warnings };
+}
 
 /** The checkpoint `metadata.json` payload; records `visual` so `--proceed` resumes with the same setting. */
 export function buildCheckpointMetadata(results: ProgressResults) {
@@ -219,6 +247,10 @@ export function buildCheckpointMetadata(results: ProgressResults) {
     ...(results.pageCap ? { pageCap: results.pageCap } : {}),
     // Only when the run stopped with an error; never restored, so a resumed run clears it.
     ...(results.crash ? { crash: results.crash } : {}),
+    // Run settings that are not on by default, for the history's settings check
+    // (`lib/scoring/run-settings.ts`): absent means agentic checks on and no --limit.
+    ...(results.agentic === false ? { agentic: false } : {}),
+    ...(results.limit ? { limit: results.limit } : {}),
   };
 }
 
@@ -255,6 +287,10 @@ export interface ProgressResults {
   pageCap?: unknown;
   /** The run stopped with an error (`CrashRecord`); cleared by a resume. */
   crash?: CrashRecord;
+  /** `--no-agentic`: false when the agentic browsing checks were off. */
+  agentic?: boolean;
+  /** `--limit`: the sitemap page limit of the run. */
+  limit?: number | null;
   pageData: Omit<CrawlState, 'linkFrontier'> & {
     linkFrontier?: Set<string> | string[];
     /** Page each discovered link was first found on (`PageInfo.discoveredOn`). */

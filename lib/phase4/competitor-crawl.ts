@@ -17,6 +17,8 @@ import { parse } from 'node-html-parser';
 import { CONTENT_RESEARCH, STOP_WORDS } from '../constants';
 import { isFetchAllowed } from '../../validators';
 import { SitemapParser } from '../parsers/sitemap-parser';
+import { normalizeHost } from '../crawler/home-redirect';
+import { blockedResponseReason, type HeaderSource } from '../utils/blocked-fetch';
 import type { PageInfo } from '../types';
 import type { CompetitorProfile } from './types';
 
@@ -70,6 +72,45 @@ export function normaliseOrigin(input: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** The host a competitor is compared by: lower-case, no trailing dot, punycode, no leading `www.`. */
+export function competitorHostKey(hostOrUrl: string): string {
+  return normalizeHost(hostOrUrl).replace(/^www\./, '');
+}
+
+/**
+ * Competitor inputs as origins, in order: invalid entries, repeats (apex and `www.` are one
+ * site) and the audited site itself are dropped; at most `max` are kept.
+ */
+export function uniqueCompetitorOrigins(inputs: readonly string[], ourOrigin: string | null, max: number): string[] {
+  const seen = new Set<string>();
+  if (ourOrigin) seen.add(competitorHostKey(ourOrigin));
+  const out: string[] = [];
+  for (const input of inputs) {
+    const origin = normaliseOrigin(input);
+    if (!origin) continue;
+    const key = competitorHostKey(origin);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(origin);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+/**
+ * Why a competitor page response is not content, or null when it is: a refusal or bot challenge
+ * (a blocked request is never evidence), or any other non-2xx answer (a 404 page is not a topic).
+ */
+export function competitorPageSkipReason(
+  status: number,
+  headers: HeaderSource | null | undefined,
+  body: string,
+): string | null {
+  const blocked = blockedResponseReason(status, headers, body);
+  if (blocked) return blocked;
+  return status >= 200 && status < 300 ? null : `HTTP ${status}`;
 }
 
 /** True when a URL's path looks like editorial/content worth prioritising. */
@@ -142,6 +183,7 @@ async function urlsFromHomepage(browser: Browser, origin: string, host: string, 
 
 interface FetchedPage {
   url: string;
+  status: number;
   title: string;
   h1: string[];
   h2: string[];
@@ -160,13 +202,24 @@ async function shimContext(context: { addInitScript: (s: { content: string }) =>
   await context.addInitScript({ content: 'window.__name = window.__name || function (f) { return f; };' });
 }
 
-/** Navigate one URL and extract title/headings/main text. Null on failure. */
-async function fetchPage(browser: Browser, url: string, timeoutMs: number): Promise<FetchedPage | null> {
+/**
+ * Navigate one URL and extract title/headings/main text. `skipped` when the answer is not
+ * content (see {@link competitorPageSkipReason}); null on a navigation failure.
+ */
+async function fetchPage(
+  browser: Browser,
+  url: string,
+  timeoutMs: number,
+): Promise<FetchedPage | { skipped: string } | null> {
   const context = await browser.newContext();
   try {
     await shimContext(context);
     const page = await context.newPage();
-    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+    const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+    if (!response) return null;
+    const body = await response.text().catch(() => '');
+    const skipped = competitorPageSkipReason(response.status(), response.headers(), body);
+    if (skipped) return { skipped };
     const data = await page.evaluate(() => {
       const norm = (s: string | null) => (s || '').replace(/\s+/g, ' ').trim();
       const pick = (sel: string) =>
@@ -186,7 +239,7 @@ async function fetchPage(browser: Browser, url: string, timeoutMs: number): Prom
       }
       return { title: norm(document.title), h1: pick('h1'), h2: pick('h2'), h3: pick('h3'), text };
     });
-    return { url, ...data };
+    return { url, status: response.status(), ...data };
   } catch {
     return null;
   } finally {
@@ -199,8 +252,8 @@ function toPageInfo(fp: FetchedPage): PageInfo {
   const wordCount = fp.text ? fp.text.split(/\s+/).filter(Boolean).length : 0;
   const page = {
     url: fp.url,
-    status: 200,
-    statusCode: 200,
+    status: fp.status,
+    statusCode: fp.status,
     title: fp.title,
     headings: {
       h1: fp.h1,
@@ -271,11 +324,16 @@ export async function crawlCompetitor(originInput: string, opts: { verbose?: boo
 
     const fetched = await pool(selected, CONTENT_RESEARCH.COMPETITOR_FETCH_CONCURRENCY, (u) => fetchPage(b, u, timeoutMs));
     const pages: Record<string, PageInfo> = {};
+    let skipped = 0;
     for (const fp of fetched) {
-      if (fp && fp.text) pages[fp.url] = toPageInfo(fp);
+      if (fp && 'skipped' in fp) skipped++;
+      else if (fp?.text) pages[fp.url] = toPageInfo(fp);
     }
     const pagesCrawled = Object.keys(pages).length;
-    if (opts.verbose) console.log(`   ${host}: ${pagesCrawled}/${selected.length} pages with content`);
+    if (opts.verbose)
+      console.log(
+        `   ${host}: ${pagesCrawled}/${selected.length} pages with content${skipped ? ` (${skipped} refused, challenged or not 2xx)` : ''}`,
+      );
     return {
       origin,
       host,
@@ -283,7 +341,12 @@ export async function crawlCompetitor(originInput: string, opts: { verbose?: boo
       pagesAttempted: selected.length,
       pages,
       discovered: false,
-      error: pagesCrawled === 0 ? 'no content pages crawled' : undefined,
+      error:
+        pagesCrawled === 0
+          ? skipped
+            ? `no content pages crawled (${skipped} refused, challenged or not 2xx)`
+            : 'no content pages crawled'
+          : undefined,
     };
   } catch (e: unknown) {
     return { origin, host, pagesCrawled: 0, pagesAttempted: 0, pages: {}, discovered: false, error: (e as Error).message };

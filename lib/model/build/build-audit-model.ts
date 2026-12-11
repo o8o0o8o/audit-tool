@@ -17,7 +17,7 @@ import { consolidateFindings } from '../../phase2/consolidate';
 import { deriveCode, findingId } from '../finding-codes';
 import { pgSafe } from '../pg-safe';
 import { computePageCounts } from '../../utils/page-counts';
-import { computeScanQuality, wasRead } from '../scan-quality';
+import { computeScanQuality, countRefusedProbes, wasRead } from '../scan-quality';
 import { SiteDocument, type Finding } from '../site';
 import { MODEL_VERSION } from '../version';
 import { PAGE_CHUNK_SIZE, PageRecord, type RunData } from '../page';
@@ -189,9 +189,7 @@ export function readRun(runDir: string, modeHint?: 'full' | 'quick' | 'page'): R
     `https://${domain}/`;
   const keyUrl = mode === 'page' ? ((metadata.singlePage?.url as string) ?? pages[0]?.url ?? home) : home;
   const checks = ((metadata.siteChecks?.checks ?? []) as Json[]).filter((c) => c && c.id);
-  const probesBlocked = checks.filter(
-    (c) => c.status === 'skipped' && /blocked|refused|403|429|rate.?limit/i.test(String(c.note ?? '')),
-  ).length;
+  const probesBlocked = countRefusedProbes(checks);
   const homePage = pages.find((p) => p.url === keyUrl) ?? pages[0];
   const quality = computeScanQuality({
     keyUrl,

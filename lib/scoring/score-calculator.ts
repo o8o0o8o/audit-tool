@@ -20,6 +20,7 @@ import { stripIssueSeverity, compareExamplesWorstFirst, blendOverallScore } from
 import { EXTENDED_FIX_RECOMMENDATIONS } from './fix-recommendations-extended';
 import { logNormalScore, urlPassScore, mean } from './methodologies';
 import { classifyIssue, type IssueTier, type IssueCategory } from './seo-catalog';
+import { pageStatus } from '../utils/page-status';
 import type {
   PerformanceSource,
   PageInfo,
@@ -168,19 +169,27 @@ class ScoreCalculator {
     field: FieldMetrics | null = null,
   ): CategoryScores {
     const pageArray = Object.values(pages || {}) as PageInfo[];
+    // No page loaded (every response an error, e.g. a firewall answering 403 everywhere): nothing
+    // on the site was measured, so there is no score at all. Scoring the error pages gave 100 for
+    // Accessibility and Security (the analyzers never ran) next to a "Site blocked the crawler" note.
+    if (loadedPageCount(pages) === 0) return {};
     const totalPages = scoredPageCount(pages);
     const issues = enrichIssues(analysisData);
 
-    const performance = scorePerformance(pageArray, field);
-    const scores: CategoryScores = {
-      seo: roundScore(scoreFromUrlPass(issues, 'seo', totalPages)),
-      technical: roundScore(scoreFromUrlPass(issues, 'technical', totalPages)),
-      ...(performance === null ? {} : { performance: roundScore(performance) }),
-      accessibility: roundScore(scoreAccessibility(pageArray)),
-      security: roundScore(scoreSecurity(pageArray)),
-    };
-    const agentic = scoreAgentic(pages, analysisData.details);
-    return agentic === null ? scores : { ...scores, agentic };
+    // A category with nothing measured is absent (left out of the overall and of deltas), never 100.
+    const measured = (value: number | null): number | undefined =>
+      value === null || !Number.isFinite(value) ? undefined : roundScore(value);
+    const scores: CategoryScores = {};
+    const entries: Array<[keyof CategoryScores, number | undefined]> = [
+      ['seo', measured(scoreFromUrlPass(issues, 'seo', totalPages))],
+      ['technical', measured(scoreFromUrlPass(issues, 'technical', totalPages))],
+      ['performance', measured(scorePerformance(pageArray, field))],
+      ['accessibility', measured(scoreAccessibility(pageArray))],
+      ['security', measured(scoreSecurity(pageArray))],
+      ['agentic', scoreAgentic(pages, analysisData.details) ?? undefined],
+    ];
+    for (const [key, value] of entries) if (value !== undefined) scores[key] = value;
+    return scores;
   }
 
   static identifyQuickWins(issueDetails: Record<string, AnalysisDetail>): QuickWinFull[] {
@@ -192,7 +201,7 @@ class ScoreCalculator {
       const affected = data.count || data.examples?.length || 0;
       if (affected <= 0 || !recommendation.effort) continue;
 
-      const desc = classifyIssue(title, data.severity);
+      const desc = classifyIssue(title, data.severity, data.kind);
       const impactScore = this.calculateImpactScore(desc.tier, affected);
       const effortMinutes = this.parseEffort(recommendation.effort);
 
@@ -271,9 +280,19 @@ class ScoreCalculator {
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
-function roundScore(value: number | null): number {
-  if (value === null || !Number.isFinite(value)) return 100;
+function roundScore(value: number): number {
   return Math.round(Math.max(0, Math.min(100, value)));
+}
+
+/**
+ * Pages the page analyzers ran on: HTML pages that answered 200 (`status`, or a salvage record's
+ * `statusCode`). The crawler analyzes only a 200; any other answer — another 2xx such as a 202
+ * firewall challenge, a redirect stub, 403, 404, 500 — and a page without a status is recorded as
+ * an error, so no score may be made from it.
+ */
+export function loadedPageCount(pages: Record<string, PageInfo> | undefined | null): number {
+  return Object.values(pages ?? {}).filter((p) => p && !p.nonHtml && !p.redirectOnly && pageStatus(p) === 200)
+    .length;
 }
 
 function enrichIssues(analysisData: {
@@ -284,7 +303,7 @@ function enrichIssues(analysisData: {
   const seen = new Set<string>();
 
   for (const [title, detail] of Object.entries(analysisData.details ?? {})) {
-    const { tier, category } = classifyIssue(title, detail.severity);
+    const { tier, category } = classifyIssue(title, detail.severity, detail.kind);
     const urls: string[] = [];
     for (const example of detail.examples ?? []) {
       urls.push(...extractUrlsFromExample(example));
@@ -348,14 +367,13 @@ function issueFactor(issue: EnrichedIssue, totalPages: number): number | null {
 }
 
 /**
- * Pages the SEO and Technical shares are taken over: every page the crawl
- * loaded, error responses (404, 500…) included, since findings about those
- * errors name them. A redirect source and a non-HTML file (image, PDF) are
- * records of a URL, not pages, so they are left out. At least 1.
+ * Pages the SEO and Technical shares are taken over: the pages that answered
+ * 200 (`loadedPageCount`), so error and blocked responses do not dilute a
+ * finding's share. A finding about error pages still counts; its share caps
+ * at 1. At least 1.
  */
 export function scoredPageCount(pages: Record<string, PageInfo> | undefined | null): number {
-  const real = Object.values(pages ?? {}).filter((p) => p && !p.redirectOnly && !p.nonHtml).length;
-  return Math.max(real, 1);
+  return Math.max(loadedPageCount(pages), 1);
 }
 
 /** One finding's place in the SEO or Technical formula. */

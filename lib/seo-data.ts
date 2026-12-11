@@ -14,7 +14,7 @@ import { sanitizeDomainName } from '../validators';
 import { FileManager } from './storage/file-manager';
 import { ScoreCalculator } from './scoring/score-calculator';
 import { ErrorAggregator, isDefectivePageOwnerFinding } from './utils/error-aggregator';
-import { ProgressManager, resolveResumeVisual } from './orchestrators/progress-manager';
+import { ProgressManager, resolveResumeSettings, resolveResumeVisual } from './orchestrators/progress-manager';
 import { AuditOrchestrator } from './orchestrators/audit-orchestrator';
 import { CrawlerEngine } from './crawler/crawler-engine';
 import { followHomeDomainMove } from './crawler/home-redirect';
@@ -23,8 +23,8 @@ import { SitemapParser } from './parsers/sitemap-parser';
 import { probeSitemapMedia } from './orchestrators/sitemap-media-probe';
 import type { CrashRecord } from './orchestrators/progress-manager';
 import { AEOAnalyzer } from './analyzers/seo/aeo-analyzer';
-import { SiteTextFilesAnalyzer } from './analyzers/seo/site-text-files-analyzer';
-import { runSiteProbes } from './analyzers/site-checks/site-probes';
+import { SiteTextFilesAnalyzer, siteTextFileChecks } from './analyzers/seo/site-text-files-analyzer';
+import { runSiteProbes, type SiteProbeContext } from './analyzers/site-checks/site-probes';
 import { RequestCounter } from './leads/request-counter';
 import { robotsBlockedPageFinding } from './orchestrators/single-page';
 
@@ -64,6 +64,18 @@ export function crawlPageBudget(
 ): number | null {
   if (lead) return limit || null;
   return fullAuditPageBudget(limit, cap);
+}
+
+/**
+ * The run settings the site probes get: the resolved `passive` and public profile (on `--proceed`
+ * the checkpoint's, see `resolveResumeSettings`), so the probes never decide from the
+ * environment or the command line alone.
+ */
+export function siteProbeRunSettings(settings: {
+  passive: boolean;
+  publicProfile: boolean;
+}): Pick<SiteProbeContext, 'passive' | 'profile'> {
+  return { passive: settings.passive, profile: settings.publicProfile ? 'public' : 'standard' };
 }
 
 export function resolveResumeAgentic(requested: boolean, pages: Record<string, unknown> | undefined): boolean {
@@ -195,7 +207,9 @@ class SEOData {
     this.#lead = options.lead ?? false;
     this.#page = options.page ?? null;
     this.#passive = options.passive ?? this.#lead;
-    this.#publicProfile = options.publicProfile ?? false;
+    // The SEO_AUDIT_PROFILE environment variable is only an input (callers that pass no option);
+    // the resolved value, checkpoint included on --proceed, is the one the site probes get.
+    this.#publicProfile = options.publicProfile ?? process.env.SEO_AUDIT_PROFILE === 'public';
     this.#resultsBase = options.resultsBase ?? DEFAULT_RESULTS_BASE;
 
     // Initialize incoming links tracking (Map<target, Set<source>>)
@@ -221,6 +235,8 @@ class SEOData {
       ...(this.#passive ? { passive: true } : {}),
       ...(this.#publicProfile ? { publicProfile: true } : {}),
       ...(this.#page ? { singlePage: { url: this.#page } } : {}),
+      // Recorded for the history's settings check (`lib/scoring/run-settings.ts`).
+      ...(this.#limit ? { limit: this.#limit } : {}),
       pageData: {
         pages: {},
         processedPages: new Set(),
@@ -390,7 +406,9 @@ class SEOData {
     console.log(`  High: ${summary.highCount}`);
     console.log(`  Medium: ${summary.mediumCount}`);
     console.log(`  Low: ${summary.lowCount}`);
-    console.log(`Overall SEO Score: ${summary.overallScore}/100`);
+    console.log(
+      `Overall SEO Score: ${typeof summary.overallScore === 'number' ? `${summary.overallScore}/100` : 'not measured (no page loaded)'}`,
+    );
     console.log('====================\n');
   }
 
@@ -455,12 +473,22 @@ class SEOData {
       this.#agentic = agentic;
       this.#results.agentic = agentic;
       if (this.#crawlerEngine) this.#crawlerEngine.agentic = agentic;
-      // The checkpoint's settings are a floor: a run started passive (or as a public scan) stays
-      // so when resumed without the flag, so its probes and its metadata agree.
-      this.#passive ||= restored.results.passive === true;
-      this.#publicProfile ||= restored.results.publicProfile === true;
+      const settings = resolveResumeSettings(
+        { passive: this.#passive, publicProfile: this.#publicProfile, limit: this.#limit },
+        restored.results,
+      );
+      for (const w of settings.warnings) console.warn(`  ⚠️  ${w}`);
+      this.#passive = settings.passive;
+      this.#publicProfile = settings.publicProfile;
+      if (settings.limit !== this.#limit) {
+        this.#limit = settings.limit;
+        if (this.#crawlerEngine && !this.#page) {
+          this.#crawlerEngine.maxPages = crawlPageBudget(this.#limit, this.#lead, this.#pageCap);
+        }
+      }
       if (this.#passive) this.#results.passive = true;
       if (this.#publicProfile) this.#results.publicProfile = true;
+      if (this.#limit) this.#results.limit = this.#limit;
       if (this.#page) this.#results.singlePage ??= { url: this.#page };
       const pageData = this.#results.pageData;
       if (
@@ -948,9 +976,13 @@ class SEOData {
             robotsUserAgents: this.#results.robots?.['user-agent'],
             sitemapUrls: this.#results.sitemaps?.urls ?? {},
             discoveredUrls: Object.keys(this.#results.pageData.incomingLinks ?? {}),
-            passive: this.#passive,
+            ...siteProbeRunSettings({ passive: this.#passive, publicProfile: this.#publicProfile }),
             onBrowserRequest: this.#requestCounter?.observeBrowser,
           },
+        );
+        // A site text file whose fetch was blocked or failed is shown as not checked, not as fine.
+        this.#results.siteChecks.checks.push(
+          ...siteTextFileChecks(this.#results.siteTextFiles, this.#results.pageData.pages),
         );
       } catch (e: unknown) {
         console.log('Domain & exposure checks skipped:', (e as Error).message);

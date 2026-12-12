@@ -41,6 +41,14 @@ export function shouldRestart(code: number | null, run: { sites?: string | null 
   return code === null || !FINAL_EXIT_CODES.has(code);
 }
 
+/**
+ * Exit code of a crash path: CRASH, or null after Ctrl+C, when the SIGINT handler is still saving
+ * progress and exits INTERRUPTED itself (a crash then would make start.ts restart the run).
+ */
+export function crashExitCode(interrupted: boolean): number | null {
+  return interrupted ? null : EXIT_CODES.CRASH;
+}
+
 /** Exit code of a finished `--sites` batch: SITES_FAILED when any site failed. */
 export function sitesBatchExitCode(results: ReadonlyArray<{ status: string }>): number {
   return results.some((r) => r.status !== 'ok') ? EXIT_CODES.SITES_FAILED : EXIT_CODES.OK;

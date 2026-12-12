@@ -25,7 +25,7 @@ import {
   comparisonSiteOptions,
   type AuditConfig,
 } from './lib/config-loader';
-import { EXIT_CODES, sitesBatchExitCode } from './lib/exit-codes';
+import { EXIT_CODES, crashExitCode, sitesBatchExitCode } from './lib/exit-codes';
 import { printHelp } from './lib/cli-interactive';
 import * as constants from './lib/constants';
 import { printAuditSummary, getJsonSummary, type AuditResultsExtended } from './lib/utils/cli-summary';
@@ -74,14 +74,18 @@ process.on('unhandledRejection', (reason, promise) => {
   console.error('\n❌ Unhandled Promise Rejection:');
   console.error('Reason:', reason);
   console.error('Promise:', promise);
-  process.exit(1);
+  const code = crashExitCode(_interrupted);
+  if (code === null) return;
+  process.exit(code);
 });
 
 process.on('uncaughtException', (error) => {
   console.error('\n❌ Uncaught Exception:');
   console.error('Error:', error.message);
   console.error('Stack:', error.stack);
-  process.exit(1);
+  const code = crashExitCode(_interrupted);
+  if (code === null) return;
+  process.exit(code);
 });
 
 /** Severity ordering for prioritising which crawl findings to send to the LLM. */
@@ -832,8 +836,10 @@ async function audit() {
       console.error('\n💡 Hint: Sitemap issue. Verify the sitemap URL in robots.txt or use --sitemap=<file>.');
     }
 
+    const code = crashExitCode(_interrupted);
+    if (code === null) return; // the SIGINT handler saves progress and exits 130
     console.error('\n🔄 You can resume from the last checkpoint with: --proceed');
-    process.exit(EXIT_CODES.CRASH);
+    process.exit(code);
   }
 }
 

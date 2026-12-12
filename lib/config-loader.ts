@@ -115,7 +115,7 @@ const DEFAULT_CONFIG = {
   },
 
   // URL filtering
-  excludeUrls: [],
+  excludeUrls: [], // sitemap URLs only; linked pages are still crawled
   includeUrls: [], // Empty = include all
 
   // Content & analysis settings
@@ -815,7 +815,7 @@ function generateSampleConfig() {
         maxOutboundChecks: 20, // Max external links to verify per page
         outboundTimeout: 5000, // Timeout for external link checks (ms)
       },
-      excludeUrls: ['/admin/*', '/staging/*', '*.pdf'],
+      excludeUrls: ['/admin/*', '/staging/*', '*.pdf'], // sitemap URLs only; linked pages are still crawled
       visual: false,
       agentic: true,
       report: {

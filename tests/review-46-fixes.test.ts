@@ -1,10 +1,13 @@
 import { it } from 'node:test';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { EXIT_CODES, shouldRestart } from '../lib/exit-codes';
 import { urlSelectedByConfig } from '../lib/config-loader';
 import { availableMemoryMB, calculateSafeConcurrency } from '../lib/args-parser';
+import { CRAWL_SETTINGS, THRESHOLDS } from '../lib/constants';
+import { SEOData } from '../lib/seo-data';
 
 const GB = 1024 ** 3;
 const MB = 1024 ** 2;
@@ -42,7 +45,10 @@ const source = (file: string): string => readFileSync(join(__dirname, '..', file
 
 void it('help lists exit code 130', () => {
   const help = source('lib/cli-interactive.ts');
-  assert.match(help, /4 a --sites batch where a site failed,\s*130 interrupted \(Ctrl-C; not restarted, resume by hand with --proceed\)/);
+  assert.match(
+    help,
+    /4 a --sites batch where a site failed,\s*130 interrupted \(Ctrl-C; not restarted, resume by hand with --proceed\)/,
+  );
 });
 
 void it('schema vocabulary calls closestTerm directly', () => {
@@ -54,4 +60,57 @@ void it('schema vocabulary calls closestTerm directly', () => {
 
 void it('presets does not re-export PresetRunOptions', () => {
   assert.doesNotMatch(source('lib/presets.ts'), /export type \{ PresetRunOptions \}/);
+});
+
+function withSeoauditrc(content: string | null, run: () => void) {
+  const dir = mkdtempSync(join(tmpdir(), 'seo-rc-'));
+  if (content !== null) writeFileSync(join(dir, '.seoauditrc'), content);
+  const cwd = process.cwd();
+  const thresholds = { ...THRESHOLDS };
+  const maxDiscovered = CRAWL_SETTINGS.MAX_DISCOVERED_URLS;
+  process.chdir(dir);
+  try {
+    run();
+  } finally {
+    process.chdir(cwd);
+    Object.assign(THRESHOLDS, thresholds);
+    Object.assign(CRAWL_SETTINGS, { MAX_DISCOVERED_URLS: maxDiscovered });
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const RC = JSON.stringify({
+  crawl: { timeout: 60000, retryAttempts: 5, maxDiscoveredUrls: 2000 },
+  thresholds: { TTFB: 900 },
+});
+
+void it('applies the config it loads itself', () => {
+  const defaults = [
+    THRESHOLDS.PAGE_TIMEOUT,
+    THRESHOLDS.RETRY_ATTEMPTS,
+    CRAWL_SETTINGS.MAX_DISCOVERED_URLS,
+    THRESHOLDS.TTFB,
+  ];
+  const current = () => [
+    THRESHOLDS.PAGE_TIMEOUT,
+    THRESHOLDS.RETRY_ATTEMPTS,
+    CRAWL_SETTINGS.MAX_DISCOVERED_URLS,
+    THRESHOLDS.TTFB,
+  ];
+  withSeoauditrc(RC, () => {
+    new SEOData('https://x.test');
+    assert.deepEqual(current(), [60000, 5, 2000, 900]);
+    withSeoauditrc(null, () => {
+      new SEOData('https://x.test');
+      assert.deepEqual(current(), defaults);
+    });
+  });
+});
+
+void it('leaves constants alone when given a config', () => {
+  withSeoauditrc(RC, () => {
+    const before = { ...THRESHOLDS, MAX_DISCOVERED_URLS: CRAWL_SETTINGS.MAX_DISCOVERED_URLS };
+    new SEOData('https://x.test', false, false, false, 5, null, { config: { crawl: { timeout: 61000 } } });
+    assert.deepEqual({ ...THRESHOLDS, MAX_DISCOVERED_URLS: CRAWL_SETTINGS.MAX_DISCOVERED_URLS }, before);
+  });
 });

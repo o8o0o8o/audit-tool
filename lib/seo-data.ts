@@ -8,7 +8,8 @@ import * as path from 'path';
 
 // Import modularized components
 import type { NetworkCondition, CpuCondition, SEODataOptions, FindingKind } from './types';
-import { SEVERITY, THRESHOLDS, NETWORK_CONDITIONS, CPU_CONDITIONS } from './constants';
+import * as constants from './constants';
+import { SEVERITY, THRESHOLDS, NETWORK_CONDITIONS, CPU_CONDITIONS, CRAWL_SETTINGS } from './constants';
 import { validateUrl, formatElapsedTime, removeTrailingSlash } from './utils';
 import { sanitizeDomainName } from '../validators';
 import { FileManager } from './storage/file-manager';
@@ -26,7 +27,20 @@ import { SiteTextFilesAnalyzer, siteTextFileChecks } from './analyzers/seo/site-
 import { runSiteProbes, type SiteProbeContext } from './analyzers/site-checks/site-probes';
 import { RequestCounter } from './leads/request-counter';
 import { robotsBlockedPageFinding } from './orchestrators/single-page';
-import { loadConfig, urlSelectedByConfig, type AuditConfig } from './config-loader';
+import { applyConfigToConstants, loadConfig, urlSelectedByConfig, type AuditConfig } from './config-loader';
+
+// Module defaults, restored before a self-loaded config is applied: the constants are shared by the whole process.
+const DEFAULT_THRESHOLDS = { ...THRESHOLDS };
+const DEFAULT_MAX_DISCOVERED_URLS = CRAWL_SETTINGS.MAX_DISCOVERED_URLS;
+
+/** Loads the config file and applies it to the module defaults, so an earlier run's config does not linger. */
+function loadAndApplyConfig(): AuditConfig {
+  Object.assign(THRESHOLDS, DEFAULT_THRESHOLDS);
+  Object.assign(CRAWL_SETTINGS, { MAX_DISCOVERED_URLS: DEFAULT_MAX_DISCOVERED_URLS });
+  const config = loadConfig();
+  applyConfigToConstants(config, constants);
+  return config;
+}
 
 /** Where full audits are written. Lead scans use their own base folder (`LEAD_MODE.resultsBase`). */
 export const DEFAULT_RESULTS_BASE = 'audit-results';
@@ -187,7 +201,8 @@ class SEOData {
     this.#publicProfile = options.publicProfile ?? process.env.SEO_AUDIT_PROFILE === 'public';
     this.#resultsBase = options.resultsBase ?? DEFAULT_RESULTS_BASE;
     // Loaded once here when the caller did not (programmatic use): the crawler and the site-wide checks share it.
-    this.#config = options.config ?? loadConfig();
+    // A caller that passes a config applies it to the constants itself, as robots.ts does.
+    this.#config = options.config ?? loadAndApplyConfig();
 
     // Initialize incoming links tracking (Map<target, Set<source>>)
     this.#incomingLinksTracking = new Map();

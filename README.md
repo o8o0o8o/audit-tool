@@ -261,6 +261,8 @@ npx tsx start.ts --origin=https://example.com --proceed
 
 Resume loads checkpoint + archive files automatically.
 
+Ctrl-C saves the checkpoint before the audit exits. During the crawl it first finishes the pages being loaded (a second Ctrl-C stops after the current batch); a third Ctrl-C exits at once.
+
 ## Environment variables
 
 | Variable                    | Purpose                                                                                                                                                                                                       |

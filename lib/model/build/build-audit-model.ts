@@ -22,6 +22,7 @@ import { SiteDocument, type Finding } from '../site';
 import { MODEL_VERSION } from '../version';
 import { PAGE_CHUNK_SIZE, PageRecord, type RunData } from '../page';
 import { factDependsOn, vendorKind } from '../vendor-kinds';
+import { applyPageFields, readPageFields } from '../../storage/page-fields';
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -75,6 +76,7 @@ const plain = (s: string) =>
 export function loadRunPages(runDir: string, manifest: Json | null): Json[] {
   const pages: Json[] = [];
   const seen = new Set<string>();
+  const fields = readPageFields(runDir, manifest);
   for (const b of (manifest?.files?.pageBatches ?? []) as Array<{ file: string }>) {
     const data = readGz(path.join(runDir, b.file));
     for (const [url, p] of Object.entries((data?.pages ?? {}) as Record<string, Json>)) {
@@ -82,6 +84,8 @@ export function loadRunPages(runDir: string, manifest: Json | null): Json[] {
       // one record per URL (`pages_audit_url`): the first one wins
       if (seen.has(page.url)) continue;
       seen.add(page.url);
+      // fields set after the crawl (segment, link depth…) are kept beside the batches
+      applyPageFields({ [url]: page }, fields?.[url] ? { [url]: fields[url] } : null);
       pages.push(page);
     }
   }
@@ -154,6 +158,22 @@ export interface RunSource {
   quality: ReturnType<typeof computeScanQuality>;
 }
 
+/**
+ * How many URLs the site's sitemaps list. `metadata.sitemaps.total` is the count the crawl
+ * selected (after `--exclude`, `--limit`, the page cap or a lead scan's choice), so the whole list
+ * is read first: `sitemaps.allUrls`, then a lead scan's `sitemapTotal`, then the cap's count.
+ */
+export function sitemapListedTotal(metadata: Json): number | null {
+  const all = metadata.sitemaps?.allUrls;
+  if (Array.isArray(all) && all.length > 0) return all.length;
+  const lead = metadata.leadScan?.sitemapTotal;
+  if (typeof lead === 'number' && lead > 0) return lead;
+  const capped = metadata.pageCap?.sitemapUrls;
+  if (typeof capped === 'number' && capped > 0) return capped;
+  const total = metadata.sitemaps?.total;
+  return typeof total === 'number' ? total : null;
+}
+
 export function readRun(runDir: string, modeHint?: 'full' | 'quick' | 'page'): RunSource {
   const manifest = pgSafe(readGz(path.join(runDir, 'manifest.json.gz')));
   if (!manifest) throw new Error(`not a run folder (no readable manifest.json.gz): ${runDir}`);
@@ -180,10 +200,7 @@ export function readRun(runDir: string, modeHint?: 'full' | 'quick' | 'page'): R
       redirectOnly: p.redirectOnly,
     })),
     byError: manifest.progress?.byError ?? {},
-    sitemapTotal:
-      typeof metadata.sitemaps?.total === 'number' && metadata.sitemaps.total > 0
-        ? metadata.sitemaps.total
-        : (metadata.leadScan?.sitemapTotal ?? null),
+    sitemapTotal: sitemapListedTotal(metadata) || null,
     sitemapCrawled: pages.filter((p) => p.foundIn === 'sitemap').length || null,
     probesBlocked,
     botProtection: homePage?.caching?.cdnProvider ?? null,
@@ -558,7 +575,7 @@ export function buildAuditModel(input: BuildInput, source?: RunSource): SiteDocu
     },
     fieldMetrics,
     robots: { sitemaps: (metadata.robots?.sitemaps ?? []) as string[], userAgents: Object.keys(ua) },
-    sitemaps: { total: typeof metadata.sitemaps?.total === 'number' ? metadata.sitemaps.total : null },
+    sitemaps: { total: sitemapListedTotal(metadata) },
     // Pages crawled as every report counts them: loaded pages, error responses included; redirect
     // sources and non-HTML files are records of a URL, not pages. The platform's progress count
     // (processed + skipped) is URLs processed, a different number.

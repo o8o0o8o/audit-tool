@@ -83,6 +83,30 @@ export async function registerWorker(
   };
 }
 
+/**
+ * The refusal of an ended attempt, carrying what is stored for it: a worker whose earlier try of a
+ * final status went through tells its own saved status apart from a cancel or the reaper.
+ */
+async function staleAttempt(db: Pick<Db, 'select'>, s: WorkerSession): Promise<CoreError> {
+  const [row] = await db
+    .select({ auditStatus: audits.status, error: audits.error, currentAttempt: audits.currentAttempt })
+    .from(audits)
+    .where(eq(audits.id, s.auditId));
+  const current = row?.currentAttempt === s.attempt;
+  const [attemptRow] = current
+    ? await db
+        .select({ status: auditAttempts.status })
+        .from(auditAttempts)
+        .where(and(eq(auditAttempts.auditId, s.auditId), eq(auditAttempts.attempt, s.attempt)))
+    : [];
+  return new CoreError('stale_attempt', 'this attempt is no longer current', {
+    auditStatus: row?.auditStatus ?? null,
+    auditError: row?.error ?? null,
+    current,
+    attemptStatus: attemptRow?.status ?? null,
+  });
+}
+
 /** Resolves a session token to its attempt; refuses an old attempt or an ended audit. */
 export async function workerSession(db: Db, authorization: string | null | undefined): Promise<WorkerSession> {
   const token = authorization?.match(/^Bearer\s+(\S+)$/i)?.[1];
@@ -99,7 +123,7 @@ export async function workerSession(db: Db, authorization: string | null | undef
     .where(eq(auditAttempts.sessionHash, sha256Hex(token)));
   if (!row) throw new CoreError('unauthorized', 'unknown session');
   if (row.attempt !== row.current || !['running', 'dispatched'].includes(row.status)) {
-    throw new CoreError('stale_attempt', 'this attempt is no longer current');
+    throw await staleAttempt(db, { auditId: row.auditId, attempt: row.attempt });
   }
   return { auditId: row.auditId, attempt: row.attempt };
 }
@@ -196,62 +220,67 @@ export async function reportStatus(
   now = new Date(),
 ): Promise<{ status: string }> {
   const input = StatusInput.parse(raw);
-  const [audit] = await db.select().from(audits).where(eq(audits.id, s.auditId));
-  if (!audit) throw new CoreError('not_found');
-  const prefix = `audits/${s.auditId}/${s.attempt}/`;
-  if (input.artifacts?.length) {
-    const bad = input.artifacts.find((a) => !a.key.startsWith(prefix));
-    if (bad) throw new CoreError('invalid_input', `artifact key outside ${prefix}: ${bad.key}`);
-    await db.delete(artifacts).where(
-      and(
-        eq(artifacts.auditId, s.auditId),
-        inArray(
-          artifacts.blobKey,
-          input.artifacts.map((a) => a.key),
-        ),
-      ),
-    );
-    for (let i = 0; i < input.artifacts.length; i += 1000) {
-      await db.insert(artifacts).values(
-        input.artifacts.slice(i, i + 1000).map((a) => ({
-          auditId: s.auditId,
-          kind: a.kind,
-          blobKey: a.key,
-          bytes: a.bytes,
-          sha256: a.sha256,
-          pageUrl: a.page_url ?? null,
-          createdAt: now,
-          expiresAt: artifactExpiry(a.kind, audit.source, now),
-        })),
-      );
-    }
-  }
   const terminal = input.status === 'succeeded' || input.status === 'failed' || input.status === 'cancelled';
-  // Guarded write: a cancel or the reaper may have ended this attempt since the session check.
-  const written = await db
-    .update(audits)
-    .set({
-      status: input.status,
-      ...(input.phase ? { phase: input.phase } : {}),
-      ...(input.error !== undefined ? { error: input.error ?? null } : {}),
-      ...(input.tool_version ? { toolVersion: input.tool_version } : {}),
-      ...(input.model_version ? { modelVersion: input.model_version } : {}),
-      ...(terminal ? { finishedAt: now } : {}),
-      progressAt: now,
-    })
-    .where(
-      and(
-        eq(audits.id, s.auditId),
-        eq(audits.currentAttempt, s.attempt),
-        inArray(audits.status, ['running', 'dispatched']),
-      ),
-    )
-    .returning({ id: audits.id });
-  if (!written.length) throw new CoreError('stale_attempt', 'this attempt is no longer current');
-  await db
-    .update(auditAttempts)
-    .set({ status: input.status, heartbeatAt: now })
-    .where(and(eq(auditAttempts.auditId, s.auditId), eq(auditAttempts.attempt, s.attempt)));
+  // One transaction with the audit row locked: a worker that retried its status while the first
+  // request was still running sends the same report twice; the second waits for the first, then
+  // finds the attempt ended and rolls back, so the artifacts are replaced once, never doubled.
+  await db.transaction(async (tx) => {
+    const [audit] = await tx.select().from(audits).where(eq(audits.id, s.auditId)).for('no key update');
+    if (!audit) throw new CoreError('not_found');
+    const prefix = `audits/${s.auditId}/${s.attempt}/`;
+    if (input.artifacts?.length) {
+      const bad = input.artifacts.find((a) => !a.key.startsWith(prefix));
+      if (bad) throw new CoreError('invalid_input', `artifact key outside ${prefix}: ${bad.key}`);
+      await tx.delete(artifacts).where(
+        and(
+          eq(artifacts.auditId, s.auditId),
+          inArray(
+            artifacts.blobKey,
+            input.artifacts.map((a) => a.key),
+          ),
+        ),
+      );
+      for (let i = 0; i < input.artifacts.length; i += 1000) {
+        await tx.insert(artifacts).values(
+          input.artifacts.slice(i, i + 1000).map((a) => ({
+            auditId: s.auditId,
+            kind: a.kind,
+            blobKey: a.key,
+            bytes: a.bytes,
+            sha256: a.sha256,
+            pageUrl: a.page_url ?? null,
+            createdAt: now,
+            expiresAt: artifactExpiry(a.kind, audit.source, now),
+          })),
+        );
+      }
+    }
+    // Guarded write: a cancel or the reaper may have ended this attempt since the session check.
+    const written = await tx
+      .update(audits)
+      .set({
+        status: input.status,
+        ...(input.phase ? { phase: input.phase } : {}),
+        ...(input.error !== undefined ? { error: input.error ?? null } : {}),
+        ...(input.tool_version ? { toolVersion: input.tool_version } : {}),
+        ...(input.model_version ? { modelVersion: input.model_version } : {}),
+        ...(terminal ? { finishedAt: now } : {}),
+        progressAt: now,
+      })
+      .where(
+        and(
+          eq(audits.id, s.auditId),
+          eq(audits.currentAttempt, s.attempt),
+          inArray(audits.status, ['running', 'dispatched']),
+        ),
+      )
+      .returning({ id: audits.id });
+    if (!written.length) throw await staleAttempt(tx, s);
+    await tx
+      .update(auditAttempts)
+      .set({ status: input.status, heartbeatAt: now })
+      .where(and(eq(auditAttempts.auditId, s.auditId), eq(auditAttempts.attempt, s.attempt)));
+  });
   if (terminal) await hooks.onFinished?.(s.auditId);
   return { status: input.status };
 }

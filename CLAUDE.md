@@ -364,6 +364,9 @@ audit-results/
         ├── manifest.json.gz             # Multi-file format index + evidence index
         ├── metadata.json.gz             # robots, sitemaps, CrUX, timing
         ├── analysis.json.gz             # Site-wide issues + summary
+        ├── analysis-crawl.json.gz       # Findings before the site-wide checks; a --proceed run starts from it
+        ├── page-fields.json.gz          # Page fields set after the crawl (segment, link depth, incoming links), by URL
+        ├── link-frontier.json.gz        # Links found, with the page each was found on; seeds a resumed crawl with those not loaded
         ├── incoming-links.json.gz
         ├── pages/                       # Per-batch page JSONs
         ├── audit-report.md               # Phase 2 curated markdown

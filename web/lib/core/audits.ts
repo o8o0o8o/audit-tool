@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { and, desc, eq, gt, inArray, ne, notInArray, or, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Db } from '../../db/client';
-import { ACTIVE_AUDIT_STATUSES, actionLog, artifacts, audits, scanQuality, scores, sites } from '../../db/schema';
+import { actionLog, artifacts, audits, IN_PROGRESS_AUDIT_STATUSES, scanQuality, scores, sites } from '../../db/schema';
 import {
   AuditMode,
   FULL_ONLY_OPTIONS,
@@ -142,7 +142,7 @@ export async function startAudit(
             .where(and(eq(audits.createdByClientId, clientId), eq(audits.idempotencyKey, input.idempotency_key)))
         )[0]
       : undefined;
-  // 3. This client's audit of the same site and profile still in progress.
+  // 3. This client's audit of the same site and profile still in progress (a stalled one resumes).
   const inProgress = async () =>
     (
       await db
@@ -153,7 +153,7 @@ export async function startAudit(
             clientId ? eq(audits.createdByClientId, clientId) : sql`${audits.createdByClientId} is null`,
             eq(audits.siteId, site.id),
             eq(audits.profileHash, hash),
-            inArray(audits.status, [...ACTIVE_AUDIT_STATUSES]),
+            inArray(audits.status, [...IN_PROGRESS_AUDIT_STATUSES]),
           ),
         )
         .limit(1)
@@ -428,7 +428,7 @@ export async function continueAudit(
       and(
         eq(audits.siteId, row.siteId),
         sql`${audits.options}->>'continueFrom' = ${row.id}`,
-        inArray(audits.status, [...ACTIVE_AUDIT_STATUSES]),
+        inArray(audits.status, [...IN_PROGRESS_AUDIT_STATUSES]),
       ),
     )
     .limit(1);
@@ -552,10 +552,15 @@ export async function waitForAudit(
   const timeout = Math.min(WAIT_MAX_SECONDS, Math.max(1, opts.timeoutSeconds ?? WAIT_DEFAULT_SECONDS));
   const until = now() + timeout * 1000;
   const pollMs = opts.pollMs ?? 3000;
+  if (!canReadAudit(principal, auditId)) throw new CoreError('forbidden', 'missing scope audits:read');
+  const isEnd = (status: string) => (TERMINAL_STATUSES as readonly string[]).includes(status);
   for (;;) {
-    const view = await getAudit(db, principal, auditId);
-    const finished = (TERMINAL_STATUSES as readonly string[]).includes(view.status);
-    if (finished || now() >= until) {
+    // Each poll reads the audit's row only; the whole view is built once, for the answer.
+    const row = await getAuditRow(db, auditId);
+    if (!row) throw new CoreError('not_found', 'audit not found');
+    if (isEnd(row.status) || now() >= until) {
+      const view = await getAudit(db, principal, auditId);
+      const finished = isEnd(view.status);
       const eta = auditEtaSeconds(view, new Date(now()));
       return {
         audit_id: view.audit_id,

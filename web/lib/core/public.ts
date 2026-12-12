@@ -11,7 +11,7 @@
 import { and, desc, eq, gt, inArray, notInArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Db } from '../../db/client';
-import { audits, sites } from '../../db/schema';
+import { audits, IN_PROGRESS_AUDIT_STATUSES, sites } from '../../db/schema';
 import { startAudit } from './audits';
 import { CoreError } from './errors';
 import { checkGuard } from './guard';
@@ -29,11 +29,13 @@ export const PUBLIC_LIMITS = {
   sameTargetMs: 24 * 3600_000,
   /** Single-page audits of one domain per day (different pages). */
   pagesPerDomainPerDay: 5,
+  /** Quick scans of one domain per day (different hosts: the apex, `blog.`, `shop.`, …). */
+  quickPerDomainPerDay: 3,
   /** New public audits in 24 hours, over all visitors: the backstop when addresses are rotated. */
   perDay: 100,
 };
 
-const OPEN = ['queued', 'dispatched', 'running', 'built', 'loading', 'stalled'];
+const OPEN = [...IN_PROGRESS_AUDIT_STATUSES];
 
 export type BotCheck = (token: string, ip: string) => Promise<boolean>;
 
@@ -106,8 +108,43 @@ export async function startPublicScan(
     throw new CoreError('invalid_input', 'Enter the address of a public website.');
   if (!(await checkGuard(db, target.host)).allowed) throw new CoreError('forbidden', CANNOT_SCAN);
 
-  // The same target again: the audit that exists, whoever asks. A quick scan is per domain, a page
-  // audit per address.
+  // Checked and started under one lock per domain, so two requests at the same moment for the same
+  // target start one audit, and the caps below count every audit of the domain.
+  return db.transaction(async (lockTx) => {
+    const tx = lockTx as unknown as Db;
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${'public-scan:' + target.registrableDomain}))`);
+    return startLocked(tx, input, target, now, lim, ctx);
+  });
+}
+
+/**
+ * The origins a quick scan of `url` counts as the same target: either scheme, with or without
+ * `www.` (the apex and its `www.` host are one site to a visitor). Other hosts of the domain are not.
+ */
+export function sameSiteOrigins(url: string): string[] {
+  const u = new URL(url);
+  const bare = u.hostname.replace(/^www\./, '');
+  const out = new Set<string>();
+  for (const protocol of ['https:', 'http:'])
+    for (const hostname of [bare, `www.${bare}`]) {
+      const v = new URL(u.origin);
+      v.protocol = protocol;
+      v.hostname = hostname;
+      out.add(v.origin);
+    }
+  return [...out];
+}
+
+async function startLocked(
+  db: Db,
+  input: z.infer<typeof Input>,
+  target: ReturnType<typeof normalizeTarget>,
+  now: Date,
+  lim: typeof PUBLIC_LIMITS,
+  ctx: { ip: string; ipSecret: string },
+): Promise<{ audit_id: string; reused: boolean }> {
+  // The same target again: the audit that exists, whoever asks. A quick scan is per site (its host,
+  // with or without `www.`), a page audit per address.
   const since = new Date(now.getTime() - lim.sameTargetMs);
   const sameDomain = and(
     eq(audits.source, 'public'),
@@ -120,20 +157,24 @@ export async function startPublicScan(
     .select({ id: audits.id })
     .from(audits)
     .innerJoin(sites, eq(sites.id, audits.siteId))
-    .where(input.mode === 'page' ? and(sameDomain, eq(audits.targetUrl, target.url)) : sameDomain)
+    .where(
+      input.mode === 'page'
+        ? and(sameDomain, eq(audits.targetUrl, target.url))
+        : and(sameDomain, inArray(audits.targetUrl, sameSiteOrigins(target.url))),
+    )
     .orderBy(desc(audits.createdAt))
     .limit(1);
   if (existing) return { audit_id: existing.id, reused: true };
 
-  if (input.mode === 'page') {
-    const [n] = await db
-      .select({ n: sql<number>`count(*)::int` })
-      .from(audits)
-      .innerJoin(sites, eq(sites.id, audits.siteId))
-      .where(sameDomain);
-    if ((n?.n ?? 0) >= lim.pagesPerDomainPerDay)
-      throw new CoreError('rate_limited', 'This site has had enough page audits for today. Try again tomorrow.');
-  }
+  const [n] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(audits)
+    .innerJoin(sites, eq(sites.id, audits.siteId))
+    .where(sameDomain);
+  if (input.mode === 'page' && (n?.n ?? 0) >= lim.pagesPerDomainPerDay)
+    throw new CoreError('rate_limited', 'This site has had enough page audits for today. Try again tomorrow.');
+  if (input.mode === 'quick' && (n?.n ?? 0) >= lim.quickPerDomainPerDay)
+    throw new CoreError('rate_limited', 'This domain has had enough scans for today. Try again tomorrow.');
   const [open] = await db
     .select({ n: sql<number>`count(*)::int` })
     .from(audits)

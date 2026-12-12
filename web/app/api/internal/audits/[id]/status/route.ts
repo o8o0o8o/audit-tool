@@ -1,10 +1,9 @@
 import { getAudit } from '../../../../../../lib/core/audits';
+import { runStatusOf } from '../../../../../../lib/audit-progress';
 import { isMainReportName } from '../../../../../../lib/run-status';
 import { ctx, handle, requireInternalPrincipal } from '../../../../../../lib/server';
 
 export const dynamic = 'force-dynamic';
-
-const IN_PROGRESS = ['queued', 'dispatched', 'running', 'built', 'loading', 'stalled'];
 
 /** The live-progress shape the dispatch page polls (RunStatus in lib/audit-progress.ts), from the row. */
 export const GET = handle(async (_request: Request, { params }: { params: Promise<{ id: string }> }) => {
@@ -22,10 +21,12 @@ export const GET = handle(async (_request: Request, { params }: { params: Promis
     };
   });
   return Response.json({
-    status: IN_PROGRESS.includes(a.status) ? 'running' : a.status,
+    status: runStatusOf(a.status),
     platformStatus: a.status,
     phase: a.phase,
-    startedAt: a.started_at ?? a.created_at,
+    // Only once a worker has started: a queued audit has no start time, so it never looks stalled.
+    startedAt: a.started_at ?? undefined,
+    updatedAt: a.progress.updated_at ?? undefined,
     finishedAt: a.finished_at ?? undefined,
     error: a.error ?? undefined,
     files,

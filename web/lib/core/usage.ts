@@ -31,6 +31,26 @@ export interface UsageRow {
 
 export const USAGE_DEFAULT_DAYS = 30;
 
+const DAY_MS = 86400_000;
+const parseDay = (v: string | undefined) =>
+  v && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`))
+    ? new Date(`${v}T00:00:00Z`)
+    : undefined;
+
+/**
+ * The usage page's dates (`YYYY-MM-DD`, UTC, both days included) as the range `usageByUser` counts,
+ * whose end is exclusive: the `to` day runs to the next midnight, so its audits are counted.
+ */
+export function usageRangeFromDays(q: { from?: string; to?: string }): { from?: Date; to?: Date } {
+  const to = parseDay(q.to);
+  return { from: parseDay(q.from), to: to ? new Date(to.getTime() + DAY_MS) : undefined };
+}
+
+/** The last day a range covers, `YYYY-MM-DD`: the day before an exclusive midnight end. */
+export function lastDayOf(toIso: string): string {
+  return new Date(Date.parse(toIso) - 1).toISOString().slice(0, 10);
+}
+
 /** Usage between `from` (inclusive) and `to` (exclusive), by the audit's creation time; busiest first. */
 export async function usageByUser(
   db: Db,

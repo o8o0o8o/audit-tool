@@ -76,15 +76,13 @@ export function isSchemaOrgContext(context: unknown): boolean {
   return false;
 }
 
-const suggest = closestTerm;
-
 /** Suggest a property, preferring ones valid for the node's type ("autor" → author, not actor). */
 function suggestProperty(prop: string, ancestors: Set<string>): string | undefined {
   const fitting = Object.keys(PROPERTIES).filter((p) => {
     const d = PROPERTIES[p];
     return d.length === 0 || d.some((t) => ancestors.has(t));
   });
-  return suggest(prop, fitting) ?? suggest(prop, Object.keys(PROPERTIES));
+  return closestTerm(prop, fitting) ?? closestTerm(prop, Object.keys(PROPERTIES));
 }
 
 /**
@@ -127,7 +125,7 @@ export function validateSchemaVocabulary(node: unknown, context: unknown): Vocab
         types.push(term);
       } else {
         checkProps = false;
-        findings.push({ kind: 'unknown-type', path, type: raw, suggestion: suggest(term, Object.keys(TYPES)) });
+        findings.push({ kind: 'unknown-type', path, type: raw, suggestion: closestTerm(term, Object.keys(TYPES)) });
       }
     }
     const label = types[0] ?? path;

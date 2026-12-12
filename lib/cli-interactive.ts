@@ -61,7 +61,8 @@ ${formatFlagHelp()}
 AI passes use ANTHROPIC_API_KEY, else the keyless claude CLI, and are skipped when neither works.
 
 Exit codes: 0 done, 1 crashed (start.ts resumes it with --proceed), 2 bad arguments or config,
-3 finished but the --ci score is below the threshold, 4 a --sites batch where a site failed.
+3 finished but the --ci score is below the threshold, 4 a --sites batch where a site failed,
+130 interrupted (Ctrl-C; not restarted, resume by hand with --proceed).
 
 Examples:
   npx tsx start.ts --origin=https://example.com

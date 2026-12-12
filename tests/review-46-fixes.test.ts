@@ -1,4 +1,6 @@
 import { it } from 'node:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { EXIT_CODES, shouldRestart } from '../lib/exit-codes';
 import { urlSelectedByConfig } from '../lib/config-loader';
@@ -34,4 +36,22 @@ void it('mac concurrency drops when free memory is low', () => {
   assert.equal(calculateSafeConcurrency({ ...mac, freemem: 0 }).maxSafe, 3);
   assert.equal(availableMemoryMB({ ...mac, freemem: 1 * GB }), 12 * 1024);
   assert.equal(availableMemoryMB({ platform: 'darwin', totalmem: 1 * GB, freemem: 100 * MB, cpus: 2 }), 512);
+});
+
+const source = (file: string): string => readFileSync(join(__dirname, '..', file), 'utf8');
+
+void it('help lists exit code 130', () => {
+  const help = source('lib/cli-interactive.ts');
+  assert.match(help, /4 a --sites batch where a site failed,\s*130 interrupted \(Ctrl-C; not restarted, resume by hand with --proceed\)/);
+});
+
+void it('schema vocabulary calls closestTerm directly', () => {
+  const vocab = source('lib/analyzers/seo/schema-vocabulary.ts');
+  assert.doesNotMatch(vocab, /const suggest =/);
+  assert.doesNotMatch(vocab, /\bsuggest\(/);
+  assert.match(vocab, /closestTerm\(term, Object\.keys\(TYPES\)\)/);
+});
+
+void it('presets does not re-export PresetRunOptions', () => {
+  assert.doesNotMatch(source('lib/presets.ts'), /export type \{ PresetRunOptions \}/);
 });

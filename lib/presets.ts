@@ -77,8 +77,6 @@ const SECTION_TARGETS: Record<ReportSection, { html?: HtmlSectionId; phase2?: Se
   history: { html: 'history' },
 };
 
-export type { PresetRunOptions };
-
 interface RoleDefinition {
   sections: readonly ReportSection[];
   checks?: readonly CheckName[];

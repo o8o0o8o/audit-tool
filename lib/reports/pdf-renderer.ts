@@ -466,7 +466,7 @@ hr + h2 {
 }
 `;
 
-function buildHtml(markdown: string, options: PdfRenderOptions): string {
+export function buildHtml(markdown: string, options: PdfRenderOptions): string {
   // Rewrite relative image paths to file:// URLs so Playwright can fetch them.
   // Handle both markdown image syntax `![alt](src)` and raw `<img src="...">`.
   // Skip rewriting inside fenced code blocks — code snippets often contain

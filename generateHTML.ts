@@ -3,6 +3,7 @@ import * as path from 'path';
 import pkg from './package.json';
 import type { ReportSectionData, PageData, PageInfo, AnalysisDetail } from './lib/types';
 import { ScoreCalculator } from './lib/scoring/score-calculator';
+import { SCORING_VERSION, scoringVersionOf } from './lib/scoring/scoring-version';
 
 // Import validators for input sanitization
 import { sanitizeDomainName } from './validators';
@@ -16,6 +17,7 @@ import { escapeHtml } from './lib/reports/html-utils';
 import { extractSummary } from './lib/reports/data-processor';
 import { statPercentile } from './lib/utils';
 import { renderPanel, severityChip, getPanelScript } from './lib/reports/sections/report-panel';
+import { scoringRulesHtml } from './lib/scoring/scoring-rules';
 import { renderReportHeader, renderStatTiles, pageCountStats } from './lib/reports/sections/report-header';
 import { collectUiFindings } from './lib/reports/sections/ui-issues';
 import { countDetectedTechnologies } from './lib/reports/sections/technology-stack';
@@ -75,6 +77,8 @@ export interface ReportHistoryEntry {
   totalIssues: number;
   critical: number;
   high: number;
+  /** False when the stored scores are not from the current scoring rules (never compared). Absent: current. */
+  scoredWithCurrentRules?: boolean;
 }
 
 /** History from the platform's audits: the trend series and the audit before this one. */
@@ -97,7 +101,8 @@ function historyFromEntries(entries: ReportHistoryEntry[], current: Record<strin
   return {
     trendData: {
       labels: all.map((e, i) => (i === all.length - 1 ? 'This audit' : new Date(e.date).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }))),
-      scores: all.map((e) => e.overallScore ?? 0),
+      // An audit with no score (no page loaded) is a gap in the trend, never 0.
+      scores: all.map((e) => e.overallScore ?? null),
       issues: all.map((e) => e.totalIssues),
       critical: all.map((e) => e.critical),
       high: all.map((e) => e.high),
@@ -105,7 +110,13 @@ function historyFromEntries(entries: ReportHistoryEntry[], current: Record<strin
       performance: { ttfb: all.map(() => null), lcp: all.map(() => null), cls: all.map(() => null) },
       issueTrends: null,
     },
-    previousAudit: { date: prev.date, summary: { overallScore: prev.overallScore ?? 0, totalIssues: prev.totalIssues, categoryScores: prev.categoryScores } },
+    // The platform re-scores a History with the current scoring code before rendering; an audit it
+    // could not re-score keeps older rules (no version recorded, so it is never compared).
+    previousAudit: {
+      date: prev.date,
+      ...(prev.scoredWithCurrentRules === false ? {} : { scoringVersion: SCORING_VERSION }),
+      summary: { overallScore: prev.overallScore ?? null, totalIssues: prev.totalIssues, categoryScores: prev.categoryScores },
+    },
   };
 }
 
@@ -249,6 +260,13 @@ export function withQuickScanLabel(label: string, jsonData: unknown): string {
   return label === auditTypeLabel(undefined) ? quick : `${label} · ${quick}`;
 }
 
+/** Notice for a run that stopped with an error (`metadata.crash`): its message's first line, never the stack. */
+export function renderCrashNotice(jsonData: unknown): string {
+  const line = (jsonData as { crash?: { message?: string } } | null)?.crash?.message?.split('\n')[0]!.trim();
+  if (!line) return '';
+  return `<p role="alert" style="background: var(--color-error-bg); color: var(--color-error-text); padding: 10px 14px; border-radius: 8px;">Audit stopped early: ${escapeHtml(line)}</p>`;
+}
+
 /** Header stats: Successful + With Errors always sum to Pages Crawled; load failures are listed apart. */
 export function renderPageCountStats(counts: PageCounts): string {
   return renderStatTiles(pageCountStats(counts));
@@ -353,6 +371,9 @@ function generateHTML(
 
   const { jsonData, pageData, pages, timing } = reportData;
   let { trendData, previousAudit } = reportData;
+  // This run's history snapshot (disk history only): its scoring version is the version of the
+  // saved scores, unless the summary is recalculated below.
+  let currentSnapshot = (reportData as { currentSnapshot?: object | null }).currentSnapshot ?? null;
   if (!isComparison && !loadError) {
     // A checks filter that excludes UX findings leaves the visual check out of this report entirely.
     const visualInReport = !selection.checks || matchesChecks(VISUAL_FINDING_MESSAGES[0], 'ux', selection.checks);
@@ -360,7 +381,8 @@ function generateHTML(
     (jsonData as Record<string, unknown>).visual = visualInReport && flags.visual;
     if (flags.publicProfile) (jsonData as Record<string, unknown>).publicProfile = true;
   }
-  if ((selection.checks || selection.rescore) && !loadError) {
+  const recalculated = Boolean((selection.checks || selection.rescore) && !loadError);
+  if (recalculated) {
     if (selection.checks) filterFindingsByChecks(jsonData as Record<string, unknown>, selection.checks);
     recalculateSummary(jsonData as Record<string, unknown>, pageData as PageData);
   }
@@ -368,7 +390,13 @@ function generateHTML(
     const h = historyFromEntries(selection.history, (jsonData as { analysis?: { summary?: Record<string, unknown> } }).analysis?.summary ?? {});
     trendData = (h?.trendData ?? null) as typeof trendData;
     previousAudit = (h?.previousAudit ?? null) as typeof previousAudit;
+    currentSnapshot = null;
   }
+  // Scores from different scoring rules are never subtracted (History shows the "not comparable"
+  // note instead). This report's scores are from the current rules when recalculated above (or a
+  // fresh run); otherwise from the rules its saved snapshot records.
+  const currentScoringVersion = recalculated || !currentSnapshot ? SCORING_VERSION : scoringVersionOf(currentSnapshot);
+  const scoresComparable = previousAudit ? scoringVersionOf(previousAudit) === currentScoringVersion : true;
 
   const rawPageData = pageData as { pages?: Record<string, unknown>; byError?: Record<string, unknown> };
   const crawlCounts = computePageCounts(
@@ -393,7 +421,11 @@ function generateHTML(
     hasPerformanceMetrics: pagesWithMetrics.length > 0,
     comparison: (reportData as Record<string, unknown>).comparison as ReportSectionData['comparison'],
     noScore: selection.noScore === true,
+    scoresComparable,
+    // A checks filter rescored this report from part of the findings; history counted them all.
+    findingsFiltered: Boolean(selection.checks) && !loadError,
     runDir: path.dirname(file),
+    runSettings: (reportData as { runSettings?: ReportSectionData['runSettings'] }).runSettings,
   };
 
   const agenticAnalysis = (jsonData as { analysis?: { details?: Record<string, AnalysisDetail>; summary?: { categoryScores?: { agentic?: number } } } }).analysis;
@@ -521,7 +553,15 @@ function generateHTML(
     id: 'configuration',
     title: 'Crawl setup',
     meta: 'robots.txt, sitemaps, crawl coverage and timing',
-    body: `<div id="configuration">${getConfigInfo(sectionData)}</div>`,
+    // The score-rules block lives in the executive summary; without it (--sections), it goes here
+    // so the ⓘ links of the other sections still reach it.
+    body: `<div id="configuration">${getConfigInfo(sectionData)}</div>${
+      !selection.noScore &&
+      !rendered.some((r) => r.id === 'executive-summary') &&
+      rendered.some((r) => r.html.includes('href="#score-rules"'))
+        ? scoringRulesHtml()
+        : ''
+    }`,
   });
   // The default layout keeps the crawl setup just before the pages table; a preset puts it last.
   const lastIsPages = !chosen && rendered.at(-1)?.id === 'pages-table';
@@ -584,7 +624,7 @@ function generateHTML(
       <div class="reading-progress" id="readingProgress"></div>
 
       <!-- Skip to content for keyboard users -->
-      <a href="#executive-summary" class="skip-link">Skip to content</a>
+      <a href="#${tabs[0]?.[0] ?? 'configuration'}" class="skip-link">Skip to content</a>
 
       <div class="container">
           ${renderReportHeader({
@@ -599,7 +639,7 @@ function generateHTML(
             duration: timingInfo.elapsedTimeFormatted as string | undefined,
             stats: headerStats,
             scope,
-          })}
+          })}${renderCrashNotice(jsonData)}
 
           <!-- Issue Export Filter Modal -->
           <div id="issueFilterModal" style="display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.5); z-index: 1000; align-items: center; justify-content: center;">

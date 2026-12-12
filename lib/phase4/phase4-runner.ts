@@ -24,7 +24,7 @@ import { loadAllPages } from '../phase3/finding-verifier';
 import { buildTermIndex, titleCase } from './topic-extract';
 import { CONTENT_RESEARCH } from '../constants';
 import type { PageInfo } from '../types';
-import { crawlCompetitor, normaliseOrigin } from './competitor-crawl';
+import { crawlCompetitor, uniqueCompetitorOrigins } from './competitor-crawl';
 import { computeCompetitiveGaps, computeSelfGaps } from './competitive-gap';
 import { buildContentPlan } from './content-plan';
 import { synthesizeContentPlan, applyPlanTopics } from './content-synthesis';
@@ -255,10 +255,7 @@ export async function runContentResearchPhase(
   const useLlm = options.llm !== false && llmTransportAvailable();
 
   // 1. Resolve competitors: explicit list, else LLM discovery (when enabled).
-  let competitorUrls = (options.competitors ?? [])
-    .map((c) => normaliseOrigin(c))
-    .filter((c): c is string => !!c)
-    .slice(0, CONTENT_RESEARCH.MAX_COMPETITORS);
+  let competitorUrls = uniqueCompetitorOrigins(options.competitors ?? [], ourOrigin, CONTENT_RESEARCH.MAX_COMPETITORS);
   let discovered = false;
   if (!competitorUrls.length && useLlm) {
     console.log('   No competitors supplied — asking the LLM to discover them…');

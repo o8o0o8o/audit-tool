@@ -11,7 +11,7 @@ import {
   describeBlockedResponse,
   fetchWithRetryAfter,
   isBlockedResponse,
-  isChallengeBody,
+  mentionsChallenge,
 } from '../utils/blocked-fetch';
 import {
   isSiteSideSitemapFailure,
@@ -213,7 +213,7 @@ export async function fetchSitemapText(
     return { status, text, failure: { reason: timedOut ? 'timeout' : 'network' } };
   }
   // A challenge page in place of the XML is a refusal whatever its status.
-  if (isBlockedResponse(status, headers, text) || isChallengeBody(text)) {
+  if (isBlockedResponse(status, headers, text) || mentionsChallenge(text)) {
     return { status, text, failure: { reason: 'blocked', status } };
   }
   if (status >= 500) return { status, text, failure: { reason: 'server-error', status } };

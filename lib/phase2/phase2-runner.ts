@@ -51,7 +51,9 @@ import {
 } from '../reports/sections/agentic-browsing';
 import type { AgenticCoverage } from '../types';
 import { generateSectionAnalysis } from './llm-narrative';
-import { verifyFindings } from './llm-verify';
+import { selectLlmDrops, verifyFindings } from './llm-verify';
+import { stripHtml } from './strip-html';
+import { firstExampleUrl, writePhase2DropReport, type RefutedEntry } from './refuted-report';
 import { isClaudeCliAvailable } from './claude-cli';
 import { PhaseProgress, timedStep } from '../utils/phase-progress';
 import { computePageCounts, pageCountsLine, type PageCounts } from '../utils/page-counts';
@@ -252,7 +254,9 @@ const DEFAULT_FIX_NEXTJS: Record<string, string> = {
 function defaultFix(message: string, isNextjs: boolean): string {
   const { category } = classifyIssue(stripHtml(message));
   const table = isNextjs ? DEFAULT_FIX_NEXTJS : DEFAULT_FIX_GENERIC;
-  return table[category] ?? DEFAULT_FIX_GENERIC.seo;
+  // Agentic findings are about names and labels (accessibility guidance); visual ones are page defects.
+  const key = category === 'agentic' ? 'accessibility' : category === 'ux' ? 'technical' : category;
+  return table[key] ?? DEFAULT_FIX_GENERIC.seo;
 }
 
 /**
@@ -288,7 +292,7 @@ const TIER_MULT: Record<string, number> = { error: 1, warning: 0.85, notice: 0.4
  * `byImportance`, not here.
  */
 function impactScore(message: string, detail: IssueDetail): number {
-  const { tier, category } = classifyIssue(message, detail.severity);
+  const { tier, category } = classifyIssue(message, detail.severity, detail.kind);
   const sev = SEV_WEIGHT[(detail.severity ?? 'medium').toLowerCase()] ?? 25;
   const catValue = SCORING.CATEGORY_WEIGHTS[category] ?? 0.15; // 0.10–0.30
   // 1 page → ~1.3, 12 → ~2.1, 120 → ~3.1. Breadth matters but saturates.
@@ -380,7 +384,13 @@ function moderateSeverities(
   if (!categoryScores) return details;
   const out: Record<string, IssueDetail> = {};
   for (const [message, detail] of Object.entries(details)) {
-    const { category } = classifyIssue(message, detail.severity);
+    const { category } = classifyIssue(message, detail.severity, detail.kind);
+    // Agentic and visual findings keep the severity their own rules set: they are not part of the
+    // SEO or Technical score, and the Agentic score measures the same checks the finding reports.
+    if (category === 'agentic' || category === 'ux') {
+      out[message] = detail;
+      continue;
+    }
     const score = categoryScores[category];
     let sev = detail.severity;
     if (typeof score === 'number' && !isCataloguedErrorTier(message)) {
@@ -514,7 +524,10 @@ export function reportScoring(
   if (!saved || (!checks && dropped.size === 0)) return { categoryScores: saved, scored, sources };
   const score = (cat: 'seo' | 'technical') =>
     Math.round(100 * scored.filter((f) => f.category === cat).reduce((p, f) => p * f.factor, 1));
-  return { categoryScores: { ...saved, seo: score('seo'), technical: score('technical') }, scored, sources };
+  // Only categories the run scored are rescored: a run with no page loaded has none, and keeps none.
+  const rescored = { ...saved };
+  for (const cat of ['seo', 'technical'] as const) if (typeof saved[cat] === 'number') rescored[cat] = score(cat);
+  return { categoryScores: rescored, scored, sources };
 }
 
 /**
@@ -564,13 +577,7 @@ export interface ReportSelection {
   agentic?: AgenticReportState | null;
 }
 
-/** Drop HTML tags from analyzer details so the markdown stays clean. */
-export function stripHtml(s: string): string {
-  return s
-    .replace(/<[^>]+>/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
+export { stripHtml };
 
 /**
  * Sanitize reader-facing prose for markdown output.
@@ -936,6 +943,17 @@ function buildDegenerateCrawlBanner(artifacts: AuditArtifacts): string {
     `> **⚠️ Crawl produced no analyzable pages.**${errLine} The findings and category scores below are derived from an empty / error-only dataset and are **not a reliable audit**: per-page findings (e.g. "thin content", "missing canonical") are artifacts of the error responses, and categories with no measured signal default to a perfect score. Investigate what makes these URLs unreachable — a sitemap pointing at dead URLs, an auth/geo wall, or bot blocking — and re-run.`,
     '',
   ].join('\n');
+}
+
+const MARKDOWN_ENTITY: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;' };
+
+/** Banner for a run that stopped with an error (`metadata.crash`): its message's first line, never the stack. */
+function buildCrashBanner(artifacts: AuditArtifacts): string {
+  const message = (artifacts.metadata as { crash?: { message?: string } }).crash?.message;
+  const line = message?.split('\n')[0]!.trim();
+  if (!line) return '';
+  const escaped = line.replace(/[&<>`*_[\]\\]/g, (c) => MARKDOWN_ENTITY[c] ?? `\\${c}`);
+  return [`> **⚠️ Audit stopped early: ${escaped}**`, ''].join('\n');
 }
 
 /** Banner when every page fetch was refused (429/403/challenge) — the report then covers only those pages. */
@@ -1525,8 +1543,8 @@ function buildSection(
   // Split genuine issues from notice-tier boilerplate so low-value "best
   // practice" checks (no web app manifest, no service worker, theme-color…)
   // don't bury the real findings. Both lists are already impact-sorted.
-  const primary = items.filter(([m, d]) => classifyIssue(m, d.severity).tier !== 'notice');
-  const minor = items.filter(([m, d]) => classifyIssue(m, d.severity).tier === 'notice');
+  const primary = items.filter(([m, d]) => classifyIssue(m, d.severity, d.kind).tier !== 'notice');
+  const minor = items.filter(([m, d]) => classifyIssue(m, d.severity, d.kind).tier === 'notice');
 
   // Header score suffix — the category this section represents, with
   // `current → projected`. A category's projection is an audit-wide fact (its
@@ -1637,6 +1655,7 @@ export function buildReportMarkdown(
   parts.push(buildDegenerateCrawlBanner(artifacts));
   parts.push(buildCrawlerBlockedBanner(artifacts));
   parts.push(buildSitemapUnreadBanner(artifacts));
+  parts.push(buildCrashBanner(artifacts));
   // Verification banner (only on the `--verify` report) sits right under the
   // cover so the reader knows these findings were re-checked.
   if (verifyBanner) parts.push(verifyBanner);
@@ -2961,15 +2980,22 @@ function clusterLabel(s: string): string {
     .trim();
 }
 
+/** What the AI review removed: the message keys to suppress, and each drop for `audit-report.refuted.md`. */
+interface Suppression {
+  suppressed: Set<string>;
+  dropped: RefutedEntry[];
+}
+
 /**
- * LLM verification pass. Returns the set of (original) finding-message keys to
- * suppress — confirmed duplicates / false positives. Empty set when disabled,
- * no API key, or on any failure, so the full deterministic set is kept.
+ * LLM verification pass. Returns the (original) finding-message keys to
+ * suppress — duplicates, and false positives the rules allow
+ * ({@link selectLlmDrops}). Empty when disabled, no transport, or on any
+ * failure, so the full deterministic set is kept.
  *
- * Every drop is logged with its reason so the suppression is auditable.
+ * Every drop is logged and returned with its reason so the suppression is auditable.
  */
-async function prepareSuppression(artifacts: AuditArtifacts, options: Phase2Options): Promise<Set<string>> {
-  const empty = new Set<string>();
+async function prepareSuppression(artifacts: AuditArtifacts, options: Phase2Options): Promise<Suppression> {
+  const empty: Suppression = { suppressed: new Set<string>(), dropped: [] };
   if (!options.llmVerify) return empty;
   if (!process.env.ANTHROPIC_API_KEY && !isClaudeCliAvailable()) {
     if (options.verbose) {
@@ -2995,17 +3021,29 @@ async function prepareSuppression(artifacts: AuditArtifacts, options: Phase2Opti
     verbose: options.verbose,
   });
 
+  const { applied, refused } = selectLlmDrops(drops, entries);
   const suppressed = new Set<string>();
-  for (const drop of drops) {
-    const entry = entries[drop.index];
-    if (!entry) continue;
-    suppressed.add(entry[0]);
-    console.log(`  ⊘ verify dropped (${drop.kind}): ${stripHtml(entry[0])}${drop.reason ? ` — ${drop.reason}` : ''}`);
+  const dropped: RefutedEntry[] = [];
+  for (const { message, detail, drop, keptMessage } of applied) {
+    suppressed.add(message);
+    dropped.push({
+      title: message,
+      severity: detail.severity,
+      kind: drop.kind,
+      exampleUrl: firstExampleUrl(detail.examples),
+      reason: keptMessage ? `${drop.reason} (kept: ${stripHtml(keptMessage)})` : drop.reason,
+    });
+    console.log(`  ⊘ verify dropped (${drop.kind}): ${stripHtml(message)}${drop.reason ? ` — ${drop.reason}` : ''}`);
+  }
+  for (const { message, detail, drop, why } of refused) {
+    console.log(
+      `  ↺ verify kept (${(detail.severity ?? 'medium').toUpperCase()}, AI ${drop.kind} refused: ${why}): ${stripHtml(message)}`,
+    );
   }
   if (suppressed.size > 0) {
     console.log(`✓ Verification pass removed ${suppressed.size} finding(s) before the final report.`);
   }
-  return suppressed;
+  return { suppressed, dropped };
 }
 
 /**
@@ -3021,6 +3059,8 @@ export interface Phase2State {
   generatedAt: string;
   /** Findings the LLM suppression pass dropped (original message keys). */
   suppressed: string[];
+  /** Each of those drops with its reason, for `audit-report.refuted.md`; absent in older state files. */
+  llmDropped?: RefutedEntry[];
   /** Per-section LLM narrative paragraphs (templated prose when absent). */
   narratives: Partial<Record<Section, string | null>>;
   /** LLM anomaly findings merged into the report. */
@@ -3040,7 +3080,7 @@ export interface Phase2State {
 /** Persist the {@link Phase2State} boundary artifact next to the report. */
 function writePhase2State(
   runDir: string,
-  suppressed: ReadonlySet<string>,
+  { suppressed, dropped }: Suppression,
   narratives: Partial<Record<Section, string | null>>,
   anomalies: Anomaly[],
   noScore: boolean,
@@ -3050,6 +3090,7 @@ function writePhase2State(
     version: 1,
     generatedAt: new Date().toISOString(),
     suppressed: [...suppressed],
+    llmDropped: dropped,
     narratives,
     anomalies,
     noScore,
@@ -3073,9 +3114,10 @@ export async function runPhase2(runDir: string, options: Phase2Options = {}): Pr
   // Verification first — it decides which findings survive, so the narrative
   // and the rendered report both work from the suppressed set. Only the LLM
   // path is slow enough to announce (the deterministic path is sub-second).
-  const suppressed = options.llmVerify
+  const suppression = options.llmVerify
     ? await timedStep('Verifying findings (LLM)', () => prepareSuppression(artifacts, options))
     : await prepareSuppression(artifacts, options);
+  const { suppressed } = suppression;
   // Optional LLM anomaly pass — returns [] when disabled, no API key, or no
   // evidence. Never blocks report generation. Runs in parallel with narratives;
   // each emits its own per-item progress counter (prepareNarratives /
@@ -3113,9 +3155,17 @@ export async function runPhase2(runDir: string, options: Phase2Options = {}): Pr
   // later standalone re-verify) re-renders the verified report identically.
   // Best-effort: a failed state write must not fail the report itself.
   try {
-    writePhase2State(runDir, suppressed, narratives, anomalies, options.noScore === true, selection);
+    writePhase2State(runDir, suppression, narratives, anomalies, options.noScore === true, selection);
   } catch (e: unknown) {
     console.warn('⚠️  Could not write phase2-state.json:', (e as Error).message);
+  }
+  // What the AI review removed stays readable next to the report; an earlier
+  // Phase 3's verified report and refutes are removed (writePhase2DropReport).
+  try {
+    const refutedPath = writePhase2DropReport(runDir, artifacts.manifest.domain, suppression.dropped);
+    if (refutedPath) console.log(`📄 Findings removed by the AI review: ${refutedPath}`);
+  } catch (e: unknown) {
+    console.warn('⚠️  Could not write audit-report.refuted.md:', (e as Error).message);
   }
 
   if (!pdfRequested()) return path.join(runDir, 'audit-report.md');

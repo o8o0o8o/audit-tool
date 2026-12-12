@@ -65,14 +65,46 @@ export function isChallengeResponse(status: number | null | undefined, headers: 
   return blockingStatus && (server.includes('cloudflare') || server.includes('vercel'));
 }
 
-/** Text that only a bot-protection page shows. Checked on small bodies only: real pages mention these services too. */
-const CHALLENGE_BODY =
-  /just a moment\.\.\.|attention required! \| cloudflare|<title>client challenge<\/title>|\/_fs-ch-[a-z0-9]+\/|enable javascript to proceed|cf-browser-verification|_cf_chl_opt|px-captcha|perimeterx|captcha-delivery\.com|incapsula incident id|request unsuccessful\. incapsula|ddos-guard|sucuri website firewall|access denied[\s\S]{0,400}reference(?:&#32;|\s)(?:&#35;|#)|verifying you are human|checking your browser before|enable javascript and cookies to continue|pardon our interruption|are you a robot|bot verification/i;
+/**
+ * Markers only a bot-protection page itself carries (challenge scripts, challenge titles such as
+ * Cloudflare's "Just a moment...", Imperva's "Pardon Our Interruption" or DDoS-Guard's, captcha
+ * frames). Safe on a 2xx page: a real page does not ship them. Phrases count here only as the
+ * whole page title.
+ */
+const CHALLENGE_MARKERS =
+  /_cf_chl_opt|cf-browser-verification|<title>\s*just a moment\.\.\.\s*<\/title>|<title>\s*client challenge\s*<\/title>|<title>\s*pardon our interruption\s*<\/title>|<title>\s*ddos-guard\s*<\/title>|<title>\s*checking your browser(?:\.{3}| before accessing[^<]{0,80})?\s*<\/title>|\/_fs-ch-[a-z0-9]+\/|px-captcha|captcha-delivery\.com|incapsula incident id/i;
+/**
+ * Phrases a challenge page shows, but which a real page can also contain (a PerimeterX sensor
+ * script, an "Are you a robot?" form field, a "Protected by DDoS-Guard" footer, an article about
+ * bot verification). Trusted only on a response that is not 2xx.
+ */
+const CHALLENGE_PHRASES =
+  /just a moment\.\.\.|attention required! \| cloudflare|enable javascript to proceed|perimeterx|request unsuccessful\. incapsula|ddos-guard|sucuri website firewall|access denied[\s\S]{0,400}reference(?:&#32;|\s)(?:&#35;|#)|verifying you are human|checking your browser before|enable javascript and cookies to continue|pardon our interruption|are you a robot|bot verification/i;
+/** Challenge pages are small; a larger body is a real page even when it mentions these services. */
 const CHALLENGE_MAX_BODY = 20_000;
 
-/** True when a (small) response body is a bot-protection challenge page. */
-export function isChallengeBody(body: string | null | undefined): boolean {
-  return !!body && body.length < CHALLENGE_MAX_BODY && CHALLENGE_BODY.test(body);
+const isSmallBody = (body: string | null | undefined): body is string =>
+  !!body && body.length < CHALLENGE_MAX_BODY;
+
+/**
+ * True when a (small) response body is a bot-protection page rather than the page asked for. On a
+ * 2xx answer only the markers a challenge page alone carries count; the looser phrases count only
+ * when the status is not 2xx.
+ */
+export function isChallengeBody(body: string | null | undefined, status: number | null | undefined): boolean {
+  if (!isSmallBody(body)) return false;
+  if (CHALLENGE_MARKERS.test(body)) return true;
+  const ok = typeof status === 'number' && status >= 200 && status < 300;
+  return !ok && CHALLENGE_PHRASES.test(body);
+}
+
+/**
+ * True when a small body has any challenge marker or phrase, whatever the status. Looser than
+ * {@link isChallengeBody}: it also matches some real pages that mention bot protection. For callers
+ * that would rather drop a real page than read a challenge as the site (the lead fingerprint).
+ */
+export function mentionsChallenge(body: string | null | undefined): boolean {
+  return isSmallBody(body) && (CHALLENGE_MARKERS.test(body) || CHALLENGE_PHRASES.test(body));
 }
 
 /**
@@ -87,7 +119,24 @@ export function isBlockedResponse(
 ): boolean {
   if (status === 999 || isBlockedStatus(status)) return true;
   if (isChallengeResponse(status, headers)) return true;
-  return typeof status === 'number' && status >= 400 && isChallengeBody(body);
+  return typeof status === 'number' && status >= 400 && isChallengeBody(body, status);
+}
+
+/**
+ * Why a response says nothing about the page asked for, or null when it can be used as evidence.
+ * The site refused us (401/403/429, LinkedIn's 999) or answered with a bot challenge (by its
+ * headers or, for a small body, by its text). A bare 503 is a failure, not a refusal (as in
+ * `scan-quality.ts`); callers that need the page treat it as unreachable.
+ */
+export function blockedResponseReason(
+  status: number | null | undefined,
+  headers: HeaderSource | null | undefined,
+  body?: string | null,
+): string | null {
+  if (isChallengeResponse(status, headers)) return `bot challenge (HTTP ${status})`;
+  if (isBlockedStatus(status) || status === 999) return `the site refused the request (HTTP ${status})`;
+  if (isChallengeBody(body, status)) return `bot challenge page (HTTP ${status ?? 'unknown'})`;
+  return null;
 }
 
 export interface RetryableResponse {
@@ -131,10 +180,15 @@ export interface MainFrameResponse {
  * navigated on to). A challenge that never cleared keeps its own status.
  */
 export function pickFinalMainFrameStatus(responses: readonly MainFrameResponse[]): number | null {
+  return pickFinalMainFrame(responses)?.status ?? null;
+}
+
+/** The main-frame response {@link pickFinalMainFrameStatus} reads, for callers that need more than its status. */
+export function pickFinalMainFrame<T extends MainFrameResponse>(responses: readonly T[]): T | null {
   const first = responses[0];
   if (!first) return null;
-  if (!isChallengeResponse(first.status, first.headers)) return first.status;
-  return responses[responses.length - 1]!.status;
+  if (!isChallengeResponse(first.status, first.headers)) return first;
+  return responses[responses.length - 1]!;
 }
 
 /** byError key for a page whose final response was still a challenge (so a challenge 503 differs from a plain 503). */

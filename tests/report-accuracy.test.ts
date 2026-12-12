@@ -82,8 +82,8 @@ void describe('SEO and Technical shares are taken over real pages', () => {
     page('https://e.com/doc.pdf', { nonHtml: true } as Partial<PageInfo>),
   ]);
 
-  void it('leaves redirect stubs and non-HTML files out, keeps error pages', () => {
-    assert.equal(scoredPageCount(pages), 3);
+  void it('counts only pages that answered 200', () => {
+    assert.equal(scoredPageCount(pages), 2);
     assert.equal(scoredPageCount({}), 1);
   });
 
@@ -91,8 +91,8 @@ void describe('SEO and Technical shares are taken over real pages', () => {
     const details: Record<string, AnalysisDetail> = {
       'Missing canonical URL': {
         severity: 'critical',
-        count: 3,
-        examples: ['https://e.com/a', 'https://e.com/b', 'https://e.com/c'],
+        count: 2,
+        examples: ['https://e.com/a', 'https://e.com/b'],
       } as AnalysisDetail,
     };
     const scores = ScoreCalculator.calculateCategoryScores({ bySeverity: NO_SEVERITY, details }, pages);
@@ -101,7 +101,7 @@ void describe('SEO and Technical shares are taken over real pages', () => {
 
   void it('the methodology says what a crawled page is', () => {
     const seo = getScoringRules().categories.find((c) => c.key === 'seo');
-    assert.match(seo?.method ?? '', /redirects and non-HTML files .* are not counted/);
+    assert.match(seo?.method ?? '', /pages that answered 200; error responses, redirects and non-HTML files .* are not counted/);
   });
 });
 

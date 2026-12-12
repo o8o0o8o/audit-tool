@@ -217,6 +217,25 @@ function sameResource(a: string, b: string): boolean | null {
 }
 
 /**
+ * A page that loaded is no longer a failed page: a URL that failed before a restart (its failure is
+ * in the restored checkpoint) and loads in the resumed run's main pass leaves `byError` and
+ * `totalWithError`, as one that loads on retry does. No-op for a URL with no failure recorded.
+ */
+export function clearFailureOnLoad(
+  results: CrawlResults,
+  url: string,
+  pageResult: { failed?: boolean } | undefined,
+): void {
+  if (!pageResult?.failed) reconcileRetrySuccess(results, url);
+}
+
+/**
+ * The SIGINT listeners of running crawls (their graceful stop: finish the batch, save). The CLI's
+ * own Ctrl+C handler (robots.ts) leaves the signal to them while one is registered.
+ */
+export const crawlStopHandlers = new WeakSet<(...args: never[]) => void>();
+
+/**
  * Set by the platform worker on a resumed run (`AUDIT_SKIP_URL_MARK`): the restored checkpoint has
  * secrets in URLs replaced by this mark, so such an address is no longer the real one and loading
  * it would report a page that does not exist. Unset in every other run.
@@ -471,6 +490,11 @@ class CrawlerEngine {
   /** Set before crawling starts; on `--proceed` the checkpoint's value replaces the CLI one. */
   set visual(value: boolean) {
     this.#visual = value;
+  }
+
+  /** Page-load budget; on `--proceed` the checkpoint's `--limit` may replace the CLI one. */
+  set maxPages(value: number | null) {
+    this.#options.maxPages = value;
   }
 
   get agentic(): boolean {
@@ -906,7 +930,9 @@ class CrawlerEngine {
     let browser;
     let sigintHandler: (() => void) | undefined;
     try {
-      browser = await chromium.launch();
+      // Ctrl+C is the crawl's graceful stop (below); Playwright's own handler would close the
+      // browser and exit before the batch settles and the checkpoint is saved.
+      browser = await chromium.launch({ handleSIGINT: false });
       const contextOptions: Record<string, unknown> = {
         viewport: { width: VIEWPORT.WIDTH, height: VIEWPORT.HEIGHT },
         // Always send a realistic UA. Falling back to Playwright's default
@@ -940,7 +966,9 @@ class CrawlerEngine {
       const uniqueTitles = new Map<string, string>();
       const uniqueDescriptions = new Map<string, string>();
       const failedPages: string[] = [];
-      const discoveredLinksSource = new Map<string, string>();
+      // Kept across passes and checkpoints, so a page found in one pass (or before a restart) and
+      // loaded later still records the page it was found on.
+      const discoveredLinksSource = (results.pageData.linkSources ??= new Map<string, string>());
       const paginationSeriesCounts = new Map<string, number>();
       PaginationAnalyzer.resetProbeState(); // reset per-audit JS-"next" probe budget
       InteractionProbe.resetProbeState();
@@ -1031,6 +1059,7 @@ class CrawlerEngine {
         console.log('\n\n⚠️  Graceful shutdown requested (Ctrl+C again to force quit)...');
         console.log('   Finishing current batch and saving progress...');
       };
+      crawlStopHandlers.add(sigintHandler);
       process.on('SIGINT', sigintHandler);
 
       // Process pages in batches for parallel execution
@@ -1129,6 +1158,7 @@ class CrawlerEngine {
               progress.success(url, duration);
               recordSuccess(this.#failureTracker, this.#backoffState);
             }
+            clearFailureOnLoad(results, url, pageResult);
 
             return { url, pageResult, duration };
           }),
@@ -1281,6 +1311,7 @@ class CrawlerEngine {
           let cruxFound = 0;
           // Fetch in small batches to respect rate limits
           for (let i = 0; i < successUrls.length; i += CRAWL_SETTINGS.CRUX_BATCH_SIZE) {
+            if (abortRequested || forceQuit) break; // Ctrl+C during the lookups: stop and save
             const urlBatch = successUrls.slice(i, i + CRAWL_SETTINGS.CRUX_BATCH_SIZE);
             const cruxResults = await Promise.allSettled(
               urlBatch.map((url) => CrUXAPI.fetchCrUXForUrl(url, cruxApiKey)),

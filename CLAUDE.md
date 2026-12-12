@@ -30,17 +30,17 @@ This tool performs comprehensive SEO audits by:
 
 Full file tree and design notes live in `docs/architecture.md`. **Read the matching section there before changing** the crawler/evidence capture, Phase 2 report (`lib/phase2/`), Phase 3 verification (`lib/phase3/`, live checkers and their never-refute rules), Phase 4 content research (`lib/phase4/`), or the `--llm` / `--repo` layers. Report ranking rules: `docs/report-rules.md`.
 
-**LLM effort policy.** Every LLM call this tool makes (the `--verify` LLM fallback, the `--llm` pass set — narrative, findings, repo, revalidation — and the Phase 4 content-research steps, across both the API and `claude` CLI transports) goes through the one shared client `lib/phase4/llm-client.ts` (`callLlmText`: endpoint, model, timeout, usage recording, API-or-CLI choice, disk cache; callers pass their usage category) must use **low effort**: no extended thinking on API calls, and the lowest effort/thinking setting available on the CLI. These tasks are simple classification/prose — low effort keeps cost and latency down. Apply this default when adding or modifying any LLM call.
+**LLM effort policy.** Every LLM call this tool makes (the `--verify` LLM fallback, the `--llm` pass set — narrative, findings, repo, revalidation — and the Phase 4 content-research steps, across both the API and `claude` CLI transports) goes through the one shared client `lib/phase4/llm-client.ts` (`callLlmText`: endpoint, model, timeout, usage recording, API-or-CLI choice, disk cache; callers pass their usage category) must use **low effort**: no extended thinking on API calls, and `--effort low` on the CLI. These tasks are simple classification/prose — low effort keeps cost and latency down. Apply this default when adding or modifying any LLM call. Prompts carry crawled page text, so the CLI runs as a plain text model: `claude -p --output-format json --effort low --tools "" --strict-mcp-config --no-session-persistence --setting-sources user` in a private empty folder made once per process (`buildClaudeCliArgs` / `claudeCliSpawnOptions` in `lib/phase2/claude-cli.ts`; never `--bare`, which skips the login the keyless path uses). The user's own `~/.claude` settings and hooks still apply. A CLI too old for these flags is reported once and not used for the rest of the run. The client runs at most 4 calls at once (a call waiting to retry holds no slot), retries an API 429 / 529 up to 3 attempts with backoff (gives up when `retry-after` is over 30 s), and never uses or caches a reply whose stop reason is not `end_turn` / `stop_sequence` (`max_tokens`, `refusal`, …) or a CLI `is_error` reply.
 
 ## Key Files
 
 ### start.ts
 
-Entry point that spawns the audit process as a child process. Handles process crashes by automatically restarting with `--proceed` flag to resume from saved progress.
+Entry point that spawns the audit process as a child process. Restarts it with `--proceed` only after a crash (exit 1, a signal, out of memory); a finished run, bad arguments or config (exit 2), a failed `--ci` gate (exit 3), a `--sites` batch (exit 4 when a site failed) and an interrupt (Ctrl-C, exit 130; resume it by hand with `--proceed`) are not restarted (`lib/exit-codes.ts`).
 
 ### robots.ts
 
-CLI entry/runner (~620 lines): one `audit()` function dispatching the sub-commands (`--sites`, `--validate-config`, `--generate-ci`, `--init-config`, comparison, `--repo`, history) and the main pipeline. Re-exports `SEOData` (which lives in `lib/seo-data.ts`) for programmatic use.
+CLI entry/runner (~620 lines): one `audit()` function dispatching the sub-commands (`--sites`, `--validate-config`, `--generate-ci`, `--init-config`, comparison, `--repo`, history) and the main pipeline. Argument errors stop the run before any sub-command; the config is loaded once and the main audit, every `--sites` site and both comparison sites get their `SEOData` options from `auditRunOptions` (`lib/config-loader.ts`), so `--passive`, `--profile`, `--lead` and the config always reach them. Re-exports `SEOData` (which lives in `lib/seo-data.ts`) for programmatic use.
 
 ### lib/seo-data.ts
 
@@ -90,7 +90,7 @@ Checkpoint persistence and restoration:
 
 ### lib/args-parser.ts
 
-Centralized CLI argument parsing. ~40 flags total — see `lib/args-parser.ts` (and `completions.sh`) for the full set; the README usage section is the canonical user-facing list. Common ones:
+Centralized CLI argument parsing. Every flag is listed once in `CLI_FLAGS` (name, value hint, one-line help); `--help` is generated from it, an unknown flag or a value flag without its value is an error with a "did you mean" hint, and `tests/cli-options.test.ts` checks that each parsed flag is in the table, `completions.sh` and the README flag table. Common ones:
 
 - `--origin=<url>` - Target website
 - `--page=<url>` - single-page audit: loads only that page (and its same-site redirect target). robots.txt and the sitemap are read only to say whether it is blocked or listed; domain probes, site text files, sitemap structure findings and the cross-page / link-graph checks (`MULTI_PAGE_VALIDATORS` in `lib/orchestrators/single-page.ts`) are skipped. Writes to `audit-results/`, no history entry; metadata records `singlePage` and both reports label the run. The web form's **Single page** scan choice runs it (`page` workflow input)
@@ -99,10 +99,10 @@ Centralized CLI argument parsing. ~40 flags total — see `lib/args-parser.ts` (
 - `--perf` - Enable performance metrics
 - `--save-html` - Save HTML snapshots
 - `--screenshots` - Capture page screenshots
-- `--concurrency=<n>` - Parallel crawling (1-20, default: 5)
-- `--verify` - Phase 3 live verification (see Phase 3 above)
+- `--concurrency=<n>` - Parallel crawling (1-20, default: 5). A typed value wins, then a `--preset` on the command line, then `crawl.concurrency` in the config file, then a config preset (`resolveConcurrency`), always capped by `calculateSafeConcurrency`; a lead scan stays at 3. `start.ts` forwards it only when typed
+- `--verify` - Phase 3 live verification (see Phase 3 above). A re-fetch the site refuses (401/403/429/999) or answers with a bot challenge is never evidence: the finding stays unverified (`blocked`), never confirmed or refuted. A re-fetch that answers an error status (5xx, or 404/410: the page is gone) leaves page-level findings unverified (`unreachable`)
 - `--llm` - run all optional LLM passes (section narrative, emergent-bug findings, source-repo reasoning, finding-revalidation; also Phase 4 competitor discovery + content-plan synthesis)
-- `--content-research` - Phase 4 competitive content research (opt-in; see Phase 4 below)
+- `--content-research` - Phase 4 competitive content research (opt-in; see Phase 4 below). Competitor pages that answer non-2xx or a bot challenge are skipped; apex and `www.` are one competitor, and the audited site is never its own competitor
 - `--competitors=<csv|file>` - competitor hosts for `--content-research` (optional; LLM discovers when omitted; also `competitors: []` in `.seoauditrc`)
 - `--phase2` / `--no-phase2` - curated Phase 2 report in Markdown (on by default); its styled HTML is written only with `--pdf`, next to the PDF
 - `--pdf` - print PDFs of the Phase 2/3/4 reports (off by default; also `pdf: true` in `.seoauditrc`). `scripts/render-pdf.ts <run dir> --kind=…` prints one for a finished run
@@ -143,7 +143,7 @@ Handles file operations with:
 Score calculation system:
 
 - Overall score (0-100)
-- Category scores: SEO, Performance, Accessibility, Security, Technical
+- Category scores: SEO, Performance, Accessibility, Security, Technical. A category with nothing measured has no score (never 0 or 100) and is left out of the overall; a run where no page loaded has no score at all (see `docs/report-rules.md`)
 - Quick wins identification (high impact, low effort)
 - Fix recommendations with effort estimates
 
@@ -151,8 +151,8 @@ Score calculation system:
 
 Historical audit tracking:
 
-- Saves audit snapshots over time
-- Comparison between audits
+- Saves audit snapshots over time (one per run: a restarted run replaces its snapshot)
+- Comparison between audits; runs with different settings (`lib/scoring/run-settings.ts`) are not compared — see `docs/report-rules.md` §8
 - Trend data generation
 - Detects improvements and regressions
 
@@ -238,7 +238,7 @@ Input validation and security:
 
 ### Visual (`visual` check family)
 
-Opt-in via `--visual` (or `visual: true` in `.seoauditrc`; `--no-visual` overrides). Findings route to the UX section; Phase 3 never refutes them. The run's metadata records `visual` (a `--proceed` resume keeps the checkpoint's value), and a clean run shows "No UI issues found" in the HTML and Phase 2 reports. The HTML report has a dedicated **UI Issues** section with crawl-time screenshots of each defect and highlight boxes (`lib/crawler/visual-shot-capture.ts`, `lib/reports/sections/ui-issues.ts`; needs evidence on).
+Opt-in via `--visual` (or `visual: true` in `.seoauditrc`; `--no-visual` overrides). Findings route to the UX section and never count in the SEO or Technical score; Phase 3 never refutes them. The run's metadata records `visual` (a `--proceed` resume keeps the checkpoint's value), and a clean run shows "No UI issues found" in the HTML and Phase 2 reports. The HTML report has a dedicated **UI Issues** section with crawl-time screenshots of each defect and highlight boxes (`lib/crawler/visual-shot-capture.ts`, `lib/reports/sections/ui-issues.ts`; needs evidence on).
 
 - **broken-media-analyzer.ts**: Broken `<img>` (loaded with naturalWidth 0) and failed 4xx/5xx image/media requests
 - **text-integrity-analyzer.ts**: Unrendered template tokens (`{{ }}`, `undefined`, `NaN`, `[object Object]` standing alone as a value; a JSX `={{ … }}` attribute, code or monospace text, and a mention inside a sentence are not one), HTML/JSX tags printed as page text, lorem ipsum, mojibake, clipped text
@@ -251,7 +251,7 @@ Spike notes on screenshot diffing and an LLM vision pass: `docs/visual-checks-sp
 
 ### Agentic Browsing (`agentic` check family)
 
-On by default; `--no-agentic` (or `agentic: false` in `.seoauditrc`) turns it off. `lib/analyzers/agentic/` — findings go to the Agentic Browsing section with its own `agentic` score; Phase 3 never refutes them.
+On by default; `--no-agentic` (or `agentic: false` in `.seoauditrc`) turns it off. `lib/analyzers/agentic/` — findings go to the Agentic Browsing section with its own `agentic` score and never count in the SEO or Technical score; Phase 3 never refutes them.
 
 - Interactive elements without an accessible name (HIGH)
 - Unlabeled click targets without an interactive role (MEDIUM)
@@ -364,6 +364,9 @@ audit-results/
         ├── manifest.json.gz             # Multi-file format index + evidence index
         ├── metadata.json.gz             # robots, sitemaps, CrUX, timing
         ├── analysis.json.gz             # Site-wide issues + summary
+        ├── analysis-crawl.json.gz       # Findings before the site-wide checks; a --proceed run starts from it
+        ├── page-fields.json.gz          # Page fields set after the crawl (segment, link depth, incoming links), by URL
+        ├── link-frontier.json.gz        # Links found, with the page each was found on; seeds a resumed crawl with those not loaded
         ├── incoming-links.json.gz
         ├── pages/                       # Per-batch page JSONs
         ├── audit-report.md               # Phase 2 curated markdown
@@ -372,7 +375,7 @@ audit-results/
         ├── phase2-state.json             # Phase 2 → Phase 3 boundary: render inputs (suppression, narratives, anomalies, noScore) for standalone re-verify
         ├── audit-report.verified.md      # --verify variant (Phase 3; refuted dropped; every issue labelled)
         ├── audit-report.verified.pdf     # --verify variant PDF, only with --pdf (✓ Verified / unverified per issue)
-        ├── audit-report.refuted.md       # --verify: the findings DROPPED as refuted (candidate false positives), with each reason; omitted when none refuted
+        ├── audit-report.refuted.md       # the findings DROPPED, with each reason: refuted by --verify (candidate false positives) and removed by the --llm AI review; omitted when none
         ├── content-research-report.md     # Phase 4 (--content-research): competitive gap matrix + content plan (+ .html, .pdf)
         ├── content-research-state.json    # Phase 4 render inputs (gaps, plan, competitors) for standalone re-run
         ├── content-research-data.json     # OPTIONAL input: { keywords:[{term,volume,difficulty}] } to enrich gap ranking
@@ -502,7 +505,7 @@ audit-results/
 
 - security.txt: missing (LOW); no `Contact` (MEDIUM); `Expires` missing, unparseable or past (MEDIUM); `Expires` more than a year ahead (LOW); not `text/plain` (LOW); only at legacy `/security.txt` (LOW). PGP cleartext-signed files are unwrapped (signature not verified)
 - ads.txt / app-ads.txt: invalid record lines (LOW); missing ads.txt (MEDIUM) only when a crawled page has a detected ad network (decided post-crawl; refetched on resume from an older checkpoint)
-- An HTML / soft-404 response or a redirect to another host (apex ↔ `www.` counts as same host) counts as a missing file; network errors give no finding
+- An HTML / soft-404 response or a redirect to another host (apex ↔ `www.` counts as same host) counts as a missing file; network errors, 5xx answers and a refused (401/403/429) or bot-challenged request give no finding; the Domain & Exposure table shows such a file as "Not checked" ("Not checked (blocked)" for a refusal or challenge; ads.txt / app-ads.txt only when a crawled page has a detected ad network). These rows never make the scan partial: only a site probe in `REFUSABLE_PROBE_IDS` that marked itself `blocked` does (`countRefusedProbes`, `lib/model/scan-quality.ts`). When `/.well-known/security.txt` is not readable the legacy `/security.txt` is still tried. Fetched with a browser user agent, redirects checked hop by hop
 
 ### Domain & Exposure Issues
 
@@ -573,7 +576,7 @@ viewport: { width: 414, height: 896 } // Mobile viewport
 
 ### Automatic Restart
 
-If the process crashes, `start.ts` automatically restarts with `--proceed` to resume from the last checkpoint.
+If the process crashes (exit 1, a signal, out of memory), `start.ts` restarts it with `--proceed` to resume from the last checkpoint, up to 3 times. Exit 0 (done), 2 (bad arguments or config), 3 (`--ci` score below the threshold), 4 (a `--sites` site failed) and 130 (an interrupt, Ctrl-C; resume it by hand with `--proceed`) end the run; a `--sites` batch is never restarted (`lib/exit-codes.ts`).
 
 ### Retry Logic
 

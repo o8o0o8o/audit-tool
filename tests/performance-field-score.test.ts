@@ -31,7 +31,7 @@ const analysis = {
   } as Record<string, AnalysisDetail>,
 };
 const pagesNoLab: Record<string, PageInfo> = Object.fromEntries(
-  Array.from({ length: 25 }, (_, i) => [`https://example.com/p${i}`, { url: `https://example.com/p${i}` } as PageInfo]),
+  Array.from({ length: 25 }, (_, i) => [`https://example.com/p${i}`, { url: `https://example.com/p${i}`, status: 200 } as PageInfo]),
 );
 const pageData = { totalWithoutError: 25, totalWithError: 0 } as PageData;
 
@@ -54,7 +54,7 @@ void describe('performance score without lab data', () => {
   });
 
   void it('lab metrics still win over real-user data', () => {
-    const pages = { 'https://example.com/': { url: 'https://example.com/', LCP: 900, CLS: 0 } as PageInfo };
+    const pages = { 'https://example.com/': { url: 'https://example.com/', status: 200, LCP: 900, CLS: 0 } as PageInfo };
     assert.equal(performanceSource(Object.values(pages), fieldMetricsFromCrux(ZOOVER)), 'lab');
     const summary = ScoreCalculator.calculateSummary(analysis, pageData, pages, crux({ LCP: 9000 }));
     assert.equal(summary.performanceSource, 'lab');

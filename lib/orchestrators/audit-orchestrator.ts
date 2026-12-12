@@ -25,7 +25,7 @@ import type {
   SiteTextFilesData,
   FindingKind,
 } from '../types';
-import { SiteTextFilesAnalyzer } from '../analyzers/seo/site-text-files-analyzer';
+import { SiteTextFilesAnalyzer, firstAdNetworkPage } from '../analyzers/seo/site-text-files-analyzer';
 import { evenSample, selectLeadPages, type HomeLink } from '../leads/page-selector';
 import type { LeadScanInfo } from '../leads/types';
 import { keepSinglePageSitemapEntries, MULTI_PAGE_VALIDATORS, type SinglePageInfo } from './single-page';
@@ -49,6 +49,8 @@ interface AnalyzeContext {
       isMultiLang?: boolean;
       incomingLinks?: Record<string, string[]>;
       urlsLeftUnloaded?: number;
+      /** URLs found through links (`collectedURLs`); a checkpoint keeps those not loaded yet. */
+      linkFrontier?: Set<string> | string[];
       crawlFinished?: boolean;
       crawlAborted?: { reason: string };
     };
@@ -178,7 +180,7 @@ import { ContentGapAnalyzer } from '../analyzers/site-wide/content-gap-analyzer'
 import { LinkingOpportunityAnalyzer } from '../analyzers/site-wide/linking-opportunity-analyzer';
 import { DNSIPv6Analyzer } from '../analyzers/performance/dns-ipv6-analyzer';
 import { normalizeUrlForComparison } from '../utils';
-import { discoveryPassUrls, recordUrlsLeft } from '../crawler/page-cap';
+import { discoveryPassUrls, recordUrlsLeft, seedLinkFrontier } from '../crawler/page-cap';
 import { isMaskedUrl } from '../crawler/crawler-engine';
 import { pageStatus } from '../utils/page-status';
 
@@ -364,6 +366,18 @@ class AuditOrchestrator {
       pagesToCrawl.push(home);
     }
 
+    // A resumed run (a restart, `--proceed --max-pages=<more>`) gets back the links found by the
+    // run before it that were not loaded yet: the pages it already loaded are skipped, so their
+    // links would not be found again. With the frontier back, what this run leaves unloaded is
+    // counted afresh; a checkpoint without one (older runs) keeps its count.
+    const restoredFrontier = results.pageData.linkFrontier;
+    if (restoredFrontier) {
+      results.pageData.urlsLeftUnloaded = 0;
+      const seeded = seedLinkFrontier(restoredFrontier, collectedURLs, crawlFrontierKeys);
+      if (seeded > 0) console.log(`Resuming with ${seeded} link(s) found earlier and not loaded yet.`);
+    }
+    results.pageData.linkFrontier = collectedURLs;
+
     // Detect multilanguage site
     let isMultiLang = AuditOrchestrator.#detectMultilanguage(results);
 
@@ -483,26 +497,33 @@ class AuditOrchestrator {
       const done = results.pageData.processedPages;
       return Array.isArray(done) ? done.length : done.size;
     };
-    const loaded = processedCount();
-    const selection = selectLeadPages({
-      home: landed,
-      homeLinks,
-      sitemapUrls: sitemapList,
-      cap: Math.max(1, lead.cap - Math.max(0, loaded - 1)),
-      isAllowed: lead.isAllowed,
-    });
+    // A resumed scan keeps the selection it made before (its checkpoint has it, and its sitemap
+    // list may already be narrowed to it). A new selection is made with the whole cap: pages
+    // loaded already are skipped by the crawler and the page budget keeps the total at the cap.
+    const previous = results.leadScan?.selected?.length ? results.leadScan : undefined;
+    const selection = previous
+      ? { selected: previous.selected, disallowed: previous.disallowedByRobots, languages: previous.languages }
+      : selectLeadPages({
+          home: landed,
+          homeLinks,
+          sitemapUrls: sitemapList,
+          cap: lead.cap,
+          isAllowed: lead.isAllowed,
+        });
     const toCrawl = selection.selected.slice(1).map((p) => p.url);
     for (const url of toCrawl) crawlFrontierKeys.add(normalizeUrlForComparison(url));
 
-    results.leadScan = {
-      cap: lead.cap,
-      home: landed,
-      selected: selection.selected,
-      disallowedByRobots: selection.disallowed.slice(0, 50),
-      languages: selection.languages,
-      sitemapTotal: sitemapList.length,
-      sitemapSample: evenSample(sitemapList, 200),
-    } satisfies LeadScanInfo;
+    results.leadScan =
+      previous ??
+      ({
+        cap: lead.cap,
+        home: landed,
+        selected: selection.selected,
+        disallowedByRobots: selection.disallowed.slice(0, 50),
+        languages: selection.languages,
+        sitemapTotal: sitemapList.length,
+        sitemapSample: evenSample(sitemapList, 200),
+      } satisfies LeadScanInfo);
 
     const byReason = new Map<string, number>();
     for (const p of selection.selected) byReason.set(p.reason, (byReason.get(p.reason) ?? 0) + 1);
@@ -883,6 +904,7 @@ class AuditOrchestrator {
     /** `sitemapUrlsBeyondLimit`: sitemap URLs `--limit` cut before the crawl, probed with the rest. */
     /** `sitemapMembership`: every URL the sitemap lists, including those --exclude, --limit or the page cap left out of `sitemapUrls`; used to decide whether a page is "in the sitemap". */
     /** `singlePage`: one page was crawled; skip the checks that compare pages or read the link graph. */
+    /** `config`: the config the CLI loaded once, so `--config=<path>` reaches these checks too. */
     /** `sampledCrawl`: only part of the site was crawled (lead scan, sitemap URLs left out by a page cap / `--limit`, queued URLs the crawl stopped before loading, or a resume that lost the link frontier); no orphan claims. */
     /** `sitemapIncomplete`: some sitemap could not be read (`isSitemapIncomplete`); no "not in sitemap" claims. */
     options: {
@@ -894,10 +916,12 @@ class AuditOrchestrator {
       sampledCrawl?: boolean;
       /** `partialOtherwise`: the crawl is partial even without an unread sitemap (cap, lead, lost frontier). */
       partialOtherwise?: boolean;
+      /** The config the CLI loaded (`--config` or `.seoauditrc`); absent → loaded from the working folder. */
+      config?: Record<string, unknown>;
     } = {},
   ) {
     // Load analysis config for analyzers that support configurable thresholds
-    const config = loadConfig();
+    const config = (options.config ?? loadConfig()) as ReturnType<typeof loadConfig>;
     const analysisConfig = config.analysis ?? {};
     // Captured from the broken-pagination validator below; combined with
     // soft-404 pages into the defective-page set the caller suppresses from
@@ -1189,7 +1213,7 @@ class AuditOrchestrator {
     saveError: SaveErrorFn,
     siteTextFiles?: SiteTextFilesData,
   ): Promise<void> {
-    const adPage = Object.entries(pages).find(([, p]) => (p.adDensityData?.adNetworks?.length ?? 0) > 0);
+    const adPage = firstAdNetworkPage(pages);
     if (!adPage) return;
     let found = siteTextFiles?.adsTxt?.found;
     if (!siteTextFiles) {

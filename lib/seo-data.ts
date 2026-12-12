@@ -8,25 +8,44 @@ import * as path from 'path';
 
 // Import modularized components
 import type { NetworkCondition, CpuCondition, SEODataOptions, FindingKind } from './types';
-import { SEVERITY, THRESHOLDS, NETWORK_CONDITIONS, CPU_CONDITIONS } from './constants';
+import * as constants from './constants';
+import { SEVERITY, THRESHOLDS, NETWORK_CONDITIONS, CPU_CONDITIONS, CRAWL_SETTINGS } from './constants';
 import { validateUrl, formatElapsedTime, removeTrailingSlash } from './utils';
 import { sanitizeDomainName } from '../validators';
 import { FileManager } from './storage/file-manager';
 import { ScoreCalculator } from './scoring/score-calculator';
 import { ErrorAggregator, isDefectivePageOwnerFinding } from './utils/error-aggregator';
-import { ProgressManager, resolveResumeVisual } from './orchestrators/progress-manager';
+import { ProgressManager, resolveResumeSettings, resolveResumeVisual } from './orchestrators/progress-manager';
 import { AuditOrchestrator } from './orchestrators/audit-orchestrator';
 import { CrawlerEngine } from './crawler/crawler-engine';
 import { followHomeDomainMove } from './crawler/home-redirect';
 import { RobotsParser } from './parsers/robots-parser';
 import { SitemapParser } from './parsers/sitemap-parser';
 import { probeSitemapMedia } from './orchestrators/sitemap-media-probe';
+import type { CrashRecord } from './orchestrators/progress-manager';
 import { AEOAnalyzer } from './analyzers/seo/aeo-analyzer';
-import { SiteTextFilesAnalyzer } from './analyzers/seo/site-text-files-analyzer';
-import { runSiteProbes } from './analyzers/site-checks/site-probes';
+import { SiteTextFilesAnalyzer, siteTextFileChecks } from './analyzers/seo/site-text-files-analyzer';
+import { runSiteProbes, type SiteProbeContext } from './analyzers/site-checks/site-probes';
 import { RequestCounter } from './leads/request-counter';
 import { robotsBlockedPageFinding } from './orchestrators/single-page';
 import { isSitemapIncomplete } from './utils/sitemap-facts';
+import { applyConfigToConstants, loadConfig, urlSelectedByConfig, type AuditConfig } from './config-loader';
+
+// Module defaults, restored before a self-loaded config is applied: the constants are shared by the whole process.
+const DEFAULT_THRESHOLDS = { ...THRESHOLDS };
+const DEFAULT_MAX_DISCOVERED_URLS = CRAWL_SETTINGS.MAX_DISCOVERED_URLS;
+
+/** Loads the config file and applies it to the module defaults, so an earlier run's config does not linger. */
+function loadAndApplyConfig(): AuditConfig {
+  Object.assign(THRESHOLDS, DEFAULT_THRESHOLDS);
+  Object.assign(CRAWL_SETTINGS, { MAX_DISCOVERED_URLS: DEFAULT_MAX_DISCOVERED_URLS });
+  const config = loadConfig();
+  applyConfigToConstants(config, constants);
+  return config;
+}
+
+/** The site probes the audit runs after the crawl; an object so tests can replace `run`. */
+export const siteProbeRunner = { run: runSiteProbes };
 
 /** Where full audits are written. Lead scans use their own base folder (`LEAD_MODE.resultsBase`). */
 export const DEFAULT_RESULTS_BASE = 'audit-results';
@@ -63,6 +82,18 @@ export function crawlPageBudget(
   return fullAuditPageBudget(limit, cap);
 }
 
+/**
+ * The run settings the site probes get: the resolved `passive` and public profile (on `--proceed`
+ * the checkpoint's, see `resolveResumeSettings`), so the probes never decide from the
+ * environment or the command line alone.
+ */
+export function siteProbeRunSettings(settings: {
+  passive: boolean;
+  publicProfile: boolean;
+}): Pick<SiteProbeContext, 'passive' | 'profile'> {
+  return { passive: settings.passive, profile: settings.publicProfile ? 'public' : 'standard' };
+}
+
 export function resolveResumeAgentic(requested: boolean, pages: Record<string, unknown> | undefined): boolean {
   const restored = Object.values(pages ?? {});
   if (restored.length === 0) return requested;
@@ -96,6 +127,28 @@ export function siteLevelPageCount(
     return !!page && page.status === 200 && !page.redirectOnly && !page.nonHtml;
   }).length;
   return Math.max(0, analysedPages - defectiveAnalysed);
+}
+
+/** Longest stack trace kept in the checkpoint's crash record. */
+const CRASH_STACK_MAX = 4000;
+
+/** What the checkpoint's metadata keeps about a run that stopped with an error (`metadata.crash`). */
+export function crashRecord(err: Error | undefined, message: string): CrashRecord {
+  return {
+    message,
+    at: new Date().toISOString(),
+    ...(err?.stack ? { stack: err.stack.slice(0, CRASH_STACK_MAX) } : {}),
+  };
+}
+
+/**
+ * The sitemap URLs a full audit left out with `--limit` or the page cap: the whole sitemap list,
+ * less the `--exclude` matches and the URLs selected for the crawl. Read from the whole list so a
+ * resumed run (whose `sitemaps.urls` is already the selection) gets the same answer.
+ */
+export function sitemapUrlsLeftOut(allUrls: string[], selected: string[], exclude: RegExp[] = []): string[] {
+  const chosen = new Set(selected);
+  return allUrls.filter((url) => !chosen.has(url) && !exclude.some((re) => re.test(url)));
 }
 
 class SEOData {
@@ -137,7 +190,11 @@ class SEOData {
   #publicProfile: boolean;
   /** Base folder of the run: `audit-results`, or `lead-results` for a lead scan. */
   #resultsBase: string;
+  /** The CLI's loaded config (`--config` or `.seoauditrc`), passed on to the crawler and the site-wide checks. */
+  #config: AuditConfig;
   #requestCounter: RequestCounter | null = null;
+  /** Restored from a checkpoint that kept no separate copy of the crawl's findings (older runs). */
+  #legacySiteWideRestore = false;
 
   origin: string | null;
   domainName: string | null;
@@ -185,8 +242,13 @@ class SEOData {
     this.#lead = options.lead ?? false;
     this.#page = options.page ?? null;
     this.#passive = options.passive ?? this.#lead;
-    this.#publicProfile = options.publicProfile ?? false;
+    // The SEO_AUDIT_PROFILE environment variable is only an input (callers that pass no option);
+    // the resolved value, checkpoint included on --proceed, is the one the site probes get.
+    this.#publicProfile = options.publicProfile ?? process.env.SEO_AUDIT_PROFILE === 'public';
     this.#resultsBase = options.resultsBase ?? DEFAULT_RESULTS_BASE;
+    // Loaded once here when the caller did not (programmatic use): the crawler and the site-wide checks share it.
+    // A caller that passes a config applies it to the constants itself, as robots.ts does.
+    this.#config = options.config ?? loadAndApplyConfig();
 
     // Initialize incoming links tracking (Map<target, Set<source>>)
     this.#incomingLinksTracking = new Map();
@@ -211,6 +273,8 @@ class SEOData {
       ...(this.#passive ? { passive: true } : {}),
       ...(this.#publicProfile ? { publicProfile: true } : {}),
       ...(this.#page ? { singlePage: { url: this.#page } } : {}),
+      // Recorded for the history's settings check (`lib/scoring/run-settings.ts`).
+      ...(this.#limit ? { limit: this.#limit } : {}),
       pageData: {
         pages: {},
         processedPages: new Set(),
@@ -302,6 +366,7 @@ class SEOData {
           ? (this.#requestCounter ??= new RequestCounter(this.domainName)).observeBrowser
           : undefined,
         fullSitemapUrls: () => this.#results.sitemaps?.allUrls,
+        config: this.#config,
       },
       {
         saveError: this.saveError.bind(this),
@@ -380,7 +445,9 @@ class SEOData {
     console.log(`  High: ${summary.highCount}`);
     console.log(`  Medium: ${summary.mediumCount}`);
     console.log(`  Low: ${summary.lowCount}`);
-    console.log(`Overall SEO Score: ${summary.overallScore}/100`);
+    console.log(
+      `Overall SEO Score: ${typeof summary.overallScore === 'number' ? `${summary.overallScore}/100` : 'not measured (no page loaded)'}`,
+    );
     console.log('====================\n');
   }
 
@@ -433,6 +500,7 @@ class SEOData {
       }
 
       this.#errorAggregator = restored.errorAggregator;
+      this.#legacySiteWideRestore = !restored.fromCrawlAnalysis;
       this.#incomingLinksTracking = restored.incomingLinksTracking;
 
       const { visual, warning } = resolveResumeVisual(this.#visual, restored.results.visual);
@@ -444,8 +512,22 @@ class SEOData {
       this.#agentic = agentic;
       this.#results.agentic = agentic;
       if (this.#crawlerEngine) this.#crawlerEngine.agentic = agentic;
+      const settings = resolveResumeSettings(
+        { passive: this.#passive, publicProfile: this.#publicProfile, limit: this.#limit },
+        restored.results,
+      );
+      for (const w of settings.warnings) console.warn(`  ⚠️  ${w}`);
+      this.#passive = settings.passive;
+      this.#publicProfile = settings.publicProfile;
+      if (settings.limit !== this.#limit) {
+        this.#limit = settings.limit;
+        if (this.#crawlerEngine && !this.#page) {
+          this.#crawlerEngine.maxPages = crawlPageBudget(this.#limit, this.#lead, this.#pageCap);
+        }
+      }
       if (this.#passive) this.#results.passive = true;
       if (this.#publicProfile) this.#results.publicProfile = true;
+      if (this.#limit) this.#results.limit = this.#limit;
       if (this.#page) this.#results.singlePage ??= { url: this.#page };
       const pageData = this.#results.pageData;
       if (
@@ -465,7 +547,7 @@ class SEOData {
         console.error(`\nThe progress file appears to be corrupted.`);
         console.error(`Consider removing it and starting fresh:\n`);
         console.error(`  mv "${this.file}" "${this.file}.backup"`);
-        console.error(`  node start.js --origin=... --perf\n`);
+        console.error(`  npx tsx start.ts --origin=... --perf\n`);
       }
 
       throw error;
@@ -623,13 +705,18 @@ class SEOData {
     // A continued run (`--proceed`) gets back the sitemap entries the cap left out last time.
     const heldBefore = this.#lead || this.#page ? {} : this.#readHeldSitemapEntries();
     const hadHeld = Object.keys(heldBefore).length > 0;
-    if (!this.#lead && !this.#page && (this.#exclude.length > 0 || this.#limit || this.#pageCap || hadHeld)) {
+    const configFilters = (this.#config.excludeUrls?.length ?? 0) + (this.#config.includeUrls?.length ?? 0) > 0;
+    if (
+      !this.#lead &&
+      !this.#page &&
+      (this.#exclude.length > 0 || configFilters || this.#limit || this.#pageCap || hadHeld)
+    ) {
       for (const [url, entry] of Object.entries(heldBefore)) this.#results.sitemaps.urls[url] ??= entry;
       const urls = Object.keys(this.#results.sitemaps.urls);
       let filtered = urls;
 
-      if (this.#exclude.length > 0) {
-        const patterns = this.#exclude.map((p) => new RegExp(p, 'i'));
+      const patterns = this.#exclude.map((p) => new RegExp(p, 'i'));
+      if (patterns.length > 0) {
         filtered = filtered.filter((url) => !patterns.some((re) => re.test(url)));
         const excluded = urls.length - filtered.length;
         if (excluded > 0) console.log(`  Excluded ${excluded} URLs matching --exclude patterns`);
@@ -637,9 +724,16 @@ class SEOData {
         if (excluded > 0) this.#results.sitemaps.excluded = excluded;
       }
 
+      if (configFilters) {
+        const before = filtered.length;
+        filtered = filtered.filter((url) => urlSelectedByConfig(url, this.#config));
+        if (filtered.length < before) {
+          console.log(`  Left out ${before - filtered.length} URLs by the config's excludeUrls / includeUrls`);
+        }
+      }
+
       if (this.#limit && filtered.length > this.#limit) {
         console.log(`  Limiting to first ${this.#limit} of ${filtered.length} URLs`);
-        this.#sitemapUrlsBeyondLimit = filtered.slice(this.#limit);
         filtered = filtered.slice(0, this.#limit);
       }
 
@@ -652,7 +746,6 @@ class SEOData {
         const ordered = orderForCoverage(filtered, { home: this.origin });
         held = ordered.slice(share);
         filtered = ordered.slice(0, share);
-        this.#sitemapUrlsBeyondLimit = [...this.#sitemapUrlsBeyondLimit, ...held];
         console.log(
           `  Page cap ${this.#pageCap}: ${filtered.length} of ${ordered.length} sitemap URLs chosen across page templates`,
         );
@@ -665,6 +758,8 @@ class SEOData {
       // `sitemaps.allUrls` and is persisted with the run, so "not listed in
       // sitemap" checks a page against the sitemap, not against the selection.
       this.#results.sitemaps.allUrls = fullSitemapUrlList(this.#results.sitemaps.allUrls, urls);
+      // Read from the whole list, not from `sitemaps.urls`: a resumed run's is already the selection.
+      this.#sitemapUrlsBeyondLimit = sitemapUrlsLeftOut(this.#results.sitemaps.allUrls, filtered, patterns);
       const newUrls: Record<string, Record<string, unknown>> = {};
       for (const url of filtered) {
         newUrls[url] = this.#results.sitemaps.urls[url];
@@ -861,10 +956,10 @@ class SEOData {
       }
     } catch (error: unknown) {
       const err = error as Error;
-      // Save error with full details including stack trace
+      // The crash goes into the checkpoint's metadata, not the findings: it is about this run,
+      // not the site, and a resumed run that finishes clears it (`loadProgress` does not restore it).
       const errorMessage = err.message || String(error);
-      const errorDetail = err.stack ?? errorMessage;
-      this.saveError(`Audit failed: ${errorMessage}`, errorDetail, SEVERITY.HIGH);
+      this.#results.crash = crashRecord(err, errorMessage);
 
       // Stop timing before exit
       this.#stopTiming();
@@ -876,7 +971,7 @@ class SEOData {
       await this.saveData();
 
       console.error('Audit failed with error:', err.message);
-      // Re-throw to let the error propagate and trigger restart via start.js
+      // Re-throw to let the error propagate and trigger restart via start.ts
       throw error;
     }
 
@@ -886,9 +981,13 @@ class SEOData {
     console.log('\nReloading pages for site-wide analysis...');
     this.#pm.reloadEvictedPages(this.#results.pageData.pages);
 
-    // A resumed run restores the site-wide findings of the earlier pass; take out the reach
-    // their page-count entries added so the pass below does not count it twice.
-    this.#errorAggregator.clearSiteWideReach();
+    // A checkpoint from before the crawl's findings were kept on their own holds the earlier
+    // pass's site-wide findings; take out at least the reach their page-count entries added.
+    if (this.#legacySiteWideRestore) this.#errorAggregator.clearSiteWideReach();
+    // Keep the findings as the crawl left them with the checkpoint (`CRAWL_ANALYSIS_FILE`): a run
+    // resumed from here on (a restart, a continued capped audit) starts from this copy, so the
+    // site-wide checks below are computed once over all pages instead of added a second time.
+    this.#results.crawlAnalysis = this.#errorAggregator.snapshot();
 
     // Run all site-wide validations
     // Bridge internal pageData to the orchestrator's expected shape
@@ -918,6 +1017,7 @@ class SEOData {
         // A sitemap that could not be read left its pages out too.
         sampledCrawl: partialOtherwise || sitemapIncomplete,
         partialOtherwise,
+        config: this.#config,
       },
     );
 
@@ -932,8 +1032,10 @@ class SEOData {
       console.log('Single page: domain & exposure checks skipped.');
     } else {
       console.log('Running domain & exposure checks...');
+      // A resumed run's restored table is the earlier pass's; it must not outlive a failed probe run.
+      delete this.#results.siteChecks;
       try {
-        this.#results.siteChecks = await runSiteProbes(
+        this.#results.siteChecks = await siteProbeRunner.run(
           this.origin ?? '',
           this.#results.pageData.pages,
           this.saveError.bind(this),
@@ -941,9 +1043,13 @@ class SEOData {
             robotsUserAgents: this.#results.robots?.['user-agent'],
             sitemapUrls: this.#results.sitemaps?.urls ?? {},
             discoveredUrls: Object.keys(this.#results.pageData.incomingLinks ?? {}),
-            passive: this.#passive,
+            ...siteProbeRunSettings({ passive: this.#passive, publicProfile: this.#publicProfile }),
             onBrowserRequest: this.#requestCounter?.observeBrowser,
           },
+        );
+        // A site text file whose fetch was blocked or failed is shown as not checked, not as fine.
+        this.#results.siteChecks.checks.push(
+          ...siteTextFileChecks(this.#results.siteTextFiles, this.#results.pageData.pages),
         );
       } catch (e: unknown) {
         console.log('Domain & exposure checks skipped:', (e as Error).message);

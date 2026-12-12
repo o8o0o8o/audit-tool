@@ -13,6 +13,7 @@ import { HistoryManager } from '../../historyManager';
 import { PageSegmentAnalyzer } from '../analyzers/site-wide/page-segment-analyzer';
 import { PageMatcher } from '../comparison/page-matcher';
 import { populateIncomingLinksCount } from '../crawler/page-data-builder';
+import { applyPageFields, readPageFields } from '../storage/page-fields';
 import type { PageInfo, PageData, AnalysisDetail, FailedBatch, ComparisonData } from '../types';
 import { computePageCounts } from '../utils/page-counts';
 import { withFieldPerformance } from '../scoring/score-calculator';
@@ -136,6 +137,8 @@ class ReportDataProcessor {
     }
 
     console.log(`  - Loaded ${Object.keys(pages).length} pages from ${loadedBatchCount}/${batches.length} batches`);
+    // Fields set after the crawl (segment, link depth…) are kept beside the batches.
+    applyPageFields(pages, readPageFields(runDir, manifest));
 
     // Load repo analysis if available
     let repoAnalysis = null;
@@ -170,6 +173,8 @@ class ReportDataProcessor {
       ...((metadata as { singlePage?: unknown }).singlePage
         ? { singlePage: (metadata as { singlePage?: unknown }).singlePage }
         : {}),
+      // Present only when the run stopped with an error; the report says it stopped early.
+      ...((metadata as { crash?: unknown }).crash ? { crash: (metadata as { crash?: unknown }).crash } : {}),
       // Present only when the page cap stopped the crawl.
       ...((metadata as { pageCap?: unknown }).pageCap ? { pageCap: (metadata as { pageCap?: unknown }).pageCap } : {}),
       // The run's settings, for picking the audits its history compares with.

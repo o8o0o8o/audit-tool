@@ -259,6 +259,13 @@ export function withQuickScanLabel(label: string, jsonData: unknown): string {
   return label === auditTypeLabel(undefined) ? quick : `${label} · ${quick}`;
 }
 
+/** Notice for a run that stopped with an error (`metadata.crash`): its message's first line, never the stack. */
+export function renderCrashNotice(jsonData: unknown): string {
+  const line = (jsonData as { crash?: { message?: string } } | null)?.crash?.message?.split('\n')[0]!.trim();
+  if (!line) return '';
+  return `<p role="alert" style="background: var(--color-error-bg); color: var(--color-error-text); padding: 10px 14px; border-radius: 8px;">Audit stopped early: ${escapeHtml(line)}</p>`;
+}
+
 /** Header stats: Successful + With Errors always sum to Pages Crawled; load failures are listed apart. */
 export function renderPageCountStats(counts: PageCounts): string {
   return renderStatTiles(pageCountStats(counts));
@@ -630,7 +637,7 @@ function generateHTML(
             duration: timingInfo.elapsedTimeFormatted as string | undefined,
             stats: headerStats,
             scope,
-          })}
+          })}${renderCrashNotice(jsonData)}
 
           <!-- Issue Export Filter Modal -->
           <div id="issueFilterModal" style="display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.5); z-index: 1000; align-items: center; justify-content: center;">

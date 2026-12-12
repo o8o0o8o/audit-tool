@@ -22,6 +22,7 @@ import { followHomeDomainMove } from './crawler/home-redirect';
 import { RobotsParser } from './parsers/robots-parser';
 import { SitemapParser } from './parsers/sitemap-parser';
 import { probeSitemapMedia } from './orchestrators/sitemap-media-probe';
+import type { CrashRecord } from './orchestrators/progress-manager';
 import { AEOAnalyzer } from './analyzers/seo/aeo-analyzer';
 import { SiteTextFilesAnalyzer, siteTextFileChecks } from './analyzers/seo/site-text-files-analyzer';
 import { runSiteProbes, type SiteProbeContext } from './analyzers/site-checks/site-probes';
@@ -41,6 +42,9 @@ function loadAndApplyConfig(): AuditConfig {
   applyConfigToConstants(config, constants);
   return config;
 }
+
+/** The site probes the audit runs after the crawl; an object so tests can replace `run`. */
+export const siteProbeRunner = { run: runSiteProbes };
 
 /** Where full audits are written. Lead scans use their own base folder (`LEAD_MODE.resultsBase`). */
 export const DEFAULT_RESULTS_BASE = 'audit-results';
@@ -107,6 +111,28 @@ export function fullSitemapUrlList(previous: unknown, current: string[]): string
   return [...all];
 }
 
+/** Longest stack trace kept in the checkpoint's crash record. */
+const CRASH_STACK_MAX = 4000;
+
+/** What the checkpoint's metadata keeps about a run that stopped with an error (`metadata.crash`). */
+export function crashRecord(err: Error | undefined, message: string): CrashRecord {
+  return {
+    message,
+    at: new Date().toISOString(),
+    ...(err?.stack ? { stack: err.stack.slice(0, CRASH_STACK_MAX) } : {}),
+  };
+}
+
+/**
+ * The sitemap URLs a full audit left out with `--limit` or the page cap: the whole sitemap list,
+ * less the `--exclude` matches and the URLs selected for the crawl. Read from the whole list so a
+ * resumed run (whose `sitemaps.urls` is already the selection) gets the same answer.
+ */
+export function sitemapUrlsLeftOut(allUrls: string[], selected: string[], exclude: RegExp[] = []): string[] {
+  const chosen = new Set(selected);
+  return allUrls.filter((url) => !chosen.has(url) && !exclude.some((re) => re.test(url)));
+}
+
 class SEOData {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Results object is intentionally dynamic; analyzers attach arbitrary keys at runtime
   #results: Record<string, any>;
@@ -149,6 +175,8 @@ class SEOData {
   /** The CLI's loaded config (`--config` or `.seoauditrc`), passed on to the crawler and the site-wide checks. */
   #config: AuditConfig;
   #requestCounter: RequestCounter | null = null;
+  /** Restored from a checkpoint that kept no separate copy of the crawl's findings (older runs). */
+  #legacySiteWideRestore = false;
 
   origin: string | null;
   domainName: string | null;
@@ -454,6 +482,7 @@ class SEOData {
       }
 
       this.#errorAggregator = restored.errorAggregator;
+      this.#legacySiteWideRestore = !restored.fromCrawlAnalysis;
       this.#incomingLinksTracking = restored.incomingLinksTracking;
 
       const { visual, warning } = resolveResumeVisual(this.#visual, restored.results.visual);
@@ -665,8 +694,8 @@ class SEOData {
       const urls = Object.keys(this.#results.sitemaps.urls);
       let filtered = urls;
 
-      if (this.#exclude.length > 0) {
-        const patterns = this.#exclude.map((p) => new RegExp(p, 'i'));
+      const patterns = this.#exclude.map((p) => new RegExp(p, 'i'));
+      if (patterns.length > 0) {
         filtered = filtered.filter((url) => !patterns.some((re) => re.test(url)));
         const excluded = urls.length - filtered.length;
         if (excluded > 0) console.log(`  Excluded ${excluded} URLs matching --exclude patterns`);
@@ -682,7 +711,6 @@ class SEOData {
 
       if (this.#limit && filtered.length > this.#limit) {
         console.log(`  Limiting to first ${this.#limit} of ${filtered.length} URLs`);
-        this.#sitemapUrlsBeyondLimit = filtered.slice(this.#limit);
         filtered = filtered.slice(0, this.#limit);
       }
 
@@ -695,7 +723,6 @@ class SEOData {
         const ordered = orderForCoverage(filtered, { home: this.origin });
         held = ordered.slice(share);
         filtered = ordered.slice(0, share);
-        this.#sitemapUrlsBeyondLimit = [...this.#sitemapUrlsBeyondLimit, ...held];
         console.log(
           `  Page cap ${this.#pageCap}: ${filtered.length} of ${ordered.length} sitemap URLs chosen across page templates`,
         );
@@ -708,6 +735,8 @@ class SEOData {
       // `sitemaps.allUrls` and is persisted with the run, so "not listed in
       // sitemap" checks a page against the sitemap, not against the selection.
       this.#results.sitemaps.allUrls = fullSitemapUrlList(this.#results.sitemaps.allUrls, urls);
+      // Read from the whole list, not from `sitemaps.urls`: a resumed run's is already the selection.
+      this.#sitemapUrlsBeyondLimit = sitemapUrlsLeftOut(this.#results.sitemaps.allUrls, filtered, patterns);
       const newUrls: Record<string, Record<string, unknown>> = {};
       for (const url of filtered) {
         newUrls[url] = this.#results.sitemaps.urls[url];
@@ -904,10 +933,10 @@ class SEOData {
       }
     } catch (error: unknown) {
       const err = error as Error;
-      // Save error with full details including stack trace
+      // The crash goes into the checkpoint's metadata, not the findings: it is about this run,
+      // not the site, and a resumed run that finishes clears it (`loadProgress` does not restore it).
       const errorMessage = err.message || String(error);
-      const errorDetail = err.stack ?? errorMessage;
-      this.saveError(`Audit failed: ${errorMessage}`, errorDetail, SEVERITY.HIGH);
+      this.#results.crash = crashRecord(err, errorMessage);
 
       // Stop timing before exit
       this.#stopTiming();
@@ -929,9 +958,13 @@ class SEOData {
     console.log('\nReloading pages for site-wide analysis...');
     this.#pm.reloadEvictedPages(this.#results.pageData.pages);
 
-    // A resumed run restores the site-wide findings of the earlier pass; take out the reach
-    // their page-count entries added so the pass below does not count it twice.
-    this.#errorAggregator.clearSiteWideReach();
+    // A checkpoint from before the crawl's findings were kept on their own holds the earlier
+    // pass's site-wide findings; take out at least the reach their page-count entries added.
+    if (this.#legacySiteWideRestore) this.#errorAggregator.clearSiteWideReach();
+    // Keep the findings as the crawl left them with the checkpoint (`CRAWL_ANALYSIS_FILE`): a run
+    // resumed from here on (a restart, a continued capped audit) starts from this copy, so the
+    // site-wide checks below are computed once over all pages instead of added a second time.
+    this.#results.crawlAnalysis = this.#errorAggregator.snapshot();
 
     // Run all site-wide validations
     // Bridge internal pageData to the orchestrator's expected shape
@@ -966,8 +999,10 @@ class SEOData {
       console.log('Single page: domain & exposure checks skipped.');
     } else {
       console.log('Running domain & exposure checks...');
+      // A resumed run's restored table is the earlier pass's; it must not outlive a failed probe run.
+      delete this.#results.siteChecks;
       try {
-        this.#results.siteChecks = await runSiteProbes(
+        this.#results.siteChecks = await siteProbeRunner.run(
           this.origin ?? '',
           this.#results.pageData.pages,
           this.saveError.bind(this),

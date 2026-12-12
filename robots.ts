@@ -39,16 +39,19 @@ import { generateBadgeSVG } from './lib/utils/badge-generator';
 
 // Import SEOData from extracted module (avoids circular dependency)
 import { SEOData } from './lib/seo-data';
+import { crawlStopHandlers } from './lib/crawler/crawler-engine';
 import { PresetError, applyPresetRunOptions, resolvePreset, type ResolvedPreset } from './lib/presets';
 
-// Graceful Ctrl+C handler - save progress before exiting
+// Ctrl+C: save progress, then exit. While a crawl runs, its own handler stops it after the pages
+// being loaded (a save mid-batch would keep half-built page records); the run then saves and exits
+// once that crawl has stopped. A third Ctrl+C exits at once.
 let _seoInstance: SEOData | null = null;
 let _interrupted = false;
-process.on('SIGINT', async () => {
-  if (_interrupted) process.exit(EXIT_CODES.INTERRUPTED); // a second Ctrl+C ends at once
-  _interrupted = true;
-  console.log('\n\n⚠️  Audit interrupted (Ctrl+C)');
-  if (_seoInstance) {
+let _interrupts = 0;
+let _saving = false;
+async function saveAndExit(): Promise<never> {
+  if (_seoInstance && !_saving) {
+    _saving = true;
     console.log('Saving progress before exit...');
     const SAVE_TIMEOUT_MS = 10_000;
     let timer: NodeJS.Timeout | undefined;
@@ -67,6 +70,39 @@ process.on('SIGINT', async () => {
     }
   }
   process.exit(EXIT_CODES.INTERRUPTED);
+}
+function onCrawlStopped(event: string | symbol, listener: (...args: never[]) => void): void {
+  if (event !== 'SIGINT' || !crawlStopHandlers.has(listener)) return;
+  process.off('removeListener', onCrawlStopped);
+  void saveAndExit();
+}
+/**
+ * What one Ctrl+C does: exit at once (third press, or nothing to save), wait for the running
+ * crawl's graceful stop and then save (`after-crawl`), keep waiting, or save now and exit.
+ */
+export function ctrlCAction(s: {
+  interrupts: number;
+  hasAudit: boolean;
+  crawling: boolean;
+  saving: boolean;
+}): 'exit' | 'after-crawl' | 'wait' | 'save' {
+  if (s.interrupts >= 3 || !s.hasAudit) return 'exit';
+  if (s.crawling) return s.interrupts === 1 ? 'after-crawl' : 'wait';
+  return s.saving ? 'wait' : 'save';
+}
+process.on('SIGINT', () => {
+  _interrupts++;
+  _interrupted = true;
+  if (_interrupts === 1) console.log('\n\n⚠️  Audit interrupted (Ctrl+C)');
+  const action = ctrlCAction({
+    interrupts: _interrupts,
+    hasAudit: _seoInstance !== null,
+    crawling: process.listeners('SIGINT').some((l) => crawlStopHandlers.has(l as (...args: never[]) => void)),
+    saving: _saving,
+  });
+  if (action === 'exit') process.exit(EXIT_CODES.INTERRUPTED);
+  if (action === 'after-crawl') process.on('removeListener', onCrawlStopped);
+  if (action === 'save') void saveAndExit();
 });
 
 // Global error handlers for unhandled rejections and uncaught exceptions

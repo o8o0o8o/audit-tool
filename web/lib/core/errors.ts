@@ -30,6 +30,8 @@ export class CoreError extends Error {
   constructor(
     readonly code: CoreErrorCode,
     message: string = code,
+    /** Sent in the reply body only for `stale_attempt`: what the server stored for the attempt. */
+    readonly details?: Record<string, unknown>,
   ) {
     super(message);
     this.name = 'CoreError';
@@ -42,7 +44,10 @@ export class CoreError extends Error {
 
 /** JSON response for a route handler; unknown errors become 500 without detail. */
 export function errorResponse(err: unknown): Response {
-  if (err instanceof CoreError) return Response.json({ error: err.code, message: err.message }, { status: err.status });
+  if (err instanceof CoreError) {
+    const details = err.code === 'stale_attempt' ? err.details : undefined;
+    return Response.json({ error: err.code, message: err.message, ...details }, { status: err.status });
+  }
   console.error(err);
   return Response.json({ error: 'internal', message: 'internal error' }, { status: 500 });
 }

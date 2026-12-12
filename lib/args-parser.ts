@@ -11,9 +11,7 @@ import { isPresetName, parseCsvList, unknownPresetMessage } from './presets';
 import { toSiteOrigin } from '../validators';
 import * as os from 'os';
 import { closestTerm } from './utils/closest-term';
-
-/** Pages crawled at a time when neither the command line, the config file nor a preset says otherwise. */
-export const DEFAULT_CONCURRENCY = 5;
+import { CRAWL_SETTINGS } from './constants';
 
 export type CliFlagGroup =
   | 'Target'
@@ -358,7 +356,7 @@ function parseArgs(args: string[]): ParsedArgs {
     perf: false,
     saveHtml: false, // Default to false (no HTML saving)
     screenshots: false, // Save viewport screenshots per page
-    concurrency: DEFAULT_CONCURRENCY, // Set by --concurrency, else the config file or a preset (resolveConcurrency)
+    concurrency: CRAWL_SETTINGS.DEFAULT_CONCURRENCY, // Set by --concurrency, else the config file or a preset (resolveConcurrency)
     concurrencyExplicit: false, // Track if user explicitly set concurrency
     heapSize: null, // Heap size in MB (default 8192, can override via NODE_HEAP_SIZE env)
     config: null, // Path to config file
@@ -452,7 +450,7 @@ function parseArgs(args: string[]): ParsedArgs {
       parsed.phase2 = true;
     } else if (arg === '--verify') {
       parsed.verify = true;
-    } else if (arg in REMOVED_FLAGS) {
+    } else if (Object.hasOwn(REMOVED_FLAGS, arg)) {
       // Removed flags warn rather than silently no-op.
       parsed.warnings.push(`${arg} was removed — ${REMOVED_FLAGS[arg]}.`);
     } else if (arg === '--llm') {
@@ -742,7 +740,7 @@ export function resolveConcurrency(
   let value: number;
   if (args.concurrencyExplicit) value = args.concurrency;
   else if (sources.presetFromCli && sources.preset !== undefined) value = sources.preset;
-  else value = sources.config ?? sources.preset ?? DEFAULT_CONCURRENCY;
+  else value = sources.config ?? sources.preset ?? CRAWL_SETTINGS.DEFAULT_CONCURRENCY;
   value = Math.max(1, Math.min(value, sources.maxSafe ?? calculateSafeConcurrency().maxSafe));
   return args.lead ? Math.min(value, LEAD_MODE.concurrency) : value;
 }

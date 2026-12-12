@@ -85,7 +85,9 @@ import {
   actionable,
   domainOf,
   findProspect,
+  isDoNotContact,
   originOf,
+  rowsOfDomain,
   type CompanyRecord,
   type RowUpdate,
 } from '../lib/leads/csv-store';
@@ -847,8 +849,11 @@ function findRow(domain: string | undefined): CompanyRecord {
   return findRowWithSiblings(domain).record;
 }
 
-function findRowWithSiblings(domain: string | undefined): { record: CompanyRecord; rows: CompanyRecord[] } {
-  const found = findProspect(readCompanies(csvPath), domain);
+function findRowWithSiblings(
+  domain: string | undefined,
+  opts: { allowDoNotContact?: boolean } = {},
+): { record: CompanyRecord; rows: CompanyRecord[] } {
+  const found = findProspect(readCompanies(csvPath), domain, opts);
   if ('error' in found) {
     console.error(found.error.startsWith('No row') ? `${found.error} in ${csvPath}` : found.error);
     process.exit(1);
@@ -1178,14 +1183,22 @@ async function refreshStoredFacts(
 }
 
 function mark() {
-  const { record, rows } = findRowWithSiblings(positional(1));
-  const domain = domainOf(record[KEY_COLUMN]);
   const to = positional(2) ?? '';
   const allowed = ['sent', 'replied', 'no_reply', 'call_booked', 'full_audit', 'do_not_contact'];
   if (!isStage(to) || !allowed.includes(to)) {
     console.error(`Usage: mark <domain> <${allowed.join('|')}>`);
     process.exit(1);
   }
+  const named = positional(1);
+  if (to === 'do_not_contact' && named?.trim()) {
+    const rows = rowsOfDomain(readCompanies(csvPath), named);
+    if (rows.length && rows.every(isDoNotContact)) {
+      console.log(`${domainOf(named)}: already do_not_contact`);
+      return;
+    }
+  }
+  const { record, rows } = findRowWithSiblings(named, { allowDoNotContact: to === 'do_not_contact' });
+  const domain = domainOf(record[KEY_COLUMN]);
   const from = stageOf(record);
   if (!canMove(from, to)) {
     console.error(`${domain} is ${from}; it cannot move to ${to}.`);
@@ -1201,7 +1214,7 @@ function mark() {
     }
   }
   // do_not_contact is about the company: every row of the domain gets it, whatever its spelling.
-  const targets = to === 'do_not_contact' ? rows : [record];
+  const targets = to === 'do_not_contact' ? rows.filter((r) => !isDoNotContact(r)) : [record];
   const now = new Date();
   if (!mustUpdate(targets.map((r) => ({ website: r[KEY_COLUMN], values: stageValues(to, now) })))) return;
   console.log(`${domain}: ${from} → ${to}${to === 'do_not_contact' ? ' (permanent)' : ''}`);

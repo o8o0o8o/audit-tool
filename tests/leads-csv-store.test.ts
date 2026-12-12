@@ -137,6 +137,29 @@ void describe('leads csv store', () => {
     assert.equal(found.rows.length, 2);
   });
 
+  void it('findProspect lets a do_not_contact mark through', () => {
+    const file = tempCsv(
+      ['company,website,stage', 'X,x.com,sent', 'X again,www.x.com,do_not_contact', 'Y,y.com,sent', ''].join('\n'),
+    );
+    const records = readCompanies(file);
+    assert.ok('error' in findProspect(records, 'x.com'));
+    const found = findProspect(records, 'x.com', { allowDoNotContact: true });
+    assert.ok('record' in found);
+    assert.equal(found.record.website, 'x.com');
+    assert.equal(found.rows.length, 2);
+
+    const { table, refused } = applyUpdates(readTable(file), [
+      { website: 'x.com', values: { stage: 'do_not_contact' } },
+    ]);
+    assert.deepEqual(refused, []);
+    const stages = toRecords(table).map((r) => [r.website, r.stage]);
+    assert.deepEqual(stages, [
+      ['x.com', 'do_not_contact'],
+      ['www.x.com', 'do_not_contact'],
+      ['y.com', 'sent'],
+    ]);
+  });
+
   void it('a quote inside a field is an ordinary character and swallows no later row', () => {
     const text = [
       'company,website,notes,stage',

@@ -200,15 +200,19 @@ export function actionable(records: CompanyRecord[]): CompanyRecord[] {
 
 /**
  * The row a one-domain command (`approve`, `mark`, `disclosed`…) acts on: the first row of the
- * domain, refused when any row of the domain is marked do-not-contact.
+ * domain, refused when any row of the domain is marked do-not-contact. With `allowDoNotContact`
+ * (for the mark itself) a partly marked domain is returned, with its first row not yet marked.
  */
 export function findProspect(
   records: CompanyRecord[],
   domain: string | undefined,
+  opts: { allowDoNotContact?: boolean } = {},
 ): { record: CompanyRecord; rows: CompanyRecord[] } | { error: string } {
   if (!domain?.trim()) return { error: 'A domain is required.' };
   const rows = rowsOfDomain(records, domain);
   if (!rows.length) return { error: `No row for ${domain}` };
+  const unmarked = rows.find((r) => !isDoNotContact(r));
+  if (opts.allowDoNotContact && unmarked) return { record: unmarked, rows };
   if (rows.some(isDoNotContact))
     return { error: `${domainOf(domain)} is marked do_not_contact; nothing is done for it.` };
   return { record: rows[0]!, rows };

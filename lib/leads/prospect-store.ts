@@ -226,6 +226,7 @@ export class ApiProspectStore implements ProspectStore {
         try {
           await this.call('PATCH', `/api/v1/prospects/${t.id}`, { values: u.values });
           Object.assign(t.record, u.values);
+          if (marks) blocked.add(domainOf(t.record[KEY_COLUMN] ?? ''));
         } catch (error) {
           if (error instanceof ApiError && error.rejected) {
             console.warn(`Saved update for ${u.website} was refused by the platform and is dropped: ${error.message}`);

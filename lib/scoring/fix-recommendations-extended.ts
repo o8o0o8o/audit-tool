@@ -534,11 +534,6 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
     fix: 'A sitemap referenced by the index is unreachable. Check that the URL returns 200 OK and is valid XML.',
     resources: [],
   },
-  'Failed to process nested sitemap': {
-    effort: '20 minutes',
-    fix: 'A nested sitemap failed to parse — likely invalid XML or encoding. Validate with a sitemap-validator tool and fix the underlying file.',
-    resources: [],
-  },
   'Trailing slash inconsistencies in sitemap': {
     effort: '15 minutes',
     fix: 'Pick one form (with or without trailing slash) and apply it consistently in the sitemap. Mixed forms create duplicate-content confusion.',
@@ -2257,13 +2252,6 @@ export const EXTENDED_FIX_RECOMMENDATIONS: Record<string, FixRecommendation> = {
     effort: '30 minutes',
     fix: 'Verify the route renders server-side (curl the URL and check the HTML). Some frameworks default to client rendering for certain routes.',
     example: 'curl -s https://example.com/page | grep -c "<h1>"',
-    resources: [],
-  },
-
-  // ─── High-error / segment ────────────────────────────────────────────────
-  'High error rate in': {
-    effort: '1 hour',
-    fix: 'A site segment has a disproportionately high error rate. Investigate logs and fix the top error.',
     resources: [],
   },
 

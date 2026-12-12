@@ -108,6 +108,21 @@ export function mentionsChallenge(body: string | null | undefined): boolean {
 }
 
 /**
+ * The site refused our request: 401/403/429 (`isBlockedStatus`), LinkedIn-style 999, a
+ * bot-challenge response, or a challenge page in place of the resource. Such an answer says
+ * nothing about the resource itself, so it is never evidence that it is broken or missing.
+ */
+export function isBlockedResponse(
+  status: number | null | undefined,
+  headers?: HeaderSource | null,
+  body?: string | null,
+): boolean {
+  if (status === 999 || isBlockedStatus(status)) return true;
+  if (isChallengeResponse(status, headers)) return true;
+  return typeof status === 'number' && status >= 400 && isChallengeBody(body, status);
+}
+
+/**
  * Why a response says nothing about the page asked for, or null when it can be used as evidence.
  * The site refused us (401/403/429, LinkedIn's 999) or answered with a bot challenge (by its
  * headers or, for a small body, by its text). A bare 503 is a failure, not a refusal (as in

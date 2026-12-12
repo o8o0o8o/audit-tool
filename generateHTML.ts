@@ -12,6 +12,7 @@ import { sanitizeDomainName } from './validators';
 import { ReportDataProcessor } from './lib/reports/data-processor';
 import { FileManager } from './lib/storage/file-manager';
 import { computePageCounts, pageCountsLine, sitemapUrlsLoaded, type PageCounts } from './lib/utils/page-counts';
+import { sitemapSize } from './lib/utils/sitemap-facts';
 import { escapeHtml } from './lib/reports/html-utils';
 import { extractSummary } from './lib/reports/data-processor';
 import { statPercentile } from './lib/utils';
@@ -582,20 +583,21 @@ function generateHTML(
   const safeCompareDomain = isComparison && comparisonOpts ? sanitizeDomainName(comparisonOpts.compareDomainName) : '';
   const generatedAt = new Date();
   const timingInfo = timing as Record<string, unknown>;
-  // Sitemap URLs with no 200 page record: not crawled, an error response or a redirect.
+  // Sitemap URLs with no 200 page record: not crawled, an error response, a redirect, or left
+  // out by the page cap (counted against the whole sitemap, `sitemapSize`).
+  const sitemapCount = sitemapSize(jsonData as Parameters<typeof sitemapSize>[0]);
   const sitemapNotLoaded = Math.max(
     0,
-    (jsonData.sitemaps?.total ?? 0) -
+    sitemapCount.listed -
       sitemapUrlsLoaded(
         (jsonData.sitemaps as { urls?: Record<string, unknown> } | undefined)?.urls,
         rawPageData.pages as Parameters<typeof sitemapUrlsLoaded>[1],
       ),
   );
+  const notLoadedLabel = `Sitemap URLs not loaded${sitemapCount.limitedBy ? ` (${sitemapCount.limitedBy})` : ''}`;
   const headerStats = [
     ...pageCountStats(crawlCounts),
-    ...(sitemapNotLoaded > 0
-      ? [{ label: 'Sitemap URLs not loaded', value: sitemapNotLoaded, tone: '--color-warning' }]
-      : []),
+    ...(sitemapNotLoaded > 0 ? [{ label: notLoadedLabel, value: sitemapNotLoaded, tone: '--color-warning' }] : []),
   ];
   const scope = [
     `${pagesFromSitemap} from sitemap`,

@@ -183,15 +183,23 @@ export function resumeLosesFrontier(checkpoint: { restoredPages: number; crawlFi
 
 /**
  * Only part of the site was loaded, so no page may be called orphaned or unreachable. Loading
- * exactly the page budget with nothing left queued is a full crawl.
+ * exactly the page budget with nothing left queued is a full crawl. A sitemap that could not be
+ * read (`sitemapIncomplete`) leaves its pages unloaded too.
  */
 export function isPartialCrawl(crawl: {
   lead: boolean;
   sitemapUrlsHeld: number;
   urlsLeftUnloaded: number;
   frontierLost: boolean;
+  sitemapIncomplete?: boolean;
 }): boolean {
-  return crawl.lead || crawl.sitemapUrlsHeld > 0 || crawl.urlsLeftUnloaded > 0 || crawl.frontierLost;
+  return (
+    crawl.lead ||
+    crawl.sitemapUrlsHeld > 0 ||
+    crawl.urlsLeftUnloaded > 0 ||
+    crawl.frontierLost ||
+    crawl.sitemapIncomplete === true
+  );
 }
 
 /**

@@ -25,15 +25,70 @@ export function isDefectivePageOwnerFinding(key: string): boolean {
 }
 
 /**
- * True when an example string cites any URL in `urls`. Extracts every absolute
- * URL the example embeds (link text and/or `href="…"`) and tests exact set
- * membership, decoding `&amp;` so escaped query strings still match. Exact
- * match (not substring) so `/page/7` does not also catch `/page/70`.
+ * The URLs in `urls` an example string cites. Extracts every absolute URL the
+ * example embeds (link text and/or `href="…"`) and tests exact set membership,
+ * decoding `&amp;` so escaped query strings still match. Exact match (not
+ * substring) so `/page/7` does not also catch `/page/70`.
  */
-function exampleCitesUrl(example: string, urls: Set<string>): boolean {
-  const matches = example.match(/https?:\/\/[^\s"'<>)\]]+/g);
-  if (!matches) return false;
-  return matches.some((u) => urls.has(u.replace(/&amp;/g, '&')));
+function citedUrls(example: string, urls: Set<string>): Set<string> {
+  const cited = new Set<string>();
+  for (const raw of example.match(/https?:\/\/[^\s"'<>)\]]+/g) ?? []) {
+    const url = raw.replace(/&amp;/g, '&');
+    if (urls.has(url)) cited.add(url);
+  }
+  return cited;
+}
+
+type SiteReach = NonNullable<AnalysisDetail['siteReach']>;
+
+/**
+ * Pages one example stands for: the page count its site-wide entry recorded (`siteReach.pages`),
+ * else one page. A checkpoint written before counts were recorded falls back to the whole reach
+ * when it has one example, else to the pages the example links to.
+ */
+function examplePages(reach: SiteReach | undefined, index: number, example: string): number {
+  if (!reach || index < 0) return 1;
+  const recorded = reach.pages?.[index];
+  if (typeof recorded === 'number' && recorded > 0) return recorded;
+  if (reach.examples.length === 1) return Math.max(1, reach.count);
+  return Math.max(1, new Set(example.match(/href="[^"]+"/g) ?? []).size);
+}
+
+/**
+ * A multi-page example without the pages in `drop`: their list items (or bare links) are taken
+ * out and its page count `from` becomes `to` — in "N page(s)", "N of M pages" (M drops too) and
+ * a "showing K of N" note. A link list left with only "and N more" reads "N pages".
+ */
+function exampleWithoutPages(example: string, drop: Set<string>, from: number, to: number): string {
+  const cites = (fragment: string) => citedUrls(fragment, drop).size > 0;
+  const removedPages = from - to;
+  let listedRemoved = 0;
+  let text = example.replace(/<li\b[^>]*>[\s\S]*?<\/li>/gi, (item) => {
+    if (!cites(item)) return item;
+    listedRemoved++;
+    return '';
+  });
+  if (listedRemoved === 0) {
+    text = text.replace(/,?\s*<a\b[^>]*>[\s\S]*?<\/a>/gi, (anchor) => {
+      if (!cites(anchor)) return anchor;
+      listedRemoved++;
+      return '';
+    });
+    // The first link of a list leaves its separator behind: "pages: , <a…" → "pages: <a…".
+    text = text.replace(/:\s*,\s*/g, ': ');
+    // The only link shown went: "Pages: and 13 more." → "Pages: 13 pages."; "Pages: ." goes.
+    text = text.replace(/:\s*and (\d+) more\b/g, ': $1 pages');
+    text = text.replace(/\s*\b[A-Z][\w ]*:\s*\.(?=\s|$)/g, '');
+  }
+  text = text.replace(/showing (\d+) of (\d+)/, (whole, shown: string, total: string) =>
+    Number(total) === from ? `showing ${Math.max(0, Number(shown) - listedRemoved)} of ${to}` : whole,
+  );
+  // "N of M pages": both drop (the defective pages are no longer counted on either side).
+  const ofTotal = new RegExp(`\\b${from} of (\\d+)(?= (?:crawled |analysed |indexable )?(?:page|URL))`);
+  if (ofTotal.test(text)) {
+    return text.replace(ofTotal, (_whole, total: string) => `${to} of ${Math.max(to, Number(total) - removedPages)}`);
+  }
+  return text.replace(new RegExp(`\\b${from}(?= (?:indexable )?(?:page|URL))`), String(to));
 }
 
 /**
@@ -113,7 +168,13 @@ class ErrorAggregator {
           truncated: detail.truncated ?? (Array.isArray(detail.examples) && detail.examples.length >= MAX_EXAMPLES),
           ...(isFindingKind(detail.kind) ? { kind: detail.kind } : {}),
           ...(detail.siteReach && typeof detail.siteReach.count === 'number'
-            ? { siteReach: { count: detail.siteReach.count, examples: [...(detail.siteReach.examples ?? [])] } }
+            ? {
+                siteReach: {
+                  count: detail.siteReach.count,
+                  examples: [...(detail.siteReach.examples ?? [])],
+                  ...(Array.isArray(detail.siteReach.pages) ? { pages: [...detail.siteReach.pages] } : {}),
+                },
+              }
             : {}),
         };
       }
@@ -278,9 +339,14 @@ class ErrorAggregator {
       if (withPages) {
         // What this entry added, so a resumed run can take it out (`clearSiteWideReach`).
         // Only an example actually kept is recorded.
-        details.siteReach ??= { count: 0, examples: [] };
+        details.siteReach ??= { count: 0, examples: [], pages: [] };
         details.siteReach.count += details.count - before;
-        if (stored) details.siteReach.examples.push(detailedError);
+        if (stored) {
+          // Kept per example so the defective-page cleanup knows how many pages each stands for.
+          const recorded = (details.siteReach.pages ??= details.siteReach.examples.map(() => 0));
+          details.siteReach.examples.push(detailedError);
+          recorded.push(pages);
+        }
       }
     }
 
@@ -301,35 +367,81 @@ class ErrorAggregator {
   }
 
   /**
-   * Remove example entries citing any URL in `urls` from every finding whose
-   * key does NOT satisfy `keepKey`. Used after broken-pagination detection so a
-   * phantom infinite-pagination tail (pages we've already flagged for deletion)
-   * stops inflating the occurrence counts of unrelated findings — adding a
-   * canonical/alt/etc. to a page that should not exist is never the fix.
+   * Take the pages in `urls` out of every finding whose key does NOT satisfy
+   * `keepKey`. Used after broken-pagination / soft-404 detection so phantom pages
+   * (already flagged for deletion) stop inflating the counts of unrelated
+   * findings — adding a canonical/alt/etc. to a page that should not exist is
+   * never the fix.
    *
-   * Count is reduced by the number of removed examples, floored at the
-   * surviving example count: a non-truncated finding lands on an exact count, a
-   * truncated one is corrected by at least what we observed. A finding left with
-   * no examples and a zeroed count is dropped entirely (severity tally adjusted),
-   * so a finding that was ONLY these phantom pages disappears.
+   * A per-page example citing such a page is removed and counts one page. A
+   * site-wide example that stands for several pages (`siteReach.pages`) loses only
+   * those pages: their list items go, its page count drops by them, and it is
+   * removed only when no page is left. The finding's count drops by the pages
+   * taken out (a site-wide example's page that a removed per-page example of the
+   * finding already counted counts once), floored at one
+   * while any example is left. A finding left with no examples is dropped
+   * (severity tally adjusted) unless its examples were truncated — then other
+   * occurrences remain that no example shows.
    *
-   * @returns the number of example entries removed across all findings.
+   * @returns the number of examples removed or rewritten across all findings.
    */
   suppressExamplesByUrl(urls: Set<string>, keepKey: (key: string) => boolean = () => false): number {
     if (urls.size === 0) return 0;
-    let removedTotal = 0;
+    let touchedTotal = 0;
     for (const [key, detail] of Object.entries(this.#analysis.details)) {
       if (keepKey(key)) continue;
       if (!Array.isArray(detail.examples) || detail.examples.length === 0) continue;
-      const kept = detail.examples.filter((ex) => !exampleCitesUrl(ex, urls));
-      const removed = detail.examples.length - kept.length;
-      if (removed === 0) continue;
-      removedTotal += removed;
+      const reach = detail.siteReach;
+      const kept: string[] = [];
+      // Each removed per-page example is one page; a site-wide example's pages are counted after
+      // the loop, without those a removed per-page example of the finding already counted.
+      let removedPages = 0;
+      let touched = 0;
+      const perPageUrls = new Set<string>();
+      const siteWideTaken: Array<{ taken: number; cited: Set<string> }> = [];
+      for (const example of detail.examples) {
+        const cited = citedUrls(example, urls);
+        if (cited.size === 0) {
+          kept.push(example);
+          continue;
+        }
+        touched++;
+        const index = reach ? reach.examples.indexOf(example) : -1;
+        const stood = examplePages(reach, index, example);
+        const left = stood > 1 ? stood - cited.size : 0;
+        const taken = stood - Math.max(0, left);
+        if (index >= 0) siteWideTaken.push({ taken, cited });
+        else {
+          removedPages += 1;
+          for (const url of cited) perPageUrls.add(url);
+        }
+        if (left > 0) {
+          const rewritten = exampleWithoutPages(example, cited, stood, left);
+          kept.push(rewritten);
+          if (reach && index >= 0) {
+            reach.examples[index] = rewritten;
+            if (reach.pages) reach.pages[index] = left;
+          }
+        } else if (reach && index >= 0) {
+          reach.examples.splice(index, 1);
+          reach.pages?.splice(index, 1);
+        }
+        // Keep the site-wide record in step, so a resumed run takes out only what is left.
+        if (reach && index >= 0) reach.count = Math.max(0, reach.count - taken);
+      }
+      if (touched === 0) continue;
+      for (const { taken, cited } of siteWideTaken) {
+        const repeated = [...cited].filter((url) => perPageUrls.has(url)).length;
+        removedPages += Math.max(0, taken - repeated);
+      }
+      touchedTotal += touched;
       detail.examples = kept;
-      detail.count = Math.max((detail.count ?? kept.length) - removed, kept.length);
-      if (kept.length === 0 && detail.count === 0) this.#dropFinding(key, detail.severity);
+      // Kept examples can name the same pages (a per-page example and its site-wide
+      // restatement), so the floor is one page while any example is left, not one per example.
+      detail.count = Math.max((detail.count ?? kept.length) - removedPages, kept.length ? 1 : 0);
+      if (kept.length === 0 && (detail.count === 0 || !detail.truncated)) this.#dropFinding(key, detail.severity);
     }
-    return removedTotal;
+    return touchedTotal;
   }
 
   /**

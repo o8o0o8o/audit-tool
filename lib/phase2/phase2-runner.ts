@@ -12,6 +12,7 @@
  */
 
 import { crawlerBlockedMessage, detectCrawlerBlocked } from '../utils/blocked-fetch';
+import { isSitemapIncomplete, sitemapSize, sitemapUnreadNotice } from '../utils/sitemap-facts';
 import { scoringRulesMarkdown } from '../scoring/scoring-rules';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -898,9 +899,7 @@ function buildCover(artifacts: AuditArtifacts, preset?: string): string {
   const date = new Date(manifest.created).toISOString().slice(0, 10);
   // The sitemaps' full size: under a page cap or --limit `sitemaps.total` is only the URLs
   // the crawl took from them.
-  const sitemapsMeta = metadata.sitemaps as { total?: number; allUrls?: unknown[] } | undefined;
-  const capped = (metadata as { pageCap?: { sitemapUrls?: number } }).pageCap?.sitemapUrls;
-  const sitemapCount = capped ?? (sitemapsMeta?.allUrls?.length || sitemapsMeta?.total);
+  const sitemapCount = sitemapSize(metadata).listed;
   const counts = crawlCounts(artifacts);
   const lines: string[] = [];
   lines.push(`# Website Technical Audit`);
@@ -968,6 +967,13 @@ export function buildCrawlerBlockedBanner(artifacts: Pick<AuditArtifacts, 'manif
   ].join('\n');
 }
 
+/** Run notice when a sitemap could not be read (timeout, network, refused, 5xx, out of time): `sitemapUnreadNotice`. */
+export function buildSitemapUnreadBanner(artifacts: Pick<AuditArtifacts, 'metadata'>): string {
+  const notice = sitemapUnreadNotice(artifacts.metadata.sitemaps);
+  if (!notice) return '';
+  return [`> **Sitemap not fully read.** ${notice}`, ''].join('\n');
+}
+
 function buildPurpose(artifacts: AuditArtifacts, noScore = false): string {
   const lines: string[] = [
     '## Purpose of the Audit',
@@ -1014,8 +1020,10 @@ function buildPurpose(artifacts: AuditArtifacts, noScore = false): string {
 
   const stats: string[] = [];
   stats.push(`- **Pages:** ${pageCountsLine(crawlCounts(artifacts))}`);
-  if (artifacts.metadata.sitemaps?.total) {
-    stats.push(`- **Sitemap entries:** ${artifacts.metadata.sitemaps.total}`);
+  const sitemapCount = sitemapSize(artifacts.metadata);
+  if (sitemapCount.listed) {
+    const taken = sitemapCount.limitedBy ? ` (${sitemapCount.selected} taken this run, ${sitemapCount.limitedBy})` : '';
+    stats.push(`- **Sitemap entries:** ${sitemapCount.listed}${taken}`);
   }
   const pageCap = (artifacts.metadata as { pageCap?: { cap?: number; sitemapHeld?: number } }).pageCap;
   if (pageCap?.cap) {
@@ -1646,6 +1654,7 @@ export function buildReportMarkdown(
   // never mistaken for a valid audit (empty string for a healthy crawl).
   parts.push(buildDegenerateCrawlBanner(artifacts));
   parts.push(buildCrawlerBlockedBanner(artifacts));
+  parts.push(buildSitemapUnreadBanner(artifacts));
   parts.push(buildCrashBanner(artifacts));
   // Verification banner (only on the `--verify` report) sits right under the
   // cover so the reader knows these findings were re-checked.
@@ -1930,7 +1939,7 @@ function buildProbeIndex(manifest: ManifestData): ProbeIndex {
 }
 
 /** Site link-graph facts for the per-URL evidence table on site-wide findings. */
-interface SiteFacts {
+export interface SiteFacts {
   /** normalized URL → inbound internal-link count */
   inbound: Map<string, number>;
   /** normalized sitemap URL set (null when no sitemap was recorded) */
@@ -1949,7 +1958,7 @@ interface SiteFacts {
  * panel. Sync and best-effort: returns null when the artifacts are absent
  * (synthetic test runs, partial audits) — findings then render no panel.
  */
-function loadSiteFacts(runDir: string, processedPages: string[] = []): SiteFacts | null {
+export function loadSiteFacts(runDir: string, processedPages: string[] = []): SiteFacts | null {
   const readGzOrPlain = <T>(base: string): T | null => {
     for (const file of [`${base}.gz`, base]) {
       try {
@@ -1962,14 +1971,26 @@ function loadSiteFacts(runDir: string, processedPages: string[] = []): SiteFacts
     return null;
   };
   const incoming = readGzOrPlain<Record<string, string[]>>('incoming-links.json');
-  const metadata = readGzOrPlain<{ sitemaps?: { urls?: Record<string, unknown> } }>('metadata.json');
+  const metadata = readGzOrPlain<{ sitemaps?: { urls?: Record<string, unknown>; allUrls?: unknown } }>(
+    'metadata.json',
+  );
   if (!incoming && !metadata) return null;
   const inbound = new Map<string, number>();
   for (const [dst, srcs] of Object.entries(incoming ?? {})) {
     inbound.set(normalizeUrlForEvidence(dst), Array.isArray(srcs) ? srcs.length : 0);
   }
-  const sitemapUrls = metadata?.sitemaps?.urls ? Object.keys(metadata.sitemaps.urls) : null;
-  const sitemap = sitemapUrls && sitemapUrls.length > 0 ? new Set(sitemapUrls.map(normalizeUrlForEvidence)) : null;
+  // Membership is the whole sitemap (`allUrls`, also the URLs a page cap left out), and unknown
+  // when a sitemap could not be read: then no page is shown as "not in sitemap".
+  const allUrls = metadata?.sitemaps?.allUrls;
+  const sitemapUrls = Array.isArray(allUrls)
+    ? allUrls.filter((u): u is string => typeof u === 'string')
+    : metadata?.sitemaps?.urls
+      ? Object.keys(metadata.sitemaps.urls)
+      : null;
+  const sitemap =
+    sitemapUrls && sitemapUrls.length > 0 && !isSitemapIncomplete(metadata?.sitemaps)
+      ? new Set(sitemapUrls.map(normalizeUrlForEvidence))
+      : null;
   const crawled = new Set(processedPages.map(normalizeUrlForEvidence));
   return { inbound, sitemap, crawled };
 }

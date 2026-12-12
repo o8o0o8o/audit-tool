@@ -18,6 +18,8 @@ class IndexabilityValidator {
   static validateIndexabilityCrawlability(
     allPages: Record<string, PageInfo>,
     sitemapUrls: Record<string, unknown> = {},
+    /** `sitemapIncomplete`: a sitemap could not be read, so "missing from sitemap" is not known. */
+    options: { sitemapIncomplete?: boolean } = {},
   ) {
     console.log('\nChecking indexability and crawlability across pages...');
 
@@ -133,10 +135,12 @@ class IndexabilityValidator {
     // Report 1: Pages with noindex in sitemap (critical issue)
     // An error page or a redirect stub (it keeps its 3xx status) is reported by the sitemap 4xx / 3xx
     // findings. A page reached through a same-resource or off-site redirect is analysed with its final
-    // status, which those findings never name, so it stays here.
+    // status, which those findings never name, so it stays here. A soft 404 (an error page served
+    // with 200) is right to carry noindex; it is reported as a soft 404.
     const noindexInSitemap = stats.noindexPages.filter((p) => {
       if (!inSitemap(p.url)) return false;
       const page = allPages[p.url];
+      if (page?.soft404?.isSoft404) return false;
       const status = page?.indexability?.statusCode ?? pageStatus(page) ?? 200;
       return status < 300 && !page?.redirectOnly;
     });
@@ -157,12 +161,14 @@ class IndexabilityValidator {
     }
 
     // Report 2: Indexable pages not in sitemap. Skipped entirely when no
-    // sitemap was supplied — otherwise we'd report 100% of pages as missing.
+    // sitemap was supplied — otherwise we'd report 100% of pages as missing —
+    // and when a sitemap could not be read: it may list these pages.
     let indexableNotInSitemap = 0;
-    if (haveSitemap) {
+    if (haveSitemap && !options.sitemapIncomplete) {
       for (const url in allPages) {
         const page = allPages[url];
         if (page.hasRedirects) continue; // redirect source, not a real indexable page
+        if (page.soft404?.isSoft404) continue; // an error page belongs out of the sitemap
         if (page.indexability?.isIndexable && !inSitemap(url)) {
           indexableNotInSitemap++;
         }

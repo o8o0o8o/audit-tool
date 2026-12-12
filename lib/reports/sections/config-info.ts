@@ -7,7 +7,7 @@ import { stripIssueSeverity } from '../../utils';
 import { escapeHtml, makeUrlClickable } from '../html-utils';
 import { computePageCounts, pageCountsLine, sitemapUrlsLoaded } from '../../utils/page-counts';
 import { extractAnalysis, extractBySeverity } from '../data-processor';
-import { isSitemapEntry } from './executive-summary';
+import { isSitemapEntry, sitemapSize, unreadSitemaps } from '../../utils/sitemap-facts';
 import type { PageInfo, ReportSectionData } from '../../types';
 
 /**
@@ -103,7 +103,7 @@ export function pageCapNote(raw: unknown): string {
  */
 function getSitemapsCard(jsonData: Record<string, unknown>) {
   const sitemaps = (jsonData.sitemaps ?? {}) as Record<string, unknown>;
-  const totalUrls = (sitemaps.total ?? 0) as number;
+  const totalUrls = sitemapSize(jsonData).listed;
 
   // Get list of individual sitemaps (not the aggregated data)
   const individualSitemaps = Object.keys(sitemaps).filter((key) => isSitemapEntry(sitemaps, key));
@@ -132,6 +132,14 @@ function getSitemapsCard(jsonData: Record<string, unknown>) {
   `
       : '<p style="color: var(--color-error);">✗ No sitemaps found</p>';
 
+  const unread = unreadSitemaps(sitemaps);
+  const unreadNote = unread.length
+    ? `<p style="color: var(--color-warning); margin-top: 8px;">⚠ Not read during this audit: ${unread
+        .slice(0, 3)
+        .map((f) => escapeHtml(f.url))
+        .join(', ')}${unread.length > 3 ? ` and ${unread.length - 3} more` : ''}</p>`
+    : '';
+
   const errorsNote = hasSitemapErrors
     ? '<p style="color: var(--color-warning); margin-top: 8px;">⚠ Issues detected (see analysis below)</p>'
     : '';
@@ -141,7 +149,7 @@ function getSitemapsCard(jsonData: Record<string, unknown>) {
       <h3>Sitemaps</h3>
       <p><span class="label">Total Sitemaps:</span> ${individualSitemaps.length}</p>
       <p><span class="label">Total URLs:</span> ${totalUrls.toLocaleString()}</p>${pageCapNote(jsonData.pageCap)}
-      ${sitemapsList}
+      ${sitemapsList}${unreadNote}
       ${errorsNote}
     </div>
   `;
@@ -241,17 +249,22 @@ function getCoverageCard(
   byError: Record<string, unknown> | undefined,
 ) {
   const sitemapData = (jsonData.sitemaps ?? {}) as Record<string, unknown>;
-  const sitemapTotal = (sitemapData.total ?? 0) as number;
+  // `listed`: the whole sitemap; `selected`: the URLs this run took (fewer under a page cap).
+  const { listed: sitemapTotal, selected, limitedBy } = sitemapSize(jsonData);
   const records = pageMap ?? Object.fromEntries(pages.map((p) => [p.url, p]));
   const counts = computePageCounts(records, byError ?? {});
   const sitemapLoaded = sitemapUrlsLoaded(sitemapData.urls as Record<string, unknown> | undefined, records);
   const notLoaded = Math.max(0, sitemapTotal - sitemapLoaded);
+  const leftOut = Math.max(0, sitemapTotal - selected);
+  const failed = Math.max(0, selected - sitemapLoaded);
 
+  // A sitemap that could not be read lists URLs this card cannot count.
+  const unread = unreadSitemaps(sitemapData).length;
   if (notLoaded === 0) {
     return `
-      <div class="info-card success">
+      <div class="info-card ${unread ? 'warning' : 'success'}">
         <h3>Crawl Coverage</h3>
-        <p style="color: var(--color-success);">${sitemapTotal > 0 ? 'Every sitemap URL loaded as a page' : 'No sitemap URLs to check'}</p>
+        <p style="color: var(--color-success);">${sitemapTotal > 0 ? (unread ? 'Every sitemap URL that was read loaded as a page' : 'Every sitemap URL loaded as a page') : 'No sitemap URLs to check'}</p>
         <p><span class="label">Sitemap URLs:</span> ${sitemapTotal.toLocaleString()}</p>
         <p><span class="label">Pages:</span> ${escapeHtml(pageCountsLine(counts))}</p>
       </div>
@@ -259,7 +272,15 @@ function getCoverageCard(
   }
 
   const coveragePercent = sitemapTotal > 0 ? ((sitemapLoaded / sitemapTotal) * 100).toFixed(1) : '0.0';
-  const cardClass = notLoaded > sitemapTotal * 0.1 ? 'error' : 'warning';
+  // URLs a page cap left out are a choice of the run, not a fault of the site.
+  const cardClass = failed > selected * 0.1 ? 'error' : 'warning';
+  const limitNote = limitedBy ? ` (${limitedBy})` : '';
+  const whyNotLoaded = [
+    leftOut > 0 ? `${leftOut.toLocaleString()} were not taken this run${limitNote}` : '',
+    failed > 0 ? `${failed.toLocaleString()} returned an error, redirected, or were not crawled` : '',
+  ]
+    .filter(Boolean)
+    .join('; ');
 
   // Sitemap URLs with no 200 page record: never crawled, an error response, or a redirect.
   const ok = (url: string) => {
@@ -287,12 +308,12 @@ function getCoverageCard(
   return `
     <div class="info-card ${cardClass}">
       <h3>Crawl Coverage</h3>
-      <p><span class="label">Coverage:</span> ${coveragePercent}% of sitemap URLs loaded</p>
+      <p><span class="label">Coverage:</span> ${sitemapLoaded.toLocaleString()} of ${sitemapTotal.toLocaleString()} sitemap URLs loaded${limitNote} (${coveragePercent}%)</p>
       <p><span class="label">Sitemap URLs:</span> ${sitemapTotal.toLocaleString()}</p>
       <p><span class="label">Pages:</span> ${escapeHtml(pageCountsLine(counts))}</p>
       <p><span class="label" style="color: var(--color-warning);">Sitemap URLs not loaded:</span> ${notLoaded.toLocaleString()}</p>
       <p style="margin-top: 8px; font-size: var(--font-size-xs); color: var(--color-text-muted);">
-        ${notLoaded} URL(s) from the sitemap did not load as a page: they returned an error, redirected, or were not crawled.
+        ${notLoaded.toLocaleString()} URL(s) from the sitemap did not load as a page: ${whyNotLoaded}.
       </p>
       ${missingUrlsHtml}
     </div>

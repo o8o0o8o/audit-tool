@@ -104,7 +104,7 @@ Centralized CLI argument parsing. Every flag is listed once in `CLI_FLAGS` (name
 - `--llm` - run all optional LLM passes (section narrative, emergent-bug findings, source-repo reasoning, finding-revalidation; also Phase 4 competitor discovery + content-plan synthesis)
 - `--content-research` - Phase 4 competitive content research (opt-in; see Phase 4 below). Competitor pages that answer non-2xx or a bot challenge are skipped; apex and `www.` are one competitor, and the audited site is never its own competitor
 - `--competitors=<csv|file>` - competitor hosts for `--content-research` (optional; LLM discovers when omitted; also `competitors: []` in `.seoauditrc`)
-- `--phase2` / `--no-phase2` - curated Phase 2 report, Markdown + HTML (on by default)
+- `--phase2` / `--no-phase2` - curated Phase 2 report in Markdown (on by default); its styled HTML is written only with `--pdf`, next to the PDF
 - `--pdf` - print PDFs of the Phase 2/3/4 reports (off by default; also `pdf: true` in `.seoauditrc`). `scripts/render-pdf.ts <run dir> --kind=…` prints one for a finished run
 - `--profile=public` - the audit platform's public scans: no JS-secrets scan, no subdomain-takeover check. Metadata records `publicProfile`, and the HTML and Phase 2 reports then show the clean visual note as just "No UI issues found"
 - `--visual` - run the visual (UI defect) analyzers: broken images/media, template tokens, lorem ipsum, mojibake, clipped text (opt-in)
@@ -370,7 +370,7 @@ audit-results/
         ├── incoming-links.json.gz
         ├── pages/                       # Per-batch page JSONs
         ├── audit-report.md               # Phase 2 curated markdown
-        ├── audit-report.html             # Phase 2 styled HTML (renderer input)
+        ├── audit-report.html             # Phase 2 styled HTML, the PDF renderer's input (only with --pdf)
         ├── audit-report.pdf              # Phase 2 curated PDF (only with --pdf)
         ├── phase2-state.json             # Phase 2 → Phase 3 boundary: render inputs (suppression, narratives, anomalies, noScore) for standalone re-verify
         ├── audit-report.verified.md      # --verify variant (Phase 3; refuted dropped; every issue labelled)
@@ -463,10 +463,10 @@ audit-results/
 ### Sitemap Issues
 
 - Duplicate URLs
-- Trailing slash inconsistencies
+- Trailing slash inconsistencies (LOW; names the URLs of the less common form; the homepage and files are not counted)
 - Trailing-slash duplicate pairs (`/foo` and `/foo/` both present)
 - `changefreq=always`+`priority=1.0` abuse (>80% of URLs)
-- 4xx / 5xx URLs in sitemap (reconciled post-crawl against actual status codes)
+- 4xx / 5xx URLs in sitemap (reconciled post-crawl against actual status codes; 401/403/429/999 and bot challenges are refused requests: not checked, no finding)
 - 3xx redirects in sitemap
 - Sitemap URLs the crawl never reached (incl. those cut by `--limit`): an even sample of up to 50 is checked directly; a 404/410 confirmed by GET joins the 4xx finding (main audit only)
 - Incorrect origin
@@ -474,6 +474,7 @@ audit-results/
 - Missing in robots.txt
 - Sitemap image/video/news extension errors: `<image:image>` without `<image:loc>`, more than 1000 images per URL, video missing thumbnail/title/description/content-or-player or with a duration outside 1–28800 s, news missing name/language/publication date/title, media URLs that are not absolute, and extension tags without an `xmlns` declaration (LOW)
 - Sitemap image/video URLs that fail to load (main audit only; up to 50 URLs, 5 at a time; redirects followed; 401/403/429 counted as blocked, not failed)
+- A sitemap the audit could not read (timed out, or got a 502/503/504, after a second, longer try and the browser fallback; network error; refused with 401/403/429 or a bot challenge; not started within the 10-minute limit for reading sitemaps, `SITEMAP_READ_BUDGET_MS`) is not a finding: metadata records `sitemaps.unread`, both reports say so at the top, and no "not in sitemap" or orphan-page claims are made. A 5xx is a finding too; a 404 or an HTML page is only a finding
 
 ### Pagination / Crawl-Budget Issues
 
@@ -524,7 +525,7 @@ DNS lookup failures, network errors and blocked probes give no finding (the chec
 
 ### Favicon / Manifest Issues
 
-Site-wide, fetched once per audit (`favicon-manifest-validator.ts`); timeouts, network errors and SSRF-blocked or `data:` URLs give no finding. On resume from an older checkpoint (pages without captured head links) icon/manifest links are read from the homepage; if it cannot be read, no "Favicon missing" is reported.
+Site-wide, fetched once per audit (`favicon-manifest-validator.ts`); timeouts, network errors, SSRF-blocked or `data:` URLs and requests the site refused (401/403/429/999 or a bot challenge) give no finding. On resume from an older checkpoint (pages without captured head links) icon/manifest links are read from the homepage; if it cannot be read, no "Favicon missing" is reported.
 
 - Favicon missing — no `<link rel="icon">` and `/favicon.ico` returns non-2xx or an HTML page (MEDIUM)
 - Favicon returns error status / is not an image (MEDIUM); favicon smaller than 48px (LOW)

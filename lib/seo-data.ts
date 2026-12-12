@@ -28,6 +28,7 @@ import { SiteTextFilesAnalyzer, siteTextFileChecks } from './analyzers/seo/site-
 import { runSiteProbes, type SiteProbeContext } from './analyzers/site-checks/site-probes';
 import { RequestCounter } from './leads/request-counter';
 import { robotsBlockedPageFinding } from './orchestrators/single-page';
+import { isSitemapIncomplete } from './utils/sitemap-facts';
 import { applyConfigToConstants, loadConfig, urlSelectedByConfig, type AuditConfig } from './config-loader';
 
 // Module defaults, restored before a self-loaded config is applied: the constants are shared by the whole process.
@@ -109,6 +110,23 @@ export function fullSitemapUrlList(previous: unknown, current: string[]): string
   );
   for (const url of current) all.add(url);
   return [...all];
+}
+
+/**
+ * Pages a site-level finding can be about ("Site-wide: N of M pages"): the analysed HTML pages
+ * (`totalWithoutError`) minus the defective ones (soft 404s, broken-pagination tails) whose
+ * examples were taken out of every other finding.
+ */
+export function siteLevelPageCount(
+  analysedPages: number,
+  pages: Record<string, { status?: number; redirectOnly?: boolean; nonHtml?: boolean } | undefined>,
+  defectivePageUrls: string[],
+): number {
+  const defectiveAnalysed = [...new Set(defectivePageUrls)].filter((url) => {
+    const page = pages[url];
+    return !!page && page.status === 200 && !page.redirectOnly && !page.nonHtml;
+  }).length;
+  return Math.max(0, analysedPages - defectiveAnalysed);
 }
 
 /** Longest stack trace kept in the checkpoint's crash record. */
@@ -656,6 +674,9 @@ class SEOData {
     Object.assign(this.#results.sitemaps, result.sitemaps);
     this.#results.sitemaps.urls = result.urls;
     this.#results.sitemaps.total = result.total;
+    // Sitemaps we could not read (`isSitemapIncomplete`): no "not in sitemap" / orphan claims, and
+    // both reports say so at the top.
+    if (result.unread.length) this.#results.sitemaps.unread = result.unread;
 
     // Single page: the sitemap only tells whether this page is listed (decided after the crawl,
     // once the final URL is known). Sitemap structure findings and the media probe are site-level.
@@ -699,6 +720,8 @@ class SEOData {
         filtered = filtered.filter((url) => !patterns.some((re) => re.test(url)));
         const excluded = urls.length - filtered.length;
         if (excluded > 0) console.log(`  Excluded ${excluded} URLs matching --exclude patterns`);
+        // Lets the reports say why fewer sitemap URLs were loaded (`sitemapSize`).
+        if (excluded > 0) this.#results.sitemaps.excluded = excluded;
       }
 
       if (configFilters) {
@@ -968,7 +991,17 @@ class SEOData {
 
     // Run all site-wide validations
     // Bridge internal pageData to the orchestrator's expected shape
-    const { defectivePageUrls } = await AuditOrchestrator.runSiteWideValidation(
+    const sitemapIncomplete = isSitemapIncomplete(this.#results.sitemaps);
+    // Lead scans load a fixed sample; a page cap or --limit leaves sitemap URLs out or stops
+    // with found URLs still queued; a resume of an unfinished crawl lost the links it had found.
+    // Kept apart from the unread sitemap, so the run notice blames it only for its own claims.
+    const partialOtherwise = isPartialCrawl({
+      lead: this.#lead,
+      sitemapUrlsHeld: this.#sitemapUrlsBeyondLimit.length,
+      urlsLeftUnloaded: this.#results.pageData.urlsLeftUnloaded ?? 0,
+      frontierLost: this.#results.pageData.frontierLost === true,
+    });
+    const { defectivePageUrls, heldBackClaims } = await AuditOrchestrator.runSiteWideValidation(
       this.#results.pageData as Parameters<typeof AuditOrchestrator.runSiteWideValidation>[0],
       this.origin ?? '',
       this.#results.isMultiLang,
@@ -979,18 +1012,18 @@ class SEOData {
         probeUncrawledSitemapUrls: !this.#lead && !this.#page,
         sitemapUrlsBeyondLimit: this.#sitemapUrlsBeyondLimit,
         sitemapMembership: this.#results.sitemaps?.allUrls,
+        sitemapIncomplete,
         singlePage: this.#page !== null,
+        // A sitemap that could not be read left its pages out too.
+        sampledCrawl: partialOtherwise || sitemapIncomplete,
+        partialOtherwise,
         config: this.#config,
-        // Lead scans load a fixed sample; a page cap or --limit leaves sitemap URLs out or stops
-        // with found URLs still queued; a resume of an unfinished crawl lost the links it had found.
-        sampledCrawl: isPartialCrawl({
-          lead: this.#lead,
-          sitemapUrlsHeld: this.#sitemapUrlsBeyondLimit.length,
-          urlsLeftUnloaded: this.#results.pageData.urlsLeftUnloaded ?? 0,
-          frontierLost: this.#results.pageData.frontierLost === true,
-        }),
       },
     );
+
+    // How many "not in sitemap" / orphan claims an unread sitemap held back (`sitemapUnreadNotice`).
+    if (heldBackClaims) this.#results.sitemaps.heldBack = heldBackClaims;
+    else delete this.#results.sitemaps.heldBack;
 
     // Site-level Domain & Exposure checks: email/DNS, exposed files, missing-page
     // status, dangling CNAMEs. After the crawl so a WAF block can't affect it.
@@ -1043,8 +1076,12 @@ class SEOData {
     // Site-level facts emitted once per page (missing headers, PWA, the footer form…) become one
     // site-wide entry each instead of hundreds of identical per-page rows.
     // totalWithoutError counts analysed HTML pages (redirect stubs and files are not counted);
-    // the pages map itself may be partly evicted to disk at this point.
-    const crawledPages = this.#results.pageData.totalWithoutError ?? 0;
+    // the defective pages taken out of the findings above are not counted either.
+    const crawledPages = siteLevelPageCount(
+      this.#results.pageData.totalWithoutError ?? 0,
+      this.#results.pageData.pages,
+      defectivePageUrls,
+    );
     const collapsed = this.#errorAggregator.collapseSiteLevelFindings(crawledPages);
     if (collapsed.length > 0)
       console.log(`Collapsed ${collapsed.length} site-level finding(s) into site-wide entries.`);

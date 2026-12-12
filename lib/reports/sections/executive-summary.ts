@@ -5,6 +5,7 @@
  */
 
 import { crawlerBlockedMessage, detectCrawlerBlocked, type CrawlerBlockedInput } from '../../utils/blocked-fetch';
+import { isSitemapEntry, sitemapSize, sitemapUnreadNotice } from '../../utils/sitemap-facts';
 import { CATEGORY_CONFIG } from '../metrics-metadata';
 import { formatDeltaBadge, extractComparisonLabels, getDeltaCssColor } from '../comparison-helpers';
 import { getScoreColor, getScoreClass } from '../html-utils';
@@ -12,7 +13,7 @@ import { extractSummary, extractPageInsights } from '../data-processor';
 import { getLetterGrade, estimateScoreAfterFixes, escapeHtml } from '../../utils';
 import { SCORING } from '../../constants';
 import { scoringRulesHtml } from '../../scoring/scoring-rules';
-import { computePageCounts, getRealSitemapTotal } from '../../utils/page-counts';
+import { computePageCounts } from '../../utils/page-counts';
 import { getIssueTableCounts, reportDetails } from './issues-detail';
 import type { PageInfo, ReportSectionData, CategoryScores, ComparisonData } from '../../types';
 
@@ -29,8 +30,7 @@ function getExecutiveSummary(data: ReportSectionData) {
   return getSingleExecutiveSummary(data);
 }
 
-// Sitemap totals live with the page counts; re-exported for the report sections that import them here.
-export { isSitemapEntry, getRealSitemapTotal } from '../../utils/page-counts';
+export { isSitemapEntry };
 
 /**
  * Pages crawled (`computePageCounts`: loaded pages, error responses included, no redirects or
@@ -43,7 +43,7 @@ function getCrawlScope(
   const records = data.pageData?.pages ?? Object.fromEntries((data.pages ?? []).map((p) => [p.url, p]));
   const crawled = computePageCounts(records, data.pageData?.byError ?? {}).crawled;
   if (crawled === 0) return null;
-  const total = getRealSitemapTotal((jsonData.sitemaps ?? {}) as Record<string, unknown>);
+  const total = sitemapSize(jsonData).listed;
   // `crawled` (pages, not redirects or files) is what the scope note shows; whether the run
   // covered the sitemap is judged on every URL handled, since the sitemap total counts
   // redirecting URLs and files too.
@@ -97,6 +97,7 @@ function getSingleExecutiveSummary(data: ReportSectionData) {
 
   const crawlAbortedBanner = getCrawlAbortedBanner(jsonData);
   const crawlerBlockedBanner = getCrawlerBlockedBanner(jsonData);
+  const sitemapUnreadBanner = getSitemapUnreadBanner(jsonData);
 
   const categoryHealthHtml =
     !noScore && Object.keys(categoryScores).length > 0
@@ -112,7 +113,7 @@ function getSingleExecutiveSummary(data: ReportSectionData) {
     <div class="executive-summary">
       <h2>Executive Summary</h2>
 
-      ${crawlAbortedBanner}${crawlerBlockedBanner}
+      ${crawlAbortedBanner}${crawlerBlockedBanner}${sitemapUnreadBanner}
 
       ${
         noScore
@@ -553,6 +554,18 @@ function getCrawlerBlockedBanner(jsonData: Record<string, unknown>): string {
     <div style="background: rgba(220, 38, 38, 0.15); border: 1px solid rgba(220, 38, 38, 0.5); border-radius: var(--radius-md); padding: var(--space-4) var(--space-5); margin: var(--space-4) 0; color: var(--color-error-border);">
       <div style="font-weight: var(--font-weight-bold); font-size: var(--font-size-base); margin-bottom: var(--space-1);">⚠️ Site blocked the crawler</div>
       <div style="font-size: var(--font-size-sm); opacity: 0.95;">${escapeHtml(crawlerBlockedMessage(blocked.pages))} Allow-list the audit's IP or user agent and re-run.</div>
+    </div>
+  `;
+}
+
+/** Run notice: a sitemap could not be read (timeout, network, refused, 5xx, out of time), so "not in sitemap" and orphan claims were left out. */
+function getSitemapUnreadBanner(jsonData: Record<string, unknown>): string {
+  const notice = sitemapUnreadNotice(jsonData.sitemaps);
+  if (!notice) return '';
+  return `
+    <div class="run-notice run-notice--sitemap" style="background: var(--color-warning-bg); border: 1px solid var(--color-warning-border); border-radius: var(--radius-md); padding: var(--space-4) var(--space-5); margin: var(--space-4) 0; color: var(--color-warning-text);">
+      <div style="font-weight: var(--font-weight-bold); font-size: var(--font-size-base); margin-bottom: var(--space-1);">Sitemap not fully read</div>
+      <div style="font-size: var(--font-size-sm); opacity: 0.95;">${escapeHtml(notice)}</div>
     </div>
   `;
 }

@@ -416,7 +416,12 @@ export interface AnalysisDetail {
    * and their example texts. A resumed run re-runs the site-wide checks, so this part is
    * taken out first (`ErrorAggregator.clearSiteWideReach`) instead of being added twice.
    */
-  siteReach?: { count: number; examples: string[] };
+  siteReach?: {
+    count: number;
+    examples: string[];
+    /** Pages each example stands for (same order as `examples`); absent in older checkpoints. */
+    pages?: number[];
+  };
 }
 
 export interface AnalysisData {

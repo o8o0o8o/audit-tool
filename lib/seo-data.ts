@@ -8,7 +8,8 @@ import * as path from 'path';
 
 // Import modularized components
 import type { NetworkCondition, CpuCondition, SEODataOptions, FindingKind } from './types';
-import { SEVERITY, THRESHOLDS, NETWORK_CONDITIONS, CPU_CONDITIONS } from './constants';
+import * as constants from './constants';
+import { SEVERITY, THRESHOLDS, NETWORK_CONDITIONS, CPU_CONDITIONS, CRAWL_SETTINGS } from './constants';
 import { validateUrl, formatElapsedTime, removeTrailingSlash } from './utils';
 import { sanitizeDomainName } from '../validators';
 import { FileManager } from './storage/file-manager';
@@ -27,6 +28,20 @@ import { SiteTextFilesAnalyzer, siteTextFileChecks } from './analyzers/seo/site-
 import { runSiteProbes, type SiteProbeContext } from './analyzers/site-checks/site-probes';
 import { RequestCounter } from './leads/request-counter';
 import { robotsBlockedPageFinding } from './orchestrators/single-page';
+import { applyConfigToConstants, loadConfig, urlSelectedByConfig, type AuditConfig } from './config-loader';
+
+// Module defaults, restored before a self-loaded config is applied: the constants are shared by the whole process.
+const DEFAULT_THRESHOLDS = { ...THRESHOLDS };
+const DEFAULT_MAX_DISCOVERED_URLS = CRAWL_SETTINGS.MAX_DISCOVERED_URLS;
+
+/** Loads the config file and applies it to the module defaults, so an earlier run's config does not linger. */
+function loadAndApplyConfig(): AuditConfig {
+  Object.assign(THRESHOLDS, DEFAULT_THRESHOLDS);
+  Object.assign(CRAWL_SETTINGS, { MAX_DISCOVERED_URLS: DEFAULT_MAX_DISCOVERED_URLS });
+  const config = loadConfig();
+  applyConfigToConstants(config, constants);
+  return config;
+}
 
 /** The site probes the audit runs after the crawl; an object so tests can replace `run`. */
 export const siteProbeRunner = { run: runSiteProbes };
@@ -157,6 +172,8 @@ class SEOData {
   #publicProfile: boolean;
   /** Base folder of the run: `audit-results`, or `lead-results` for a lead scan. */
   #resultsBase: string;
+  /** The CLI's loaded config (`--config` or `.seoauditrc`), passed on to the crawler and the site-wide checks. */
+  #config: AuditConfig;
   #requestCounter: RequestCounter | null = null;
   /** Restored from a checkpoint that kept no separate copy of the crawl's findings (older runs). */
   #legacySiteWideRestore = false;
@@ -211,6 +228,9 @@ class SEOData {
     // the resolved value, checkpoint included on --proceed, is the one the site probes get.
     this.#publicProfile = options.publicProfile ?? process.env.SEO_AUDIT_PROFILE === 'public';
     this.#resultsBase = options.resultsBase ?? DEFAULT_RESULTS_BASE;
+    // Loaded once here when the caller did not (programmatic use): the crawler and the site-wide checks share it.
+    // A caller that passes a config applies it to the constants itself, as robots.ts does.
+    this.#config = options.config ?? loadAndApplyConfig();
 
     // Initialize incoming links tracking (Map<target, Set<source>>)
     this.#incomingLinksTracking = new Map();
@@ -328,6 +348,7 @@ class SEOData {
           ? (this.#requestCounter ??= new RequestCounter(this.domainName)).observeBrowser
           : undefined,
         fullSitemapUrls: () => this.#results.sitemaps?.allUrls,
+        config: this.#config,
       },
       {
         saveError: this.saveError.bind(this),
@@ -508,7 +529,7 @@ class SEOData {
         console.error(`\nThe progress file appears to be corrupted.`);
         console.error(`Consider removing it and starting fresh:\n`);
         console.error(`  mv "${this.file}" "${this.file}.backup"`);
-        console.error(`  node start.js --origin=... --perf\n`);
+        console.error(`  npx tsx start.ts --origin=... --perf\n`);
       }
 
       throw error;
@@ -663,7 +684,12 @@ class SEOData {
     // A continued run (`--proceed`) gets back the sitemap entries the cap left out last time.
     const heldBefore = this.#lead || this.#page ? {} : this.#readHeldSitemapEntries();
     const hadHeld = Object.keys(heldBefore).length > 0;
-    if (!this.#lead && !this.#page && (this.#exclude.length > 0 || this.#limit || this.#pageCap || hadHeld)) {
+    const configFilters = (this.#config.excludeUrls?.length ?? 0) + (this.#config.includeUrls?.length ?? 0) > 0;
+    if (
+      !this.#lead &&
+      !this.#page &&
+      (this.#exclude.length > 0 || configFilters || this.#limit || this.#pageCap || hadHeld)
+    ) {
       for (const [url, entry] of Object.entries(heldBefore)) this.#results.sitemaps.urls[url] ??= entry;
       const urls = Object.keys(this.#results.sitemaps.urls);
       let filtered = urls;
@@ -673,6 +699,14 @@ class SEOData {
         filtered = filtered.filter((url) => !patterns.some((re) => re.test(url)));
         const excluded = urls.length - filtered.length;
         if (excluded > 0) console.log(`  Excluded ${excluded} URLs matching --exclude patterns`);
+      }
+
+      if (configFilters) {
+        const before = filtered.length;
+        filtered = filtered.filter((url) => urlSelectedByConfig(url, this.#config));
+        if (filtered.length < before) {
+          console.log(`  Left out ${before - filtered.length} URLs by the config's excludeUrls / includeUrls`);
+        }
       }
 
       if (this.#limit && filtered.length > this.#limit) {
@@ -914,7 +948,7 @@ class SEOData {
       await this.saveData();
 
       console.error('Audit failed with error:', err.message);
-      // Re-throw to let the error propagate and trigger restart via start.js
+      // Re-throw to let the error propagate and trigger restart via start.ts
       throw error;
     }
 
@@ -946,6 +980,7 @@ class SEOData {
         sitemapUrlsBeyondLimit: this.#sitemapUrlsBeyondLimit,
         sitemapMembership: this.#results.sitemaps?.allUrls,
         singlePage: this.#page !== null,
+        config: this.#config,
         // Lead scans load a fixed sample; a page cap or --limit leaves sitemap URLs out or stops
         // with found URLs still queued; a resume of an unfinished crawl lost the links it had found.
         sampledCrawl: isPartialCrawl({

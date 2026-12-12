@@ -6,7 +6,7 @@ Design notes moved out of CLAUDE.md so they load only when needed. Read the rele
 
 ```
 audit-tool/
-├── start.ts                    # Entry point - spawns audit with restart capability
+├── start.ts                    # Entry point - spawns audit, restarts it after a crash (lib/exit-codes.ts)
 ├── robots.ts                   # CLI runner / sub-command dispatcher (~620 lines); re-exports SEOData
 ├── lib/seo-data.ts             # SEOData class - thin orchestration layer (~620 lines)
 ├── generateHTML.ts             # HTML report generator - thin orchestrator (~470 lines)
@@ -15,8 +15,8 @@ audit-tool/
 ├── historyManager.ts           # Historical audit tracking
 ├── validators.ts               # Input validation and sanitization
 ├── lib/
-│   ├── args-parser.ts          # CLI argument parsing
-│   ├── config-loader.ts        # Configuration file loading (.seoauditrc)
+│   ├── args-parser.ts          # CLI argument parsing; CLI_FLAGS is the one flag table (help, unknown-flag errors)
+│   ├── config-loader.ts        # Config loading (.seoauditrc / --config), loaded once and passed down; auditRunOptions
 │   ├── constants.ts            # Centralized configuration and thresholds
 │   ├── utils.ts                # Shared utility functions
 │   ├── analyzers/               # 89 analyzer modules total; tree below is representative

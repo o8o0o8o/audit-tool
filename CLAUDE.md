@@ -36,11 +36,11 @@ Full file tree and design notes live in `docs/architecture.md`. **Read the match
 
 ### start.ts
 
-Entry point that spawns the audit process as a child process. Handles process crashes by automatically restarting with `--proceed` flag to resume from saved progress.
+Entry point that spawns the audit process as a child process. Restarts it with `--proceed` only after a crash (exit 1, a signal, out of memory); a finished run, bad arguments or config (exit 2), a failed `--ci` gate (exit 3), a `--sites` batch (exit 4 when a site failed) and an interrupt (Ctrl-C, exit 130; resume it by hand with `--proceed`) are not restarted (`lib/exit-codes.ts`).
 
 ### robots.ts
 
-CLI entry/runner (~620 lines): one `audit()` function dispatching the sub-commands (`--sites`, `--validate-config`, `--generate-ci`, `--init-config`, comparison, `--repo`, history) and the main pipeline. Re-exports `SEOData` (which lives in `lib/seo-data.ts`) for programmatic use.
+CLI entry/runner (~620 lines): one `audit()` function dispatching the sub-commands (`--sites`, `--validate-config`, `--generate-ci`, `--init-config`, comparison, `--repo`, history) and the main pipeline. Argument errors stop the run before any sub-command; the config is loaded once and the main audit, every `--sites` site and both comparison sites get their `SEOData` options from `auditRunOptions` (`lib/config-loader.ts`), so `--passive`, `--profile`, `--lead` and the config always reach them. Re-exports `SEOData` (which lives in `lib/seo-data.ts`) for programmatic use.
 
 ### lib/seo-data.ts
 
@@ -90,7 +90,7 @@ Checkpoint persistence and restoration:
 
 ### lib/args-parser.ts
 
-Centralized CLI argument parsing. ~40 flags total — see `lib/args-parser.ts` (and `completions.sh`) for the full set; the README usage section is the canonical user-facing list. Common ones:
+Centralized CLI argument parsing. Every flag is listed once in `CLI_FLAGS` (name, value hint, one-line help); `--help` is generated from it, an unknown flag or a value flag without its value is an error with a "did you mean" hint, and `tests/cli-options.test.ts` checks that each parsed flag is in the table, `completions.sh` and the README flag table. Common ones:
 
 - `--origin=<url>` - Target website
 - `--page=<url>` - single-page audit: loads only that page (and its same-site redirect target). robots.txt and the sitemap are read only to say whether it is blocked or listed; domain probes, site text files, sitemap structure findings and the cross-page / link-graph checks (`MULTI_PAGE_VALIDATORS` in `lib/orchestrators/single-page.ts`) are skipped. Writes to `audit-results/`, no history entry; metadata records `singlePage` and both reports label the run. The web form's **Single page** scan choice runs it (`page` workflow input)
@@ -99,7 +99,7 @@ Centralized CLI argument parsing. ~40 flags total — see `lib/args-parser.ts` (
 - `--perf` - Enable performance metrics
 - `--save-html` - Save HTML snapshots
 - `--screenshots` - Capture page screenshots
-- `--concurrency=<n>` - Parallel crawling (1-20, default: 5)
+- `--concurrency=<n>` - Parallel crawling (1-20, default: 5). A typed value wins, then a `--preset` on the command line, then `crawl.concurrency` in the config file, then a config preset (`resolveConcurrency`), always capped by `calculateSafeConcurrency`; a lead scan stays at 3. `start.ts` forwards it only when typed
 - `--verify` - Phase 3 live verification (see Phase 3 above). A re-fetch the site refuses (401/403/429/999) or answers with a bot challenge is never evidence: the finding stays unverified (`blocked`), never confirmed or refuted. A re-fetch that answers an error status (5xx, or 404/410: the page is gone) leaves page-level findings unverified (`unreachable`)
 - `--llm` - run all optional LLM passes (section narrative, emergent-bug findings, source-repo reasoning, finding-revalidation; also Phase 4 competitor discovery + content-plan synthesis)
 - `--content-research` - Phase 4 competitive content research (opt-in; see Phase 4 below). Competitor pages that answer non-2xx or a bot challenge are skipped; apex and `www.` are one competitor, and the audited site is never its own competitor
@@ -575,7 +575,7 @@ viewport: { width: 414, height: 896 } // Mobile viewport
 
 ### Automatic Restart
 
-If the process crashes, `start.ts` automatically restarts with `--proceed` to resume from the last checkpoint.
+If the process crashes (exit 1, a signal, out of memory), `start.ts` restarts it with `--proceed` to resume from the last checkpoint, up to 3 times. Exit 0 (done), 2 (bad arguments or config), 3 (`--ci` score below the threshold), 4 (a `--sites` site failed) and 130 (an interrupt, Ctrl-C; resume it by hand with `--proceed`) end the run; a `--sites` batch is never restarted (`lib/exit-codes.ts`).
 
 ### Retry Logic
 

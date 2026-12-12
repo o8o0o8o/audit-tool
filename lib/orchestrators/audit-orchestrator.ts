@@ -839,6 +839,7 @@ class AuditOrchestrator {
     /** `sitemapUrlsBeyondLimit`: sitemap URLs `--limit` cut before the crawl, probed with the rest. */
     /** `sitemapMembership`: every URL the sitemap lists, including those --exclude, --limit or the page cap left out of `sitemapUrls`; used to decide whether a page is "in the sitemap". */
     /** `singlePage`: one page was crawled; skip the checks that compare pages or read the link graph. */
+    /** `config`: the config the CLI loaded once, so `--config=<path>` reaches these checks too. */
     /** `sampledCrawl`: only part of the site was crawled (lead scan, sitemap URLs left out by a page cap / `--limit`, queued URLs the crawl stopped before loading, or a resume that lost the link frontier); no orphan claims. */
     options: {
       probeUncrawledSitemapUrls?: boolean;
@@ -846,10 +847,12 @@ class AuditOrchestrator {
       sitemapMembership?: string[];
       singlePage?: boolean;
       sampledCrawl?: boolean;
+      /** The config the CLI loaded (`--config` or `.seoauditrc`); absent → loaded from the working folder. */
+      config?: Record<string, unknown>;
     } = {},
   ) {
     // Load analysis config for analyzers that support configurable thresholds
-    const config = loadConfig();
+    const config = (options.config ?? loadConfig()) as ReturnType<typeof loadConfig>;
     const analysisConfig = config.analysis ?? {};
     // Captured from the broken-pagination validator below; combined with
     // soft-404 pages into the defective-page set the caller suppresses from

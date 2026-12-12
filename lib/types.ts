@@ -1865,6 +1865,8 @@ export interface SEODataOptions {
   publicProfile?: boolean;
   /** Base folder for the run (default `audit-results`; lead scans use `lead-results`). */
   resultsBase?: string;
+  /** The config loaded once by the CLI (`--config=<path>` or `.seoauditrc`); absent → loaded from the working folder. */
+  config?: Record<string, unknown>;
 }
 
 // ─── History Types ──────────────────────────────────────────────────────────

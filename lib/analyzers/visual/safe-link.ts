@@ -60,3 +60,16 @@ export function collectSameSiteLinks(): LinkCandidate[] {
   }
   return out;
 }
+
+/**
+ * Runs in the page (pass it to `page.evaluate`): clicks the link `collectSameSiteLinks` marked with
+ * `index`, first setting `window[marker]` so a soft navigation can be told from a reload. Returns the
+ * link's address, or null when the link is gone.
+ */
+export function clickPickedLink({ index, marker }: { index: number; marker: string }): string | null {
+  const a = document.querySelector<HTMLAnchorElement>(`[data-audit-link="${index}"]`);
+  if (!a) return null;
+  (window as unknown as Record<string, unknown>)[marker] = 1;
+  a.click();
+  return a.href;
+}

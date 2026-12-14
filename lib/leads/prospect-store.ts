@@ -46,7 +46,7 @@ export interface ProspectStore {
   update(updates: RowUpdate[]): UpdateResult;
   flush(): Promise<void>;
   /** May this domain be scanned (the platform's scan guard; the CSV store checks do_not_contact rows)? */
-  guard(domain: string): Promise<GuardAnswer>;
+  guard(domain: string, rows?: CompanyRecord[]): Promise<GuardAnswer>;
 }
 
 const GUARD_TIMEOUT_MS = 15_000;
@@ -57,12 +57,12 @@ const GUARD_TIMEOUT_MS = 15_000;
  * (no row of its domain do_not_contact), and the store's scan guard must allow the domain.
  */
 export async function mayContact(store: ProspectStore, website: string): Promise<GuardAnswer> {
-  const row = actionable(store.records()).find((r) => r[KEY_COLUMN] === website);
-  if (!row) {
-    const listed = store.records().some((r) => r[KEY_COLUMN] === website);
+  const rows = store.records();
+  if (!actionable(rows).some((r) => r[KEY_COLUMN] === website)) {
+    const listed = rows.some((r) => r[KEY_COLUMN] === website);
     return { allowed: false, reason: listed ? 'do_not_contact' : 'no longer in the prospect list' };
   }
-  return store.guard(domainOf(website));
+  return store.guard(domainOf(website), rows);
 }
 
 /**
@@ -112,9 +112,9 @@ export class CsvProspectStore implements ProspectStore {
    * The CSV's do_not_contact rows and, when the platform is configured, its guard too: a domain
    * marked do_not_contact or suppressed there is refused even though the CSV does not say so.
    */
-  async guard(domain: string): Promise<GuardAnswer> {
+  async guard(domain: string, rows: CompanyRecord[] = this.records()): Promise<GuardAnswer> {
     // Any row of the domain counts: a second spelling of the website must not get past the mark.
-    if (rowsOfDomain(this.records(), domain).some(isDoNotContact)) return { allowed: false, reason: 'do_not_contact' };
+    if (rowsOfDomain(rows, domain).some(isDoNotContact)) return { allowed: false, reason: 'do_not_contact' };
     if (!apiConfigured(this.env)) return { allowed: true };
     return askPlatformGuard(this.env.AUDIT_API_URL!, this.env.AUDIT_API_KEY!, domain, this.fetchImpl);
   }

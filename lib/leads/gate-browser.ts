@@ -12,7 +12,7 @@ import { installNamePolyfill } from './fingerprint';
 import { isEmptyStub } from '../analyzers/analytics/gtm-container-analyzer';
 import { decodeGa4Events, type TagRequest } from '../analyzers/analytics/tag-runtime-analyzer';
 import { analyticsConsentDenied, brandSiblingHosts } from '../analyzers/site-checks/tag-behavior-probe';
-import { collectSameSiteLinks, pickSafeLink } from '../analyzers/visual/safe-link';
+import { collectSameSiteLinks, pickSafeLink, clickPickedLink } from '../analyzers/visual/safe-link';
 import type { FirstVisit, GateBrowser, TagSession, UnnamedControl, UnnamedControlsResult } from './truth-gate';
 
 /** Words on a consent prompt's buttons, in the languages of the prospect list. */
@@ -611,15 +611,7 @@ export class PlaywrightGateBrowser implements GateBrowser {
       // A header or navigation link first, and never one that signs out, fills a cart or deletes.
       const pick = pickSafeLink(await page.evaluate(collectSameSiteLinks).catch(() => []));
       const to = pick
-        ? await page
-            .evaluate((index: number) => {
-              const a = document.querySelector<HTMLAnchorElement>(`[data-audit-link="${index}"]`);
-              if (!a) return null;
-              (window as unknown as Record<string, unknown>).__leadGateMarker = 1;
-              a.click();
-              return a.href;
-            }, pick.index)
-            .catch(() => null)
+        ? await page.evaluate(clickPickedLink, { index: pick.index, marker: '__leadGateMarker' }).catch(() => null)
         : null;
       if (to) {
         await page.waitForTimeout(5000);

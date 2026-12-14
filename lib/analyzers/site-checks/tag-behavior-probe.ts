@@ -21,7 +21,7 @@ import {
   duplicatePageViews,
   type TagRequest,
 } from '../analytics/tag-runtime-analyzer';
-import { collectSameSiteLinks, pickSafeLink } from '../visual/safe-link';
+import { collectSameSiteLinks, pickSafeLink, clickPickedLink } from '../visual/safe-link';
 import { orgDomain, type SiteCheckResult, type SiteProbeResult } from './site-checks-types';
 
 interface ProbeRequest {
@@ -210,13 +210,7 @@ export class TagBehaviorProbe {
       // A header or navigation link first, and never one that signs out, fills a cart or deletes.
       const pick = spaApp ? pickSafeLink(await page.evaluate(collectSameSiteLinks, undefined)) : null;
       const target = pick
-        ? await page.evaluate((index: number) => {
-            const a = document.querySelector<HTMLAnchorElement>(`[data-audit-link="${index}"]`);
-            if (!a) return null;
-            (window as unknown as Record<string, unknown>).__seoAuditMarker = 1;
-            a.click();
-            return a.href;
-          }, pick.index)
+        ? await page.evaluate(clickPickedLink, { index: pick.index, marker: '__seoAuditMarker' })
         : null;
       if (!target) {
         checks.push({

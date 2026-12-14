@@ -309,6 +309,27 @@ void describe('leads csv store', () => {
     });
   });
 
+  void it('mayContact reads the prospect CSV once', async () => {
+    class CountingStore extends CsvProspectStore {
+      reads = 0;
+      records() {
+        this.reads++;
+        return super.records();
+      }
+    }
+    const file = tempCsv(['company,website,stage', 'A,a.example,scanned', 'B,b.example,do_not_contact', ''].join('\n'));
+    for (const [website, allowed] of [
+      ['a.example', true],
+      ['b.example', false],
+    ] as const) {
+      const store = new CountingStore(file, {});
+      assert.equal((await mayContact(store, website)).allowed, allowed);
+      assert.equal(store.reads, 1, website);
+    }
+    const broken = new CsvProspectStore(tempCsv('company,website,stage\nA,"a.example,scanned\n'), {});
+    await assert.rejects(mayContact(broken, 'a.example'), /never closed/);
+  });
+
   void it('mayContact also asks the platform guard, and a suppression there refuses the contact', async () => {
     const file = tempCsv(['company,website,stage', 'A,a.example,scanned', ''].join('\n'));
     const asked: string[] = [];

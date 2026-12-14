@@ -1,7 +1,13 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
-import { collectSameSiteLinks, pickSafeLink, unsafeLink, type LinkCandidate } from '../lib/analyzers/visual/safe-link';
+import {
+  clickPickedLink,
+  collectSameSiteLinks,
+  pickSafeLink,
+  unsafeLink,
+  type LinkCandidate,
+} from '../lib/analyzers/visual/safe-link';
 
 const link = (index: number, href: string, text: string, inNav = false): LinkCandidate => ({
   index,
@@ -80,6 +86,31 @@ void describe('choosing a link to click on a prospect site', () => {
       const pick = pickSafeLink(links);
       assert.equal(pick?.href, 'https://site.test/about');
       assert.equal(await page.getAttribute(`[data-audit-link="${pick!.index}"]`, 'href'), '/about');
+    } finally {
+      await browser.close();
+    }
+  });
+
+  void it('clickPickedLink', async () => {
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      await page.route('**/*', (route) =>
+        route.fulfill({
+          contentType: 'text/html',
+          body: `<html><body><nav><a href="/about">About</a></nav>
+            <script>document.querySelector('a').addEventListener('click', (e) => e.preventDefault());</script>
+          </body></html>`,
+        }),
+      );
+      await page.goto('https://site.test/');
+      const pick = pickSafeLink(await page.evaluate(collectSameSiteLinks));
+      assert.equal(
+        await page.evaluate(clickPickedLink, { index: pick!.index, marker: '__testMarker' }),
+        'https://site.test/about',
+      );
+      assert.equal(await page.evaluate(() => (window as unknown as Record<string, unknown>).__testMarker), 1);
+      assert.equal(await page.evaluate(clickPickedLink, { index: 99, marker: '__testMarker' }), null);
     } finally {
       await browser.close();
     }

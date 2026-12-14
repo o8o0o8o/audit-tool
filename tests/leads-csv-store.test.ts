@@ -180,6 +180,13 @@ void describe('leads csv store', () => {
     assert.equal(after[1].stage, 'do_not_contact');
   });
 
+  void it('parsed rows match the header length', () => {
+    const table = parseTable(['company,website,stage', 'A,a.example,sent', '', 'B,b.example,', ''].join('\n'));
+    assert.deepEqual(table.rows[1], []);
+    for (const row of table.rows.filter((r) => r.length)) assert.equal(row.length, table.header.length);
+    assert.throws(() => parseTable(['company,website,stage', 'A,a.example', ''].join('\n')), /has 2 cells, the header 3/);
+  });
+
   void it('refuses to read or write a file whose quotes or cell counts do not add up', () => {
     const open = ['company,website,stage', 'A,a.example,"selected', 'B,b.example,do_not_contact', ''].join('\n');
     assert.throws(() => parseTable(open), /never closed/);

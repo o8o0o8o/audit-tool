@@ -26,7 +26,7 @@ export type CompanyRecord = Record<string, string>;
 
 export interface CompaniesTable {
   header: string[];
-  /** Data rows, each padded to the header length; a blank line of the file is an empty array. */
+  /** Data rows, each exactly the header length (a row of any other length is refused); a blank line of the file is an empty array. */
   rows: string[][];
   eol: '\n' | '\r\n';
   /** The file started with a byte-order mark; it is written back. */
@@ -125,9 +125,7 @@ export function parseTable(text: string, source = 'CSV'): CompaniesTable {
     if (r.length !== header.length && problems.length < 5) {
       problems.push(`line ${parsed.lines[i + 1]} has ${r.length} cells, the header ${header.length}`);
     }
-    const padded = r.slice();
-    while (padded.length < header.length) padded.push('');
-    return padded;
+    return r.slice();
   });
   if (problems.length) {
     throw new Error(

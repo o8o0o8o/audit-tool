@@ -19,11 +19,11 @@ import {
   DO_NOT_CONTACT,
   KEY_COLUMN,
   actionable,
+  companyDomainOf,
   domainOf,
   doNotContactDomains,
   isDoNotContact,
   readCompanies,
-  rowsOfDomain,
   writeCompanies,
   type CompanyRecord,
   type RowUpdate,
@@ -52,9 +52,10 @@ export interface ProspectStore {
 const GUARD_TIMEOUT_MS = 15_000;
 
 /**
- * Asked right before any request to a prospect's site (fingerprint, scan, gate, re-check): the row is
- * read again (a long batch may have started before someone marked it), it must still be actionable
- * (no row of its domain do_not_contact), and the store's scan guard must allow the domain.
+ * Asked right before any request to a prospect's site (fingerprint, scan, gate, re-check): the row must
+ * still be actionable (no row of its company domain do_not_contact) and the store's scan guard must
+ * allow the domain. The CSV store reads the file again; the API store's rows are those cached at
+ * `load()`, so a platform mark made during a batch is caught by `guard()`, which asks every time.
  */
 export async function mayContact(store: ProspectStore, website: string): Promise<GuardAnswer> {
   const rows = store.records();
@@ -113,8 +114,8 @@ export class CsvProspectStore implements ProspectStore {
    * marked do_not_contact or suppressed there is refused even though the CSV does not say so.
    */
   async guard(domain: string, rows: CompanyRecord[] = this.records()): Promise<GuardAnswer> {
-    // Any row of the domain counts: a second spelling of the website must not get past the mark.
-    if (rowsOfDomain(rows, domain).some(isDoNotContact)) return { allowed: false, reason: 'do_not_contact' };
+    // Any row of the company counts: another spelling or a subdomain must not get past the mark.
+    if (doNotContactDomains(rows).has(companyDomainOf(domain))) return { allowed: false, reason: 'do_not_contact' };
     if (!apiConfigured(this.env)) return { allowed: true };
     return askPlatformGuard(this.env.AUDIT_API_URL!, this.env.AUDIT_API_KEY!, domain, this.fetchImpl);
   }
@@ -162,7 +163,7 @@ export const DEFAULT_PENDING_FILE = path.join(LEAD_RESULTS_DIR, 'pending-prospec
  */
 function writable(record: CompanyRecord, marks: boolean, blocked: ReadonlySet<string>): boolean {
   if (isDoNotContact(record)) return false;
-  return marks || !blocked.has(domainOf(record[KEY_COLUMN] ?? ''));
+  return marks || !blocked.has(companyDomainOf(record[KEY_COLUMN] ?? ''));
 }
 
 export class ApiProspectStore implements ProspectStore {
@@ -226,7 +227,7 @@ export class ApiProspectStore implements ProspectStore {
         try {
           await this.call('PATCH', `/api/v1/prospects/${t.id}`, { values: u.values });
           Object.assign(t.record, u.values);
-          if (marks) blocked.add(domainOf(t.record[KEY_COLUMN] ?? ''));
+          if (marks) blocked.add(companyDomainOf(t.record[KEY_COLUMN] ?? ''));
         } catch (error) {
           if (error instanceof ApiError && error.rejected) {
             console.warn(`Saved update for ${u.website} was refused by the platform and is dropped: ${error.message}`);
@@ -293,7 +294,7 @@ export class ApiProspectStore implements ProspectStore {
         // Never changed, like the CSV store: neither the marked row nor another row of its domain.
         if (!writable(t.record, marks, blocked)) continue;
         written++;
-        if (marks) blocked.add(domainOf(t.record[KEY_COLUMN] ?? ''));
+        if (marks) blocked.add(companyDomainOf(t.record[KEY_COLUMN] ?? ''));
         Object.assign(t.record, u.values);
         const pending: PendingUpdate = { website: u.website, values: { ...u.values } };
         this.chain = this.chain.then(async () => {

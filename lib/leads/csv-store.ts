@@ -15,6 +15,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { orgDomain } from '../analyzers/site-checks/site-checks-types';
 
 export const DEFAULT_COMPANIES_CSV = 'docs/gtm/companies.csv';
 export const KEY_COLUMN = 'website';
@@ -165,6 +166,12 @@ export function domainOf(website: string): string {
     .replace(/^www\./, '');
 }
 
+/**
+ * `https://shop.Example.co.uk/` → `example.co.uk`: the company a do_not_contact mark belongs to, as
+ * the platform's registrable domain (a built-in rule, so it may group more hosts, never fewer).
+ */
+export const companyDomainOf = (website: string): string => orgDomain(domainOf(website));
+
 /** `example.com` → `https://example.com`; a value that already has a scheme is kept. */
 export function originOf(website: string): string {
   const trimmed = website.trim();
@@ -174,12 +181,12 @@ export function originOf(website: string): string {
 export const isDoNotContact = (record: CompanyRecord): boolean => record.stage?.trim() === DO_NOT_CONTACT;
 
 /**
- * Domains with at least one row marked do_not_contact. The mark belongs to the company, not to the
- * row: a second row for the same domain (another spelling of the website) is off limits too.
+ * Company domains with at least one row marked do_not_contact. The mark belongs to the company, not
+ * to the row: another row of it (another spelling of the website, a subdomain) is off limits too.
  */
 export function doNotContactDomains(records: CompanyRecord[]): Set<string> {
   const out = new Set<string>();
-  for (const r of records) if (r[KEY_COLUMN]?.trim() && isDoNotContact(r)) out.add(domainOf(r[KEY_COLUMN]));
+  for (const r of records) if (r[KEY_COLUMN]?.trim() && isDoNotContact(r)) out.add(companyDomainOf(r[KEY_COLUMN]));
   return out;
 }
 
@@ -195,12 +202,12 @@ export function rowsOfDomain(records: CompanyRecord[], domain: string): CompanyR
  */
 export function actionable(records: CompanyRecord[]): CompanyRecord[] {
   const blocked = doNotContactDomains(records);
-  return records.filter((r) => r[KEY_COLUMN]?.trim() && !blocked.has(domainOf(r[KEY_COLUMN])));
+  return records.filter((r) => r[KEY_COLUMN]?.trim() && !blocked.has(companyDomainOf(r[KEY_COLUMN])));
 }
 
 /**
  * The row a one-domain command (`approve`, `mark`, `disclosed`…) acts on: the first row of the
- * domain, refused when any row of the domain is marked do-not-contact. With `allowDoNotContact`
+ * domain, refused when any row of its company domain is marked do-not-contact. With `allowDoNotContact`
  * (for the mark itself) a partly marked domain is returned, with its first row not yet marked.
  */
 export function findProspect(
@@ -213,7 +220,7 @@ export function findProspect(
   if (!rows.length) return { error: `No row for ${domain}` };
   const unmarked = rows.find((r) => !isDoNotContact(r));
   if (opts.allowDoNotContact && unmarked) return { record: unmarked, rows };
-  if (rows.some(isDoNotContact))
+  if (doNotContactDomains(records).has(companyDomainOf(domain)))
     return { error: `${domainOf(domain)} is marked do_not_contact; nothing is done for it.` };
   return { record: rows[0]!, rows };
 }
@@ -240,7 +247,7 @@ export function applyUpdates(
   let stageIndex = header.indexOf('stage');
   const missing: string[] = [];
   const refused: string[] = [];
-  const domainOfRow = (r: string[]) => domainOf(r[keyIndex] ?? '');
+  const domainOfRow = (r: string[]) => companyDomainOf(r[keyIndex] ?? '');
   const isMarked = (r: string[]) => stageIndex >= 0 && r[stageIndex]?.trim() === DO_NOT_CONTACT;
   const blocked = new Set(rows.filter((r) => r[keyIndex]?.trim() && isMarked(r)).map(domainOfRow));
 

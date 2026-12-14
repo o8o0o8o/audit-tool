@@ -28,12 +28,16 @@ const prospect = (over: Partial<Row> = {}): Row =>
 
 /**
  * A Db stand-in: selects of whole rows and the update return queued results; inserts are recorded.
- * The do_not_contact sibling lookup (a select of `{ id }`) answers `markedSibling`.
+ * The do_not_contact sibling lookup (a select of `{ id }`) answers `markedSibling`; a transaction
+ * runs on the same stand-in and the domain locks (`execute`) are counted.
  */
 function fakeDb(selects: Row[][], updated: Row[], markedSibling = false) {
   const inserts: unknown[] = [];
   const wheres: unknown[] = [];
-  const db = {
+  const locks: unknown[] = [];
+  const db: Record<string, unknown> = {
+    transaction: (fn: (tx: unknown) => Promise<unknown>) => fn(db),
+    execute: async (q: unknown) => void locks.push(q),
     select: (fields?: unknown) => ({
       from: () => ({
         where: (): unknown =>
@@ -52,7 +56,7 @@ function fakeDb(selects: Row[][], updated: Row[], markedSibling = false) {
     }),
     insert: () => ({ values: async (v: unknown) => void inserts.push(v) }),
   };
-  return { db: db as unknown as Db, inserts, wheres };
+  return { db: db as unknown as Db, inserts, wheres, locks };
 }
 
 /** Column names a where condition refers to. */
@@ -114,6 +118,7 @@ void test('another prospect of the same domain is do_not_contact: refused unless
     (e: unknown) => e instanceof CoreError && e.code === 'do_not_contact',
   );
   assert.equal(refused.wheres.length, 0, 'no update was attempted');
+  assert.equal(refused.locks.length, 1, 'the domain was locked before the sibling check');
   const marking = fakeDb([[row]], [{ ...row, stage: 'do_not_contact', doNotContact: true }], true);
   const view = await patchProspect(marking.db, internalPrincipal(), row.id, { stage: 'do_not_contact' });
   assert.equal(view.do_not_contact, true);

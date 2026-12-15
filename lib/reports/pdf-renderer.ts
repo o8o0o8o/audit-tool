@@ -12,7 +12,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { chromium } from 'playwright';
+import { chromium, type Browser } from 'playwright';
 import { marked } from 'marked';
 
 export interface PdfRenderOptions {
@@ -547,8 +547,9 @@ export async function renderMarkdownToPdf(
   // silently lose the report.
   let lastError: unknown;
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const browser = await chromium.launch();
+    let browser: Browser | undefined;
     try {
+      browser = await chromium.launch();
       const context = await browser.newContext();
       const page = await context.newPage();
       await page.goto(`file://${path.resolve(htmlPath)}`, { waitUntil: 'networkidle' });
@@ -562,7 +563,7 @@ export async function renderMarkdownToPdf(
     } catch (e: unknown) {
       lastError = e;
     } finally {
-      await browser.close();
+      await browser?.close();
     }
   }
   throw lastError;
@@ -578,8 +579,9 @@ export async function renderHtmlFileToPdf(htmlPath: string, outputPath: string, 
   let lastError: unknown;
   // Retried once, like renderMarkdownToPdf: a launch can fail while the crawler's browser closes.
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const browser = await chromium.launch();
+    let browser: Browser | undefined;
     try {
+      browser = await chromium.launch();
       const page = await (await browser.newContext()).newPage();
       await page.goto(`file://${path.resolve(htmlPath)}`, { waitUntil: 'load' });
       const label = footerLabel ?? (await page.title());
@@ -595,7 +597,7 @@ export async function renderHtmlFileToPdf(htmlPath: string, outputPath: string, 
     } catch (e: unknown) {
       lastError = e;
     } finally {
-      await browser.close();
+      await browser?.close();
     }
   }
   throw lastError;

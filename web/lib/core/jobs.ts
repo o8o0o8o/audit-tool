@@ -23,7 +23,7 @@ export const PDF_SOURCES = {
   report_print_pdf: { md: 'report_print_html', pdf: 'report_print_pdf', file: 'audit-report.print.html' },
 } as const;
 export type PdfKind = keyof typeof PDF_SOURCES;
-export const PdfKindSchema = z.enum(['pdf', 'verified_pdf', 'content_research_pdf', 'teaser_pdf', 'report_print_pdf']);
+export const PdfKindSchema = z.enum(Object.keys(PDF_SOURCES) as [PdfKind, ...PdfKind[]]);
 
 export async function requestPdf(
   db: Db,

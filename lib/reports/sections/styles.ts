@@ -2464,6 +2464,13 @@ function getStyles() {
               /* How scores are calculated is screen help, not part of the client PDF */
               .score-rules, .score-rules-link { display: none !important; }
 
+              /* The print palette keeps --gray-800/900 dark for headings, so boxes painted with them need paper colours */
+              .sev-pill.active, .fix-example, .report-nav a .nav-label, .selection-bar, .copy-toast, .category-tooltip, .notification-toast {
+                  background: #f5f5f5 !important;
+                  color: #000 !important;
+                  border-color: #ccc !important;
+              }
+
               body {
                   background: #fff !important;
                   color: #000 !important;

@@ -5,6 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parse } from 'node-html-parser';
 import { renderNoPresetHtml } from './fixtures/report-fixture/make-golden';
+import { getIssuesDetail } from '../lib/reports/sections/issues-detail';
+import type { ReportSectionData } from '../lib/types';
 
 const PDF_PANELS = ['executive-summary', 'performance', 'charts', 'content-insights'];
 
@@ -25,6 +27,17 @@ function printCss(html: string): string {
   }
   return blocks.join('\n');
 }
+
+/** The page's `<style>` text with every `@media print` block cut out. */
+function screenCss(html: string): string {
+  const css = [...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map((m) => m[1]).join('\n');
+  return printCss(css).split('\n').reduce((rest, block) => rest.replace(block, ''), css);
+}
+
+const DARK_BOX_SELECTORS = [
+  '.sev-pill.active', '.fix-example', '.report-nav a .nav-label', '.selection-bar',
+  '.copy-toast', '.category-tooltip', '.notification-toast',
+];
 
 /** CSS rules as [selector, body] pairs; nested at-rules are not expected inside print blocks. */
 function rules(css: string): Array<[string, string]> {
@@ -277,5 +290,47 @@ void describe('report print (Report PDF)', () => {
   void it('print has no pdf-skip duplicate', () => {
     assert.doesNotMatch(html, /pdf-skip/);
     assert.doesNotMatch(printScript(html), /skipped/);
+  });
+
+  void it('print gives dark-background rules a light background', () => {
+    const print = printCss(html);
+    const override = rules(print).find(([sel]) => {
+      const list = sel.split(',').map((s) => s.trim());
+      return DARK_BOX_SELECTORS.every((s) => list.includes(s));
+    });
+    assert.ok(override, 'no print rule covers every dark-background selector');
+    assert.match(override[1], /background:\s*#f5f5f5/);
+    assert.match(override[1], /color:\s*#000/);
+
+    assert.match(print, /--gray-800: #262626/);
+    assert.match(print, /--gray-900: #111/);
+    const screen = rules(screenCss(html));
+    assert.ok(screen.every(([sel]) => !sel.includes('.fix-example')), 'screen CSS styles .fix-example');
+    for (const sel of ['.sev-pill.active', '.selection-bar', '.copy-toast', '.category-tooltip', '.notification-toast']) {
+      const rule = screen.find(([s]) => s === sel);
+      assert.ok(rule, `no screen rule for ${sel}`);
+      assert.match(rule[1], /background:\s*var\(--gray-(800|900)\)/, `${sel} screen background changed`);
+    }
+
+    const section: ReportSectionData = {
+      jsonData: { analysis: { details: { 'SSL certificate is invalid': { severity: 'critical', count: 1, examples: ['https://a.example/'] } } } },
+      pages: [],
+      pageData: {} as ReportSectionData['pageData'],
+    };
+    const example = parse(getIssuesDetail(section))
+      .querySelectorAll('details')
+      .find((d) => d.querySelector('summary')?.text === 'Code example');
+    assert.ok(example, 'no code example rendered');
+    assert.strictEqual(example.querySelector('pre')?.getAttribute('class'), 'fix-example');
+  });
+
+  void it('print prep has no score-rules special case', () => {
+    const script = printScript(html);
+    assert.ok(!script.includes("el.id === 'score-rules'"), 'print prep still skips score-rules');
+    assert.ok(script.includes("if (el.tagName !== 'DETAILS' || el.open) return;"));
+    assert.ok(
+      rules(printCss(html)).some(([sel, body]) => sel.split(',').map((s) => s.trim()).includes('.score-rules') && /display:\s*none/.test(body)),
+      'print CSS no longer hides .score-rules',
+    );
   });
 });

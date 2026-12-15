@@ -2155,7 +2155,7 @@ ${noScore ? '' : `        'Security Score': {
           // Unfold kept panels first: charts in a folded section have no size until shown.
           keptPanels.forEach(function(panel) {
               [panel].concat(Array.from(panel.querySelectorAll('details'))).forEach(function(el) {
-                  if (el.tagName !== 'DETAILS' || el.open || el.id === 'score-rules') return;
+                  if (el.tagName !== 'DETAILS' || el.open) return;
                   _printState.details.push(el);
                   el.setAttribute('open', '');
               });

@@ -55,9 +55,9 @@ const host = (id: string, css: string, html: string) =>
 /** Sticky header and the phone menu, which the app does with React, done here with plain DOM. */
 const SHELL_SCRIPT = `<script>(function(){
 var h=document.getElementById('fr-site-header');if(!h||!h.shadowRoot)return;var r=h.shadowRoot,header=r.querySelector('.header');
-function pad(){if(!header)return;var px=header.offsetHeight+'px';document.body.style.paddingTop=px;document.documentElement.style.setProperty('--fr-site-header-h',px)}
+function pad(){if(!header||matchMedia('print').matches)return;var px=header.offsetHeight+'px';document.body.style.paddingTop=px;document.documentElement.style.setProperty('--fr-site-header-h',px)}
 function sticky(){if(header)header.classList.toggle('is-sticky',window.scrollY>0)}
-addEventListener('scroll',sticky,{passive:true});addEventListener('resize',pad);pad();sticky();
+addEventListener('scroll',sticky,{passive:true});addEventListener('resize',pad);addEventListener('afterprint',pad);pad();sticky();
 var b=r.querySelector('.hamburger'),n=r.querySelector('.header__nav');
 if(b&&n)b.addEventListener('click',function(){var o=!n.classList.contains('is-open');n.classList.toggle('is-open',o);b.classList.toggle('is-active',o);b.setAttribute('aria-expanded',String(o));document.body.style.overflow=o?'hidden':''});
 })()</script>`;
@@ -66,7 +66,10 @@ if(b&&n)b.addEventListener('click',function(){var o=!n.classList.contains('is-op
 const REPORT_TWEAKS =
   '.fr-header-bar .fr-wordmark,footer:has(.fr-footer-inner){display:none!important}.fr-header-bar{justify-content:flex-end}' +
   // The report's sticky parts stop below the site's fixed header.
-  '.section-tabs{top:var(--fr-site-header-h,0px)!important}html{scroll-padding-top:calc(var(--fr-site-header-h,0px) + 64px)}';
+  '.section-tabs{top:var(--fr-site-header-h,0px)!important}html{scroll-padding-top:calc(var(--fr-site-header-h,0px) + 64px)}' +
+  // Print is the report alone: the inline padding pad() sets on resize must not survive it.
+  '@media print{#fr-site-header,#fr-site-footer{display:none!important}body{padding-top:0!important}' +
+  ':root{--fr-site-header-h:0px!important}html{scroll-padding-top:0!important}.section-tabs{top:0!important}}';
 
 export function wrapReport(report: string, shell: Shell, baseHref: string): string {
   const head = `<base href="${baseHref}"><style>${shell.fontFaces}\n${REPORT_TWEAKS}</style>`;

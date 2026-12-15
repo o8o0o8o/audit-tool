@@ -2136,6 +2136,18 @@ ${noScore ? '' : `        'Security Score': {
       const PDF_PANELS = ['executive-summary', 'performance', 'charts', 'content-insights'];
       let _printState = null;
 
+      // Nested kept panels can return the same element twice; each is changed and recorded once.
+      function forEachInPanels(panels, selector, fn) {
+          var seen = [];
+          panels.forEach(function(panel) {
+              panel.querySelectorAll(selector).forEach(function(el) {
+                  if (seen.indexOf(el) !== -1) return;
+                  seen.push(el);
+                  fn(el);
+              });
+          });
+      }
+
       function _prepareForPrint() {
           if (_printState) return; // prevent double-preparation
           _printState = { collapsed: [], hiddenExamples: [], tableRows: [], paginationEls: [], canvasImages: [], details: [], breaks: [] };
@@ -2164,7 +2176,7 @@ ${noScore ? '' : `        'Security Score': {
           // Canvas is blank in a PDF: print each chart as an image; a canvas Chart.js never drew on is left out.
           keptPanels.forEach(function(panel) {
               panel.querySelectorAll('canvas').forEach(function(canvas) {
-                  var chart = (typeof Chart !== 'undefined' && typeof Chart.getChart === 'function') ? Chart.getChart(canvas) : null;
+                  var chart = typeof Chart !== 'undefined' ? Chart.getChart(canvas) : null;
                   if (!chart) return;
                   try { chart.resize(); chart.update('none'); } catch (e) { /* ignore */ }
                   if (!canvas.width || !canvas.height) return;
@@ -2185,18 +2197,18 @@ ${noScore ? '' : `        'Security Score': {
           });
 
           // 2. Expand all collapsed sections
-          document.querySelectorAll('.section-content.collapsed').forEach(el => {
+          forEachInPanels(keptPanels, '.section-content.collapsed', el => {
               _printState.collapsed.push({ el: el, type: 'content' });
               el.classList.remove('collapsed');
               el.style.maxHeight = 'none';
           });
-          document.querySelectorAll('.section-toggle.collapsed').forEach(el => {
+          forEachInPanels(keptPanels, '.section-toggle.collapsed', el => {
               el.classList.remove('collapsed');
               _printState.collapsed.push({ el: el, type: 'toggle' });
           });
 
           // 3. Show all hidden issue examples
-          document.querySelectorAll('[id^="issue-more-"]').forEach(el => {
+          forEachInPanels(keptPanels, '[id^="issue-more-"]', el => {
               if (el.style.display === 'none' || !el.style.display) {
                   _printState.hiddenExamples.push({ el: el, prev: el.style.display });
                   el.style.display = 'block';
@@ -2204,13 +2216,13 @@ ${noScore ? '' : `        'Security Score': {
           });
 
           // 4. Show all table rows (remove pagination)
-          document.querySelectorAll('tr[style*="display: none"], tr[style*="display:none"]').forEach(el => {
+          forEachInPanels(keptPanels, 'tr[style*="display: none"], tr[style*="display:none"]', el => {
               _printState.tableRows.push({ el: el, prev: el.style.display });
               el.style.display = '';
           });
 
           // 5. Hide pagination controls, "show more" buttons, and interactive elements
-          document.querySelectorAll('.issue-toggle-btn, .pagination-controls, .table-pagination, .show-more-btn').forEach(el => {
+          forEachInPanels(keptPanels, '.issue-toggle-btn, .pagination-controls, .table-pagination, .show-more-btn', el => {
               _printState.paginationEls.push({ el: el, prev: el.style.display });
               el.style.display = 'none';
           });

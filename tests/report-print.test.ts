@@ -73,7 +73,13 @@ function fakeDetails(calls: Calls, canvases: FakeCanvas[] = []) {
   };
 }
 
-function fakePanel(id: string, canvases: FakeCanvas[], inner: ReturnType<typeof fakeDetails>[] = [], text = '') {
+function fakePanel(
+  id: string,
+  canvases: FakeCanvas[],
+  inner: ReturnType<typeof fakeDetails>[] = [],
+  text = '',
+  found: Record<string, unknown[]> = {},
+) {
   const classes = new Set<string>();
   return {
     tagName: 'DETAILS',
@@ -83,7 +89,17 @@ function fakePanel(id: string, canvases: FakeCanvas[], inner: ReturnType<typeof 
     classList: { add: (c: string) => classes.add(c), remove: (c: string) => classes.delete(c), contains: (c: string) => classes.has(c) },
     setAttribute() {},
     removeAttribute() {},
-    querySelectorAll: (sel: string) => (sel === 'details' ? inner : sel === 'canvas' ? canvases.concat(inner.flatMap((d) => d.querySelectorAll('canvas'))) : []),
+    querySelectorAll: (sel: string) =>
+      sel === 'details' ? inner : sel === 'canvas' ? canvases.concat(inner.flatMap((d) => d.querySelectorAll('canvas'))) : (found[sel] ?? []),
+  };
+}
+
+/** An element whose class list and inline display the print script toggles. */
+function fakeEl(classes: string[], display = '') {
+  const set = new Set(classes);
+  return {
+    style: { display, maxHeight: '' },
+    classList: { add: (c: string) => set.add(c), remove: (c: string) => set.delete(c), contains: (c: string) => set.has(c) },
   };
 }
 
@@ -100,7 +116,7 @@ function printScript(page: string): string {
 }
 
 /** The page's print script (`_prepareForPrint` / `_restoreAfterPrint`) run against fake panels. */
-function runPrintScript(page: string, panels: ReturnType<typeof fakePanel>[], Chart?: unknown) {
+function runPrintScript(page: string, panels: ReturnType<typeof fakePanel>[], Chart?: unknown, documentQueries: string[] = []) {
   const listeners: Record<string, () => void> = {};
   const noop = { add() {}, remove() {} };
   const context: Record<string, unknown> = {
@@ -108,7 +124,10 @@ function runPrintScript(page: string, panels: ReturnType<typeof fakePanel>[], Ch
     document: {
       body: { classList: noop },
       querySelector: () => null,
-      querySelectorAll: (sel: string) => (sel === '.report-panel' ? panels : []),
+      querySelectorAll: (sel: string) => {
+        documentQueries.push(sel);
+        return sel === '.report-panel' ? panels : [];
+      },
       createElement: () => ({ style: {}, className: '' }),
     },
   };
@@ -194,13 +213,52 @@ void describe('report print (Report PDF)', () => {
     run.restore();
     assert.strictEqual(folded.open, false);
 
-    for (const Chart of [undefined, {}]) {
-      const none: Array<{ className: string }> = [];
-      const kept = [fakePanel('executive-summary', [fakeCanvas(none)]), fakePanel('charts', [fakeCanvas(none)])];
-      assert.doesNotThrow(() => runPrintScript(html, kept, Chart).print());
-      assert.strictEqual(none.length, 0);
-      assert.ok(kept[1].classList.contains('pdf-page-break'), 'print preparation stopped before page breaks');
-    }
+    const none: Array<{ className: string }> = [];
+    const kept = [fakePanel('executive-summary', [fakeCanvas(none)]), fakePanel('charts', [fakeCanvas(none)])];
+    assert.doesNotThrow(() => runPrintScript(html, kept).print());
+    assert.strictEqual(none.length, 0);
+    assert.ok(kept[1].classList.contains('pdf-page-break'), 'print preparation stopped before page breaks');
+  });
+
+  void it('print expands only kept panels', () => {
+    const CONTENT = '.section-content.collapsed';
+    const ROWS = 'tr[style*="display: none"], tr[style*="display:none"]';
+    const PAGER = '.issue-toggle-btn, .pagination-controls, .table-pagination, .show-more-btn';
+    const elements = () => ({ content: fakeEl(['section-content', 'collapsed']), row: fakeEl([], 'none'), pager: fakeEl(['pagination-controls']) });
+    const kept = elements();
+    const other = elements();
+    const shared = fakeEl(['section-content', 'collapsed']);
+    const sharedRow = fakeEl([], 'none');
+    const found = (els: ReturnType<typeof elements>, extra: unknown[] = [], extraRows: unknown[] = []) => ({
+      [CONTENT]: [els.content, ...extra],
+      [ROWS]: [els.row, ...extraRows],
+      [PAGER]: [els.pager],
+    });
+    const panels = [
+      fakePanel('performance', [], [], '', found(kept, [shared], [sharedRow])),
+      fakePanel('charts', [], [], '', { [CONTENT]: [shared], [ROWS]: [sharedRow] }),
+      fakePanel('pages-table', [], [], '', found(other)),
+    ];
+    const documentQueries: string[] = [];
+    const run = runPrintScript(html, panels, undefined, documentQueries);
+    run.print();
+    assert.deepStrictEqual(documentQueries, ['.report-panel']);
+    assert.strictEqual(kept.content.classList.contains('collapsed'), false);
+    assert.strictEqual(kept.row.style.display, '');
+    assert.strictEqual(kept.pager.style.display, 'none');
+    assert.strictEqual(shared.classList.contains('collapsed'), false);
+    assert.strictEqual(sharedRow.style.display, '');
+    assert.strictEqual(other.content.classList.contains('collapsed'), true);
+    assert.strictEqual(other.row.style.display, 'none');
+    assert.strictEqual(other.pager.style.display, '');
+    run.restore();
+    assert.strictEqual(kept.content.classList.contains('collapsed'), true);
+    assert.strictEqual(kept.content.style.maxHeight, '');
+    assert.strictEqual(kept.row.style.display, 'none');
+    assert.strictEqual(kept.pager.style.display, '');
+    assert.strictEqual(shared.classList.contains('collapsed'), true);
+    assert.strictEqual(shared.style.maxHeight, '');
+    assert.strictEqual(sharedRow.style.display, 'none');
   });
 
   void it('page break before every kept panel except the first, also without executive-summary', () => {

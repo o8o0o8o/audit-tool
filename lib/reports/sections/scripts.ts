@@ -2138,18 +2138,18 @@ ${noScore ? '' : `        'Security Score': {
 
       function _prepareForPrint() {
           if (_printState) return; // prevent double-preparation
-          _printState = { collapsed: [], hiddenExamples: [], tableRows: [], paginationEls: [], canvasImages: [], details: [], skipped: [] };
+          _printState = { collapsed: [], hiddenExamples: [], tableRows: [], paginationEls: [], canvasImages: [], details: [], breaks: [] };
 
           document.body.classList.add('pdf-mode');
 
-          var keptPanels = [];
-          document.querySelectorAll('.report-panel').forEach(function(panel) {
-              if (PDF_PANELS.indexOf(panel.dataset.panel) === -1) {
-                  panel.classList.add('pdf-skip');
-                  _printState.skipped.push(panel);
-              } else {
-                  keptPanels.push(panel);
-              }
+          var keptPanels = Array.from(document.querySelectorAll('.report-panel'))
+              .filter(function(panel) { return PDF_PANELS.indexOf(panel.dataset.panel) !== -1; })
+              .sort(function(a, b) { return PDF_PANELS.indexOf(a.dataset.panel) - PDF_PANELS.indexOf(b.dataset.panel); });
+
+          // Break before every kept panel but the first, so page 1 is never empty.
+          keptPanels.slice(1).forEach(function(panel) {
+              panel.classList.add('pdf-page-break');
+              _printState.breaks.push(panel);
           });
 
           // Unfold kept panels first: charts in a folded section have no size until shown.
@@ -2161,17 +2161,16 @@ ${noScore ? '' : `        'Security Score': {
               });
           });
 
-          // Canvas is blank in a PDF: print each drawn chart as an image, skip empty ones.
+          // Canvas is blank in a PDF: print each chart as an image; a canvas Chart.js never drew on is left out.
           keptPanels.forEach(function(panel) {
               panel.querySelectorAll('canvas').forEach(function(canvas) {
-                  var chart = window.Chart && Chart.getChart ? Chart.getChart(canvas) : null;
-                  if (chart) {
-                      try { chart.resize(); chart.update('none'); } catch (e) { /* ignore */ }
-                  }
+                  var chart = (typeof Chart !== 'undefined' && typeof Chart.getChart === 'function') ? Chart.getChart(canvas) : null;
+                  if (!chart) return;
+                  try { chart.resize(); chart.update('none'); } catch (e) { /* ignore */ }
                   if (!canvas.width || !canvas.height) return;
                   try {
                       var img = document.createElement('img');
-                      img.src = chart ? chart.toBase64Image('image/png', 1.0) : canvas.toDataURL('image/png', 1.0);
+                      img.src = chart.toBase64Image('image/png', 1.0);
                       img.style.width = '100%';
                       img.style.height = 'auto';
                       img.style.maxHeight = canvas.style.height || '300px';
@@ -2265,8 +2264,8 @@ ${noScore ? '' : `        'Security Score': {
               el.removeAttribute('open');
           });
 
-          _printState.skipped.forEach(function(panel) {
-              panel.classList.remove('pdf-skip');
+          _printState.breaks.forEach(function(panel) {
+              panel.classList.remove('pdf-page-break');
           });
 
           _printState = null;

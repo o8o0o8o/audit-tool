@@ -2473,8 +2473,7 @@ function getStyles() {
               }
 
               /* The PDF holds four panels, in this order whatever the screen order */
-              .report-panel:not([data-panel="executive-summary"]):not([data-panel="performance"]):not([data-panel="charts"]):not([data-panel="content-insights"]),
-              .report-panel.pdf-skip {
+              .report-panel:not([data-panel="executive-summary"]):not([data-panel="performance"]):not([data-panel="charts"]):not([data-panel="content-insights"]) {
                   display: none !important;
               }
               .report-panel[data-panel="executive-summary"] { order: 1; }
@@ -2482,10 +2481,9 @@ function getStyles() {
               .report-panel[data-panel="charts"] { order: 3; }
               .report-panel[data-panel="content-insights"] { order: 4; }
               .container > footer { order: 5; }
-              .report-panel[data-panel="performance"],
-              .report-panel[data-panel="charts"],
-              .report-panel[data-panel="content-insights"] {
+              .report-panel.pdf-page-break {
                   page-break-before: always;
+                  break-before: page;
               }
 
               /* Hide all interactive / navigation elements */

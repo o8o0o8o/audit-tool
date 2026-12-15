@@ -1,6 +1,7 @@
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert';
 import vm from 'node:vm';
+import { parse } from 'node-html-parser';
 import { renderNoPresetHtml } from './fixtures/report-fixture/make-golden';
 
 const PDF_PANELS = ['executive-summary', 'performance', 'charts', 'content-insights'];
@@ -50,6 +51,70 @@ function assertPanelOrder(css: string): void {
   );
 }
 
+type Calls = string[];
+
+interface FakeCanvas {
+  width: number;
+  height: number;
+  style: Record<string, string>;
+  parentNode: { insertBefore: (img: { className: string }) => void };
+}
+
+/** A `<details>` stand-in that records when it is opened. */
+function fakeDetails(calls: Calls, canvases: FakeCanvas[] = []) {
+  return {
+    tagName: 'DETAILS',
+    open: false,
+    setAttribute(name: string) { if (name === 'open') { this.open = true; calls.push('open'); } },
+    removeAttribute(name: string) { if (name === 'open') this.open = false; },
+    querySelectorAll: (sel: string) => (sel === 'canvas' ? canvases : []),
+  };
+}
+
+function fakePanel(id: string, canvases: FakeCanvas[], inner: ReturnType<typeof fakeDetails>[] = [], text = '') {
+  const classes = new Set<string>();
+  return {
+    tagName: 'DETAILS',
+    open: true,
+    text,
+    dataset: { panel: id },
+    classList: { add: (c: string) => classes.add(c), remove: (c: string) => classes.delete(c), contains: (c: string) => classes.has(c) },
+    setAttribute() {},
+    removeAttribute() {},
+    querySelectorAll: (sel: string) => (sel === 'details' ? inner : sel === 'canvas' ? canvases.concat(inner.flatMap((d) => d.querySelectorAll('canvas'))) : []),
+  };
+}
+
+function fakeCanvas(images: Array<{ className: string }>): FakeCanvas {
+  return { width: 300, height: 150, style: {}, parentNode: { insertBefore: (img) => images.push(img) } };
+}
+
+/** The page's print script source, from `const PDF_PANELS` up to `saveToPDF`. */
+function printScript(page: string): string {
+  const start = page.indexOf('const PDF_PANELS = [');
+  const end = page.indexOf('function saveToPDF()', start);
+  assert.ok(start !== -1 && end !== -1, 'no print script');
+  return page.slice(start, end);
+}
+
+/** The page's print script (`_prepareForPrint` / `_restoreAfterPrint`) run against fake panels. */
+function runPrintScript(page: string, panels: ReturnType<typeof fakePanel>[], Chart?: unknown) {
+  const listeners: Record<string, () => void> = {};
+  const noop = { add() {}, remove() {} };
+  const context: Record<string, unknown> = {
+    window: { addEventListener: (type: string, fn: () => void) => { listeners[type] = fn; } },
+    document: {
+      body: { classList: noop },
+      querySelector: () => null,
+      querySelectorAll: (sel: string) => (sel === '.report-panel' ? panels : []),
+      createElement: () => ({ style: {}, className: '' }),
+    },
+  };
+  if (Chart !== undefined) context.Chart = Chart;
+  vm.runInNewContext(printScript(page), context);
+  return { print: () => listeners.beforeprint(), restore: () => listeners.afterprint() };
+}
+
 void describe('report print (Report PDF)', () => {
   let html: string;
   let variant: string;
@@ -62,7 +127,6 @@ void describe('report print (Report PDF)', () => {
     const rule = hideRule(printCss(html));
     assert.ok(rule, 'no print rule hides the other panels');
     assert.deepStrictEqual([...rule.matchAll(/data-panel="([^"]+)"/g)].map((m) => m[1]), PDF_PANELS);
-    assert.match(rule, /\.report-panel\.pdf-skip/);
     const list = html.match(/const PDF_PANELS = \[([^\]]*)\]/);
     assert.ok(list, 'print script has no PDF_PANELS');
     assert.deepStrictEqual(list[1].split(',').map((s) => s.trim().replace(/'/g, '')), PDF_PANELS);
@@ -79,7 +143,7 @@ void describe('report print (Report PDF)', () => {
     const breaks = rules(css)
       .filter(([, body]) => /page-break-before:\s*always/.test(body))
       .flatMap(([sel]) => sel.split(',').map((s) => s.trim()));
-    assert.deepStrictEqual(breaks, PDF_PANELS.slice(1).map((id) => `.report-panel[data-panel="${id}"]`));
+    assert.deepStrictEqual(breaks, ['.report-panel.pdf-page-break']);
   });
 
   void it('missing sections print without error', () => {
@@ -91,7 +155,7 @@ void describe('report print (Report PDF)', () => {
     assert.deepStrictEqual([...(hideRule(css) ?? '').matchAll(/data-panel="([^"]+)"/g)].map((m) => m[1]), PDF_PANELS);
     assertPanelOrder(css);
     assert.match(variant, /const PDF_PANELS = \[/);
-    assert.match(variant, /document\.querySelectorAll\('\.report-panel'\)\.forEach/);
+    assert.match(variant, /Array\.from\(document\.querySelectorAll\('\.report-panel'\)\)/);
   });
 
   void it('charts are skipped when Chart.js did not load, so the print script still runs', () => {
@@ -102,5 +166,59 @@ void describe('report print (Report PDF)', () => {
     const document = new Proxy({}, { get: (_t, key) => { touched.push(String(key)); throw new Error('document used'); } });
     assert.doesNotThrow(() => vm.runInNewContext(html.slice(start, end + '\n      })();'.length), { document }));
     assert.deepStrictEqual(touched, []);
+  });
+
+  void it('print converts only canvases with a chart', () => {
+    const calls: Calls = [];
+    const images: Array<{ className: string }> = [];
+    const charted = fakeCanvas(images);
+    const undrawn = fakeCanvas(images);
+    const folded = fakeDetails(calls, [charted]);
+    const panels = [fakePanel('charts', [undrawn], [folded])];
+    const chart = {
+      resize: () => calls.push('resize'),
+      update: (mode: string) => calls.push(`update:${mode}`),
+      toBase64Image: () => { calls.push('toBase64Image'); return 'data:image/png;base64,'; },
+    };
+    const run = runPrintScript(html, panels, { getChart: (c: FakeCanvas) => (c === charted ? chart : undefined) });
+    run.print();
+    assert.deepStrictEqual(images.map((i) => i.className), ['pdf-chart-img']);
+    assert.deepStrictEqual(calls, ['open', 'resize', 'update:none', 'toBase64Image']);
+    run.restore();
+    assert.strictEqual(folded.open, false);
+
+    for (const Chart of [undefined, {}]) {
+      const none: Array<{ className: string }> = [];
+      const kept = [fakePanel('executive-summary', [fakeCanvas(none)]), fakePanel('charts', [fakeCanvas(none)])];
+      assert.doesNotThrow(() => runPrintScript(html, kept, Chart).print());
+      assert.strictEqual(none.length, 0);
+      assert.ok(kept[1].classList.contains('pdf-page-break'), 'print preparation stopped before page breaks');
+    }
+  });
+
+  void it('page break before every kept panel except the first, also without executive-summary', () => {
+    const page = renderNoPresetHtml({ sections: ['content-insights', 'charts', 'pages-table'] });
+    assert.doesNotMatch(page, /<details class="report-panel"[^>]*data-panel="executive-summary"/);
+    assert.ok(
+      rules(printCss(page)).every(([sel, body]) => !(/data-panel/.test(sel) && /page-break-before|break-before/.test(body))),
+      'print CSS breaks on a fixed panel',
+    );
+    const panels = parse(page)
+      .querySelectorAll('.report-panel')
+      .map((el) => fakePanel(el.getAttribute('data-panel') ?? '', [], [], el.text.trim()));
+    const byId = (id: string) => panels.find((p) => p.dataset.panel === id)!;
+    const run = runPrintScript(page, panels);
+    run.print();
+    assert.strictEqual(byId('charts').classList.contains('pdf-page-break'), false);
+    assert.ok(byId('charts').text.length > 0, 'first printed panel is empty');
+    assert.strictEqual(byId('content-insights').classList.contains('pdf-page-break'), true);
+    assert.strictEqual(byId('pages-table').classList.contains('pdf-page-break'), false);
+    run.restore();
+    assert.ok(panels.every((p) => !p.classList.contains('pdf-page-break')), 'page-break classes left after print');
+  });
+
+  void it('print has no pdf-skip duplicate', () => {
+    assert.doesNotMatch(html, /pdf-skip/);
+    assert.doesNotMatch(printScript(html), /skipped/);
   });
 });

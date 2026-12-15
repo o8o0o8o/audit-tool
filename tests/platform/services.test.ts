@@ -121,6 +121,7 @@ void test(
     assert.equal(reportTokenAudit(tok.slice(0, -3) + 'abc', SECRET, now), null);
     assert.equal(reportTokenAudit(tok, 'another-secret-another-secret-123', now), null);
     assert.match(REPORT_HEADERS['Content-Security-Policy'], /^sandbox/);
+    assert.match(REPORT_HEADERS['Content-Security-Policy'], /allow-downloads allow-modals/);
     assert.equal(REPORT_HEADERS['Referrer-Policy'], 'no-referrer');
     await t.db
       .insert(artifacts)

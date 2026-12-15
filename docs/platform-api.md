@@ -984,7 +984,7 @@ There is one way to open a report or a file, whoever asks:
 
 - `/r/{token}/report.html` and `/r/{token}/a/{artifact}`. The token is signed and names one audit and an expiry (1 h). The renderer emits relative links (`a/{artifact}`), which resolve under the same prefix, so screenshots need no cookie.
 - The app makes the token after checking the caller: the internal run page (cookie), `/scan/{audit_id}` (public audits only), `get_report_url` (API key), and `/internal/audits/{id}/a/{artifact}`, which checks the cookie and redirects to a fresh token address.
-- The route keeps today's sandbox header (`Content-Security-Policy: sandbox …`, as in `web/app/view/[runId]/[...path]/route.ts`): a report contains text the audited site controls, and it must never run with the app's origin or the internal cookie. Because the token is in the path, the sandbox does not get in the way of loading images.
+- The route keeps today's sandbox header (`Content-Security-Policy: sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals`, never `allow-same-origin`; `allow-downloads` lets the report's CSV/Markdown exports save files and `allow-modals` lets Report PDF open the print dialog): a report contains text the audited site controls, and it must never run with the app's origin or the internal cookie. Because the token is in the path, the sandbox does not get in the way of loading images.
 - It also sends `Referrer-Policy: no-referrer`, so the token never reaches the audited site through a link in the report.
 
 ## 8. Changes needed in the audit tool

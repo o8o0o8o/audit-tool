@@ -921,6 +921,8 @@ ${noScore ? '' : `        'Security Score': {
 
       // Initialize Charts
       (function initCharts() {
+          // Chart.js comes from a CDN; when it does not load, the rest of the script (print, filters) must still run.
+          if (typeof Chart === 'undefined') return;
           // Use pre-calculated chart data instead of full jsonData
           const chartData = ${safeJsonStringify(chartData)};
           const summary = chartData.summary;
@@ -2130,74 +2132,88 @@ ${noScore ? '' : `        'Security Score': {
           if (tableManager) tableManager.render();
       }
 
-      // Save to PDF function — expand all content and convert charts before printing
+      // The PDF holds these panels only, in this order (print CSS sets the order and hides the rest).
+      const PDF_PANELS = ['executive-summary', 'performance', 'charts', 'content-insights'];
       let _printState = null;
 
       function _prepareForPrint() {
           if (_printState) return; // prevent double-preparation
-          _printState = { collapsed: [], hiddenExamples: [], tableRows: [], paginationEls: [], canvasImages: [], details: [] };
+          _printState = { collapsed: [], hiddenExamples: [], tableRows: [], paginationEls: [], canvasImages: [], details: [], breaks: [] };
 
-          // Add PDF mode class for dedicated styling
           document.body.classList.add('pdf-mode');
 
-          // 0. Unfold every section first: charts in a folded section have no size until shown.
-          document.querySelectorAll('details:not([open])').forEach(el => {
-              _printState.details.push(el);
-              el.setAttribute('open', '');
-          });
-          if (window.Chart && Chart.instances) {
-              Object.values(Chart.instances).forEach(function(c) {
-                  try { c.resize(); c.update('none'); } catch (e) { /* ignore */ }
-              });
-          }
+          var keptPanels = Array.from(document.querySelectorAll('.report-panel'))
+              .filter(function(panel) { return PDF_PANELS.indexOf(panel.dataset.panel) !== -1; })
+              .sort(function(a, b) { return PDF_PANELS.indexOf(a.dataset.panel) - PDF_PANELS.indexOf(b.dataset.panel); });
 
-          // 1. Convert all canvas charts to static images (canvas is blank in PDF)
-          document.querySelectorAll('.chart-container canvas, .chart-card canvas').forEach(canvas => {
-              try {
-                  var img = document.createElement('img');
-                  img.src = canvas.toDataURL('image/png', 1.0);
-                  img.style.width = '100%';
-                  img.style.height = 'auto';
-                  img.style.maxHeight = canvas.style.height || '300px';
-                  img.className = 'pdf-chart-img';
-                  canvas.style.display = 'none';
-                  canvas.parentNode.insertBefore(img, canvas.nextSibling);
-                  _printState.canvasImages.push({ canvas: canvas, img: img });
-              } catch (e) {
-                  // Canvas tainted or unavailable — skip silently
-              }
+          // Break before every kept panel but the first, so page 1 is never empty.
+          keptPanels.slice(1).forEach(function(panel) {
+              panel.classList.add('pdf-page-break');
+              _printState.breaks.push(panel);
+          });
+
+          // Unfold kept panels first: charts in a folded section have no size until shown.
+          keptPanels.forEach(function(panel) {
+              [panel].concat(Array.from(panel.querySelectorAll('details'))).forEach(function(el) {
+                  if (el.tagName !== 'DETAILS' || el.open) return;
+                  _printState.details.push(el);
+                  el.setAttribute('open', '');
+              });
+          });
+
+          // Canvas is blank in a PDF: print each chart as an image; a canvas Chart.js never drew on is left out.
+          keptPanels.forEach(function(panel) {
+              panel.querySelectorAll('canvas').forEach(function(canvas) {
+                  var chart = typeof Chart !== 'undefined' ? Chart.getChart(canvas) : null;
+                  if (!chart) return;
+                  try { chart.resize(); chart.update('none'); } catch (e) { /* ignore */ }
+                  if (!canvas.width || !canvas.height) return;
+                  try {
+                      var img = document.createElement('img');
+                      img.src = chart.toBase64Image('image/png', 1.0);
+                      img.style.width = '100%';
+                      img.style.height = 'auto';
+                      img.style.maxHeight = canvas.style.height || '300px';
+                      img.className = 'pdf-chart-img';
+                      canvas.style.display = 'none';
+                      canvas.parentNode.insertBefore(img, canvas.nextSibling);
+                      _printState.canvasImages.push({ canvas: canvas, img: img });
+                  } catch (e) {
+                      // Canvas tainted or unavailable — skip silently
+                  }
+              });
           });
 
           // 2. Expand all collapsed sections
-          document.querySelectorAll('.section-content.collapsed').forEach(el => {
+          keptPanels.forEach(p => p.querySelectorAll('.section-content.collapsed').forEach(el => {
               _printState.collapsed.push({ el: el, type: 'content' });
               el.classList.remove('collapsed');
               el.style.maxHeight = 'none';
-          });
-          document.querySelectorAll('.section-toggle.collapsed').forEach(el => {
+          }));
+          keptPanels.forEach(p => p.querySelectorAll('.section-toggle.collapsed').forEach(el => {
               el.classList.remove('collapsed');
               _printState.collapsed.push({ el: el, type: 'toggle' });
-          });
+          }));
 
           // 3. Show all hidden issue examples
-          document.querySelectorAll('[id^="issue-more-"]').forEach(el => {
+          keptPanels.forEach(p => p.querySelectorAll('[id^="issue-more-"]').forEach(el => {
               if (el.style.display === 'none' || !el.style.display) {
                   _printState.hiddenExamples.push({ el: el, prev: el.style.display });
                   el.style.display = 'block';
               }
-          });
+          }));
 
           // 4. Show all table rows (remove pagination)
-          document.querySelectorAll('tr[style*="display: none"], tr[style*="display:none"]').forEach(el => {
+          keptPanels.forEach(p => p.querySelectorAll('tr[style*="display: none"], tr[style*="display:none"]').forEach(el => {
               _printState.tableRows.push({ el: el, prev: el.style.display });
               el.style.display = '';
-          });
+          }));
 
           // 5. Hide pagination controls, "show more" buttons, and interactive elements
-          document.querySelectorAll('.issue-toggle-btn, .pagination-controls, .table-pagination, .show-more-btn').forEach(el => {
+          keptPanels.forEach(p => p.querySelectorAll('.issue-toggle-btn, .pagination-controls, .table-pagination, .show-more-btn').forEach(el => {
               _printState.paginationEls.push({ el: el, prev: el.style.display });
               el.style.display = 'none';
-          });
+          }));
 
           // 7. Set print date
           var footer = document.querySelector('footer');
@@ -2246,6 +2262,10 @@ ${noScore ? '' : `        'Security Score': {
           // Restore closed details
           _printState.details.forEach(function(el) {
               el.removeAttribute('open');
+          });
+
+          _printState.breaks.forEach(function(panel) {
+              panel.classList.remove('pdf-page-break');
           });
 
           _printState = null;

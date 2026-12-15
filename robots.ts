@@ -645,6 +645,18 @@ async function audit() {
       noScore: args.noScore === true,
     });
 
+    // The client PDF (summary, performance, charts, insights): only with --pdf.
+    const { pdfRequested } = await import('./lib/reports/pdf-policy');
+    if (pdfRequested()) {
+      try {
+        const { renderRunPdf } = await import('./scripts/render-pdf');
+        console.log(`📄 Report PDF: ${await renderRunPdf(seo.fileManager.resultsDir, 'report_print_pdf')}`);
+      } catch (e: unknown) {
+        console.log('⚠️  Report PDF failed:', (e as Error).message);
+        console.log(`   Print it again with: npx tsx scripts/render-pdf.ts ${seo.fileManager.resultsDir} --kind=report_print_pdf`);
+      }
+    }
+
     // Phase 2 — curated markdown + PDF report. Opt-out via --no-phase2.
     let phase2Succeeded = false;
     if (args.phase2 !== false) {

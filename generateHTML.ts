@@ -28,6 +28,8 @@ import type { SiteChecksData } from './lib/analyzers/site-checks/site-checks-typ
 import { getComparisonHeader, shortDomain } from './lib/reports/comparison-helpers';
 import { categorize, VISUAL_FINDING_MESSAGES } from './lib/phase2/categorize';
 import { auditTypeLabel, matchesChecks, type CheckName, type HtmlSectionId } from './lib/presets';
+import { buildPrintModel, type PrintSectionId, type Severity } from './lib/reports/print/print-model';
+import { renderPrintHtml } from './lib/reports/print/print-html';
 
 // Import section generators
 import {
@@ -531,6 +533,11 @@ function generateHTML(
   };
 
   const chosen = selection.sections;
+  // Sections the print report (the client PDF) holds; none ⇒ no print report.
+  const printSections =
+    isComparison || loadError
+      ? []
+      : (chosen ?? DEFAULT_BODY_ORDER).map((id) => PRINT_SECTION_OF[id]).filter((id): id is PrintSectionId => Boolean(id));
   // The UI Issues section exists only when the visual check ran and is in this report.
   const hidden = new Set<HtmlSectionId>(jsonData.visual === true ? [] : ['ui-issues']);
   const order = (chosen ? chosen.filter((id) => DEFAULT_BODY_ORDER.includes(id)) : DEFAULT_BODY_ORDER).filter(
@@ -761,6 +768,7 @@ function generateHTML(
           </div>
       </div>
 
+      ${printSections.length ? `<script>window.PRINT_REPORT = ${JSON.stringify(PRINT_REPORT_FILE)};</script>` : ''}
       ${getScripts({ ...sectionData, domainName: safeDomainName })}
       ${getPanelScript()}
   </body>
@@ -773,7 +781,43 @@ function generateHTML(
     console.error(`❌ Failed to write HTML report to ${htmlOutputPath}: ${(writeError as Error).message}`);
     throw writeError;
   }
+
+  // The client PDF's source: summary, performance, charts and insights on A4 (lib/reports/print/).
+  if (!isComparison && !loadError) {
+    const printPath = path.join(path.dirname(htmlOutputPath), PRINT_REPORT_FILE);
+    if (printSections.length) {
+      const started = new Date(String(timingInfo.startTime ?? ''));
+      const runDate = Number.isNaN(started.getTime()) ? generatedAt : started;
+      const model = buildPrintModel({
+        domain: safeDomainName,
+        auditType: withQuickScanLabel(auditTypeLabel(selection.preset), jsonData),
+        dateLabel: runDate.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }),
+        noScore: selection.noScore === true,
+        sections: printSections,
+        summary: summary as Record<string, unknown>,
+        details: reportDetails(jsonData as Record<string, unknown>) as Record<string, AnalysisDetail>,
+        counts: tableCounts as Record<Severity, number>,
+        pages: Object.values((rawPageData.pages ?? {}) as Record<string, PageInfo>),
+        cruxData: (jsonData as { cruxData?: unknown }).cruxData,
+        sitemapListed: sitemapCount.listed,
+      });
+      fs.writeFileSync(printPath, renderPrintHtml(model));
+    } else if (fs.existsSync(printPath)) {
+      fs.rmSync(printPath);
+    }
+  }
 }
+
+/** The print report written next to the HTML report; `--pdf` and the platform print it to a PDF. */
+export const PRINT_REPORT_FILE = 'audit-report.print.html';
+
+/** Report sections the print report holds, by the HTML report's section id. */
+const PRINT_SECTION_OF: Partial<Record<HtmlSectionId, PrintSectionId>> = {
+  'executive-summary': 'summary',
+  performance: 'performance',
+  charts: 'charts',
+  'content-insights': 'insights',
+};
 
 export { generateHTML };
 // CLI entry point

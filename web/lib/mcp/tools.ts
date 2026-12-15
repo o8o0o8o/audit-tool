@@ -440,10 +440,10 @@ export function buildMcpServer(d: McpDeps): McpServer {
     {
       title: 'Request a PDF',
       description:
-        "Queues a PDF of a finished audit's report (needs audits:pdf). ready when it exists already; joins a job already queued for the same audit and kind; pdf.ready webhook when done.",
+        "Queues a PDF of a finished audit's report (needs audits:pdf). report_print_pdf is the client PDF (summary, performance, charts, insights; audits run since it shipped); pdf is the curated audit report. ready when it exists already; joins a job already queued for the same audit and kind; pdf.ready webhook when done.",
       inputSchema: {
         audit_id: z.string(),
-        kind: z.enum(['pdf', 'verified_pdf', 'content_research_pdf', 'teaser_pdf']),
+        kind: z.enum(['pdf', 'verified_pdf', 'content_research_pdf', 'teaser_pdf', 'report_print_pdf']),
       },
     },
     wrap(async (a) => {

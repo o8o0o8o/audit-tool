@@ -567,3 +567,36 @@ export async function renderMarkdownToPdf(
   }
   throw lastError;
 }
+
+/**
+ * Prints a finished HTML page (the print report, `audit-report.print.html`) to a PDF. The page sets
+ * its own size and margins (`@page`); the footer carries `footerLabel` (default: the page's title)
+ * and page numbers.
+ */
+export async function renderHtmlFileToPdf(htmlPath: string, outputPath: string, footerLabel?: string): Promise<string> {
+  const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  let lastError: unknown;
+  // Retried once, like renderMarkdownToPdf: a launch can fail while the crawler's browser closes.
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const browser = await chromium.launch();
+    try {
+      const page = await (await browser.newContext()).newPage();
+      await page.goto(`file://${path.resolve(htmlPath)}`, { waitUntil: 'load' });
+      const label = footerLabel ?? (await page.title());
+      await page.pdf({
+        path: outputPath,
+        preferCSSPageSize: true,
+        printBackground: true,
+        displayHeaderFooter: true,
+        headerTemplate: '<span></span>',
+        footerTemplate: `<div style="width:100%;font:7pt Helvetica,Arial,sans-serif;color:#999;padding:0 15mm;display:flex;justify-content:space-between"><span>${esc(label)}</span><span><span class="pageNumber"></span> / <span class="totalPages"></span></span></div>`,
+      });
+      return outputPath;
+    } catch (e: unknown) {
+      lastError = e;
+    } finally {
+      await browser.close();
+    }
+  }
+  throw lastError;
+}

@@ -14,15 +14,16 @@ import { findArtifactByKind } from './reports';
 import { randomToken, sha256Hex } from './tokens';
 import { artifactExpiry } from './worker';
 
-/** PDF kinds and the Markdown each is printed from. */
+/** PDF kinds and the source each is printed from (Markdown; the print report's HTML for report_print_pdf). */
 export const PDF_SOURCES = {
   pdf: { md: 'report_md', pdf: 'report_pdf', file: 'audit-report.md' },
   verified_pdf: { md: 'report_verified_md', pdf: 'report_verified_pdf', file: 'audit-report.verified.md' },
   content_research_pdf: { md: 'content_research_md', pdf: 'content_research_pdf', file: 'content-research-report.md' },
   teaser_pdf: { md: 'teaser_md', pdf: 'teaser_pdf', file: 'lead/teaser.md' },
+  report_print_pdf: { md: 'report_print_html', pdf: 'report_print_pdf', file: 'audit-report.print.html' },
 } as const;
 export type PdfKind = keyof typeof PDF_SOURCES;
-export const PdfKindSchema = z.enum(['pdf', 'verified_pdf', 'content_research_pdf', 'teaser_pdf']);
+export const PdfKindSchema = z.enum(['pdf', 'verified_pdf', 'content_research_pdf', 'teaser_pdf', 'report_print_pdf']);
 
 export async function requestPdf(
   db: Db,

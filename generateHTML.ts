@@ -69,6 +69,8 @@ export interface HtmlReportSelection {
    * When given, it replaces the history file on disk, for every kind of audit; this audit is added last.
    */
   history?: ReportHistoryEntry[];
+  /** False: link no print report (the platform audit stored none); Report PDF then prints the dashboard. */
+  printReport?: boolean;
 }
 
 /** One earlier audit, as the platform passes it to the renderer. */
@@ -768,7 +770,7 @@ function generateHTML(
           </div>
       </div>
 
-      ${printSections.length ? `<script>window.PRINT_REPORT = ${JSON.stringify(PRINT_REPORT_FILE)};</script>` : ''}
+      ${printSections.length && selection.printReport !== false ? `<script>window.PRINT_REPORT = ${JSON.stringify(PRINT_REPORT_FILE)};</script>` : ''}
       ${getScripts({ ...sectionData, domainName: safeDomainName })}
       ${getPanelScript()}
   </body>

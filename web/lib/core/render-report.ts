@@ -15,9 +15,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
-import { and, asc, desc, eq, inArray, lt, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, lt, ne, sql } from 'drizzle-orm';
 import type { Db } from '../../db/client';
-import { auditDocuments, auditRunData, audits, pages, scores } from '../../db/schema';
+import { artifacts, auditDocuments, auditRunData, audits, pages, scores } from '../../db/schema';
 import type { FileStore } from '../platform/types';
 import { repoRootFrom } from '../platform/local/dispatcher';
 import { auditToolAvailable, ensureScored, hashSources, scoringVersion } from './rescore';
@@ -138,6 +138,39 @@ export async function auditHistory(db: Db, audit: AuditRow): Promise<HistoryEntr
   });
 }
 
+/** Whether the audit stores its print report, which the rendered report's Report PDF opens. */
+export async function hasPrintReport(db: Db, auditId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: artifacts.id })
+    .from(artifacts)
+    .where(and(eq(artifacts.auditId, auditId), eq(artifacts.kind, 'report_print_html'), isNull(artifacts.deletedAt)))
+    .limit(1);
+  return Boolean(row);
+}
+
+export function renderCacheKey(auditId: string, version: string, history: number, stale: number, printReport: boolean): string {
+  return `renders/${auditId}/${version}-h${history}-s${stale}-p${printReport ? 1 : 0}.html`;
+}
+
+export function renderScriptArgs(
+  root: string,
+  files: { runDir: string; out: string; historyFile: string },
+  options: { preset?: string | null; sections?: string[] },
+  printReport: boolean,
+): string[] {
+  return [
+    '--import',
+    pathToFileURL(path.join(root, 'node_modules', 'tsx', 'dist', 'loader.mjs')).href,
+    path.join(root, 'scripts', 'render-report.ts'),
+    `--run=${files.runDir}`,
+    `--out=${files.out}`,
+    `--history=${files.historyFile}`,
+    ...(options.preset ? [`--preset=${options.preset}`] : []),
+    ...(options.sections?.length ? [`--sections=${options.sections.join(',')}`] : []),
+    ...(printReport ? [] : ['--no-print-report']),
+  ];
+}
+
 const inflight = new Map<string, Promise<string | null>>();
 
 /**
@@ -160,12 +193,13 @@ export async function renderReportHtml(db: Db, files: FileStore, auditId: string
   await ensureScored(db, files, [audit.id, ...earlier]);
   const history = await auditHistory(db, audit);
   const stale = history.filter((h) => !h.scoredWithCurrentRules).length;
-  const key = `renders/${auditId}/${rendererVersion(root)}-h${history.length}-s${stale}.html`;
+  const printReport = await hasPrintReport(db, auditId);
+  const key = renderCacheKey(auditId, rendererVersion(root), history.length, stale, printReport);
   const cached = await files.get(key);
   if (cached) return new Response(cached.body).text();
   const running = inflight.get(key);
   if (running) return running;
-  const job = render(db, files, audit, key, root, history).finally(() => inflight.delete(key));
+  const job = render(db, files, audit, key, root, history, printReport).finally(() => inflight.delete(key));
   inflight.set(key, job);
   return job;
 }
@@ -273,6 +307,7 @@ async function render(
   cacheKey: string,
   root: string,
   history: HistoryEntry[],
+  printReport: boolean,
 ): Promise<string | null> {
   const tmp = mkdtempSync(path.join(os.tmpdir(), 'render-'));
   try {
@@ -283,16 +318,7 @@ async function render(
     const out = path.join(tmp, 'report.html');
     const historyFile = path.join(tmp, 'history.json');
     writeFileSync(historyFile, JSON.stringify(history));
-    const args = [
-      '--import',
-      pathToFileURL(path.join(root, 'node_modules', 'tsx', 'dist', 'loader.mjs')).href,
-      path.join(root, 'scripts', 'render-report.ts'),
-      `--run=${runDir}`,
-      `--out=${out}`,
-      `--history=${historyFile}`,
-      ...(options.preset ? [`--preset=${options.preset}`] : []),
-      ...(options.sections?.length ? [`--sections=${options.sections.join(',')}`] : []),
-    ];
+    const args = renderScriptArgs(root, { runDir, out, historyFile }, options, printReport);
     // cwd: the scratch folder, so the renderer reads no history file of its own.
     await new Promise<void>((resolve, reject) =>
       execFile(process.execPath, args, { cwd: tmp, timeout: 120_000, maxBuffer: 20 * 1024 * 1024 }, (err, _so, se) =>

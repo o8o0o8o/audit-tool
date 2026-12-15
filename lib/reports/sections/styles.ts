@@ -2455,7 +2455,7 @@ function getStyles() {
                   font-size: 11px !important;
               }
 
-              .section, .card, header, footer, .export-section, .table-container,
+              .section, .card, header, footer, .table-container,
               .executive-summary, .info-section, .ui-card, .stat {
                   background: #fff !important;
                   background-image: none !important;
@@ -2468,11 +2468,28 @@ function getStyles() {
 
               .container {
                   max-width: 100% !important;
+                  display: flex !important;
+                  flex-direction: column !important;
+              }
+
+              /* The PDF holds four panels, in this order whatever the screen order */
+              .report-panel:not([data-panel="executive-summary"]):not([data-panel="performance"]):not([data-panel="charts"]):not([data-panel="content-insights"]),
+              .report-panel.pdf-skip {
+                  display: none !important;
+              }
+              .report-panel[data-panel="executive-summary"] { order: 1; }
+              .report-panel[data-panel="performance"] { order: 2; }
+              .report-panel[data-panel="charts"] { order: 3; }
+              .report-panel[data-panel="content-insights"] { order: 4; }
+              .container > footer { order: 5; }
+              .report-panel[data-panel="performance"],
+              .report-panel[data-panel="charts"],
+              .report-panel[data-panel="content-insights"] {
+                  page-break-before: always;
               }
 
               /* Hide all interactive / navigation elements */
               .export-btn,
-              .pdf-btn,
               .fr-btn,
               footer button,
               #issueFilterModal,
@@ -2481,7 +2498,6 @@ function getStyles() {
               .issue-toggle-btn,
               .pagination-controls,
               .table-pagination,
-              .section-toggle,
               .fab-container,
               .back-to-top,
               .report-nav,
@@ -2495,8 +2511,7 @@ function getStyles() {
               .reading-progress,
               .skip-link,
               .selection-bar,
-              th.sortable::after,
-              .export-section {
+              th.sortable::after {
                   display: none !important;
               }
 
@@ -2517,12 +2532,6 @@ function getStyles() {
               .severity-filter-bar,
               .row-chevron {
                   display: none !important;
-              }
-
-              /* Expand all details elements */
-              details[open] > summary ~ *,
-              details > *:not(summary) {
-                  display: block !important;
               }
 
               /* === Header === */
@@ -2703,32 +2712,32 @@ function getStyles() {
                  Keep: #(1) URL(2) Status(10) Title(11) Desc(12)
                        LCP(15) CLS(16) PageSize(18) Requests(19)
                        Canonical(20) H1(21) Score(45) WordCount(51) */
-              .table-container th,
-              .table-container td {
+              #panel-pages-table .table-container th,
+              #panel-pages-table .table-container td {
                   display: none !important;
               }
-              .table-container th:nth-child(1),  .table-container td:nth-child(1),
-              .table-container th:nth-child(2),  .table-container td:nth-child(2),
-              .table-container th:nth-child(10), .table-container td:nth-child(10),
-              .table-container th:nth-child(11), .table-container td:nth-child(11),
-              .table-container th:nth-child(12), .table-container td:nth-child(12),
-              .table-container th:nth-child(15), .table-container td:nth-child(15),
-              .table-container th:nth-child(16), .table-container td:nth-child(16),
-              .table-container th:nth-child(18), .table-container td:nth-child(18),
-              .table-container th:nth-child(19), .table-container td:nth-child(19),
-              .table-container th:nth-child(20), .table-container td:nth-child(20),
-              .table-container th:nth-child(21), .table-container td:nth-child(21),
-              .table-container th:nth-child(45), .table-container td:nth-child(45),
-              .table-container th:nth-child(51), .table-container td:nth-child(51) {
+              #panel-pages-table .table-container th:nth-child(1),  #panel-pages-table .table-container td:nth-child(1),
+              #panel-pages-table .table-container th:nth-child(2),  #panel-pages-table .table-container td:nth-child(2),
+              #panel-pages-table .table-container th:nth-child(10), #panel-pages-table .table-container td:nth-child(10),
+              #panel-pages-table .table-container th:nth-child(11), #panel-pages-table .table-container td:nth-child(11),
+              #panel-pages-table .table-container th:nth-child(12), #panel-pages-table .table-container td:nth-child(12),
+              #panel-pages-table .table-container th:nth-child(15), #panel-pages-table .table-container td:nth-child(15),
+              #panel-pages-table .table-container th:nth-child(16), #panel-pages-table .table-container td:nth-child(16),
+              #panel-pages-table .table-container th:nth-child(18), #panel-pages-table .table-container td:nth-child(18),
+              #panel-pages-table .table-container th:nth-child(19), #panel-pages-table .table-container td:nth-child(19),
+              #panel-pages-table .table-container th:nth-child(20), #panel-pages-table .table-container td:nth-child(20),
+              #panel-pages-table .table-container th:nth-child(21), #panel-pages-table .table-container td:nth-child(21),
+              #panel-pages-table .table-container th:nth-child(45), #panel-pages-table .table-container td:nth-child(45),
+              #panel-pages-table .table-container th:nth-child(51), #panel-pages-table .table-container td:nth-child(51) {
                   display: table-cell !important;
               }
 
-              .table-container table {
+              #panel-pages-table .table-container table {
                   min-width: 100% !important;
                   table-layout: fixed !important;
               }
 
-              .table-container th.url-col {
+              #panel-pages-table .table-container th.url-col {
                   width: 25% !important;
                   min-width: 0 !important;
                   max-width: none !important;
@@ -2745,22 +2754,6 @@ function getStyles() {
               .info-card {
                   box-shadow: none !important;
                   border: 1px solid var(--color-border-default) !important;
-              }
-
-              /* === Page break control === */
-              .charts-section,
-              .quick-wins-section,
-              .top-issues-section {
-                  page-break-before: always;
-              }
-
-              #pages-table {
-                  page-break-before: always;
-              }
-
-              .info-section,
-              .table-container {
-                  page-break-before: auto;
               }
 
               /* === Footer === */

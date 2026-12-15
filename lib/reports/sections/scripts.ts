@@ -921,6 +921,8 @@ ${noScore ? '' : `        'Security Score': {
 
       // Initialize Charts
       (function initCharts() {
+          // Chart.js comes from a CDN; when it does not load, the rest of the script (print, filters) must still run.
+          if (typeof Chart === 'undefined') return;
           // Use pre-calculated chart data instead of full jsonData
           const chartData = ${safeJsonStringify(chartData)};
           const summary = chartData.summary;
@@ -2130,42 +2132,57 @@ ${noScore ? '' : `        'Security Score': {
           if (tableManager) tableManager.render();
       }
 
-      // Save to PDF function — expand all content and convert charts before printing
+      // The PDF holds these panels only, in this order (print CSS sets the order and hides the rest).
+      const PDF_PANELS = ['executive-summary', 'performance', 'charts', 'content-insights'];
       let _printState = null;
 
       function _prepareForPrint() {
           if (_printState) return; // prevent double-preparation
-          _printState = { collapsed: [], hiddenExamples: [], tableRows: [], paginationEls: [], canvasImages: [], details: [] };
+          _printState = { collapsed: [], hiddenExamples: [], tableRows: [], paginationEls: [], canvasImages: [], details: [], skipped: [] };
 
-          // Add PDF mode class for dedicated styling
           document.body.classList.add('pdf-mode');
 
-          // 0. Unfold every section first: charts in a folded section have no size until shown.
-          document.querySelectorAll('details:not([open])').forEach(el => {
-              _printState.details.push(el);
-              el.setAttribute('open', '');
-          });
-          if (window.Chart && Chart.instances) {
-              Object.values(Chart.instances).forEach(function(c) {
-                  try { c.resize(); c.update('none'); } catch (e) { /* ignore */ }
-              });
-          }
-
-          // 1. Convert all canvas charts to static images (canvas is blank in PDF)
-          document.querySelectorAll('.chart-container canvas, .chart-card canvas').forEach(canvas => {
-              try {
-                  var img = document.createElement('img');
-                  img.src = canvas.toDataURL('image/png', 1.0);
-                  img.style.width = '100%';
-                  img.style.height = 'auto';
-                  img.style.maxHeight = canvas.style.height || '300px';
-                  img.className = 'pdf-chart-img';
-                  canvas.style.display = 'none';
-                  canvas.parentNode.insertBefore(img, canvas.nextSibling);
-                  _printState.canvasImages.push({ canvas: canvas, img: img });
-              } catch (e) {
-                  // Canvas tainted or unavailable — skip silently
+          var keptPanels = [];
+          document.querySelectorAll('.report-panel').forEach(function(panel) {
+              if (PDF_PANELS.indexOf(panel.dataset.panel) === -1) {
+                  panel.classList.add('pdf-skip');
+                  _printState.skipped.push(panel);
+              } else {
+                  keptPanels.push(panel);
               }
+          });
+
+          // Unfold kept panels first: charts in a folded section have no size until shown.
+          keptPanels.forEach(function(panel) {
+              [panel].concat(Array.from(panel.querySelectorAll('details'))).forEach(function(el) {
+                  if (el.tagName !== 'DETAILS' || el.open) return;
+                  _printState.details.push(el);
+                  el.setAttribute('open', '');
+              });
+          });
+
+          // Canvas is blank in a PDF: print each drawn chart as an image, skip empty ones.
+          keptPanels.forEach(function(panel) {
+              panel.querySelectorAll('canvas').forEach(function(canvas) {
+                  var chart = window.Chart && Chart.getChart ? Chart.getChart(canvas) : null;
+                  if (chart) {
+                      try { chart.resize(); chart.update('none'); } catch (e) { /* ignore */ }
+                  }
+                  if (!canvas.width || !canvas.height) return;
+                  try {
+                      var img = document.createElement('img');
+                      img.src = chart ? chart.toBase64Image('image/png', 1.0) : canvas.toDataURL('image/png', 1.0);
+                      img.style.width = '100%';
+                      img.style.height = 'auto';
+                      img.style.maxHeight = canvas.style.height || '300px';
+                      img.className = 'pdf-chart-img';
+                      canvas.style.display = 'none';
+                      canvas.parentNode.insertBefore(img, canvas.nextSibling);
+                      _printState.canvasImages.push({ canvas: canvas, img: img });
+                  } catch (e) {
+                      // Canvas tainted or unavailable — skip silently
+                  }
+              });
           });
 
           // 2. Expand all collapsed sections
@@ -2246,6 +2263,10 @@ ${noScore ? '' : `        'Security Score': {
           // Restore closed details
           _printState.details.forEach(function(el) {
               el.removeAttribute('open');
+          });
+
+          _printState.skipped.forEach(function(panel) {
+              panel.classList.remove('pdf-skip');
           });
 
           _printState = null;

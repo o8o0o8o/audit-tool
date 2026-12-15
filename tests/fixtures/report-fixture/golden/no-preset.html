@@ -3396,7 +3396,7 @@
                   font-size: 11px !important;
               }
 
-              .section, .card, header, footer, .export-section, .table-container,
+              .section, .card, header, footer, .table-container,
               .executive-summary, .info-section, .ui-card, .stat {
                   background: #fff !important;
                   background-image: none !important;
@@ -3409,11 +3409,28 @@
 
               .container {
                   max-width: 100% !important;
+                  display: flex !important;
+                  flex-direction: column !important;
+              }
+
+              /* The PDF holds four panels, in this order whatever the screen order */
+              .report-panel:not([data-panel="executive-summary"]):not([data-panel="performance"]):not([data-panel="charts"]):not([data-panel="content-insights"]),
+              .report-panel.pdf-skip {
+                  display: none !important;
+              }
+              .report-panel[data-panel="executive-summary"] { order: 1; }
+              .report-panel[data-panel="performance"] { order: 2; }
+              .report-panel[data-panel="charts"] { order: 3; }
+              .report-panel[data-panel="content-insights"] { order: 4; }
+              .container > footer { order: 5; }
+              .report-panel[data-panel="performance"],
+              .report-panel[data-panel="charts"],
+              .report-panel[data-panel="content-insights"] {
+                  page-break-before: always;
               }
 
               /* Hide all interactive / navigation elements */
               .export-btn,
-              .pdf-btn,
               .fr-btn,
               footer button,
               #issueFilterModal,
@@ -3422,7 +3439,6 @@
               .issue-toggle-btn,
               .pagination-controls,
               .table-pagination,
-              .section-toggle,
               .fab-container,
               .back-to-top,
               .report-nav,
@@ -3436,8 +3452,7 @@
               .reading-progress,
               .skip-link,
               .selection-bar,
-              th.sortable::after,
-              .export-section {
+              th.sortable::after {
                   display: none !important;
               }
 
@@ -3458,12 +3473,6 @@
               .severity-filter-bar,
               .row-chevron {
                   display: none !important;
-              }
-
-              /* Expand all details elements */
-              details[open] > summary ~ *,
-              details > *:not(summary) {
-                  display: block !important;
               }
 
               /* === Header === */
@@ -3644,32 +3653,32 @@
                  Keep: #(1) URL(2) Status(10) Title(11) Desc(12)
                        LCP(15) CLS(16) PageSize(18) Requests(19)
                        Canonical(20) H1(21) Score(45) WordCount(51) */
-              .table-container th,
-              .table-container td {
+              #panel-pages-table .table-container th,
+              #panel-pages-table .table-container td {
                   display: none !important;
               }
-              .table-container th:nth-child(1),  .table-container td:nth-child(1),
-              .table-container th:nth-child(2),  .table-container td:nth-child(2),
-              .table-container th:nth-child(10), .table-container td:nth-child(10),
-              .table-container th:nth-child(11), .table-container td:nth-child(11),
-              .table-container th:nth-child(12), .table-container td:nth-child(12),
-              .table-container th:nth-child(15), .table-container td:nth-child(15),
-              .table-container th:nth-child(16), .table-container td:nth-child(16),
-              .table-container th:nth-child(18), .table-container td:nth-child(18),
-              .table-container th:nth-child(19), .table-container td:nth-child(19),
-              .table-container th:nth-child(20), .table-container td:nth-child(20),
-              .table-container th:nth-child(21), .table-container td:nth-child(21),
-              .table-container th:nth-child(45), .table-container td:nth-child(45),
-              .table-container th:nth-child(51), .table-container td:nth-child(51) {
+              #panel-pages-table .table-container th:nth-child(1),  #panel-pages-table .table-container td:nth-child(1),
+              #panel-pages-table .table-container th:nth-child(2),  #panel-pages-table .table-container td:nth-child(2),
+              #panel-pages-table .table-container th:nth-child(10), #panel-pages-table .table-container td:nth-child(10),
+              #panel-pages-table .table-container th:nth-child(11), #panel-pages-table .table-container td:nth-child(11),
+              #panel-pages-table .table-container th:nth-child(12), #panel-pages-table .table-container td:nth-child(12),
+              #panel-pages-table .table-container th:nth-child(15), #panel-pages-table .table-container td:nth-child(15),
+              #panel-pages-table .table-container th:nth-child(16), #panel-pages-table .table-container td:nth-child(16),
+              #panel-pages-table .table-container th:nth-child(18), #panel-pages-table .table-container td:nth-child(18),
+              #panel-pages-table .table-container th:nth-child(19), #panel-pages-table .table-container td:nth-child(19),
+              #panel-pages-table .table-container th:nth-child(20), #panel-pages-table .table-container td:nth-child(20),
+              #panel-pages-table .table-container th:nth-child(21), #panel-pages-table .table-container td:nth-child(21),
+              #panel-pages-table .table-container th:nth-child(45), #panel-pages-table .table-container td:nth-child(45),
+              #panel-pages-table .table-container th:nth-child(51), #panel-pages-table .table-container td:nth-child(51) {
                   display: table-cell !important;
               }
 
-              .table-container table {
+              #panel-pages-table .table-container table {
                   min-width: 100% !important;
                   table-layout: fixed !important;
               }
 
-              .table-container th.url-col {
+              #panel-pages-table .table-container th.url-col {
                   width: 25% !important;
                   min-width: 0 !important;
                   max-width: none !important;
@@ -3686,22 +3695,6 @@
               .info-card {
                   box-shadow: none !important;
                   border: 1px solid var(--color-border-default) !important;
-              }
-
-              /* === Page break control === */
-              .charts-section,
-              .quick-wins-section,
-              .top-issues-section {
-                  page-break-before: always;
-              }
-
-              #pages-table {
-                  page-break-before: always;
-              }
-
-              .info-section,
-              .table-container {
-                  page-break-before: auto;
               }
 
               /* === Footer === */
@@ -6714,6 +6707,8 @@
 
       // Initialize Charts
       (function initCharts() {
+          // Chart.js comes from a CDN; when it does not load, the rest of the script (print, filters) must still run.
+          if (typeof Chart === 'undefined') return;
           // Use pre-calculated chart data instead of full jsonData
           const chartData = {"summary":{"criticalCount":0,"highCount":0,"mediumCount":0,"lowCount":0,"overallScore":null,"totalIssues":10,"passRate":0,"categoryScores":{},"quickWins":[]},"topIssues":[{"issue":"Images without alt text","count":4,"severity":"LOW"},{"issue":"Title too long","count":3,"severity":"MEDIUM"},{"issue":"Missing meta description","count":2,"severity":"CRITICAL"},{"issue":"Multiple H1 tags","count":1,"severity":"HIGH"}],"performance":{"avgTTFB":null,"avgLCP":null,"avgCLS":null,"hasData":false},"statusCodes":{"200xx (Success)":5},"wordCountBuckets":{"Thin (0-100)":0,"Short (100-300)":0,"Medium (300-600)":0,"Long (600-1000)":0,"Comprehensive (1000+)":0},"indexability":{"Indexable":5,"Noindex":0,"Redirects (3xx)":0,"Client Errors (4xx)":0,"Server Errors (5xx)":0},"coverageData":{"labels":[],"jsUnused":[],"cssUnused":[]},"languageDist":{},"pageRankBuckets":null,"ctaBuckets":null};
           const summary = chartData.summary;
@@ -7924,42 +7919,57 @@
           if (tableManager) tableManager.render();
       }
 
-      // Save to PDF function — expand all content and convert charts before printing
+      // The PDF holds these panels only, in this order (print CSS sets the order and hides the rest).
+      const PDF_PANELS = ['executive-summary', 'performance', 'charts', 'content-insights'];
       let _printState = null;
 
       function _prepareForPrint() {
           if (_printState) return; // prevent double-preparation
-          _printState = { collapsed: [], hiddenExamples: [], tableRows: [], paginationEls: [], canvasImages: [], details: [] };
+          _printState = { collapsed: [], hiddenExamples: [], tableRows: [], paginationEls: [], canvasImages: [], details: [], skipped: [] };
 
-          // Add PDF mode class for dedicated styling
           document.body.classList.add('pdf-mode');
 
-          // 0. Unfold every section first: charts in a folded section have no size until shown.
-          document.querySelectorAll('details:not([open])').forEach(el => {
-              _printState.details.push(el);
-              el.setAttribute('open', '');
-          });
-          if (window.Chart && Chart.instances) {
-              Object.values(Chart.instances).forEach(function(c) {
-                  try { c.resize(); c.update('none'); } catch (e) { /* ignore */ }
-              });
-          }
-
-          // 1. Convert all canvas charts to static images (canvas is blank in PDF)
-          document.querySelectorAll('.chart-container canvas, .chart-card canvas').forEach(canvas => {
-              try {
-                  var img = document.createElement('img');
-                  img.src = canvas.toDataURL('image/png', 1.0);
-                  img.style.width = '100%';
-                  img.style.height = 'auto';
-                  img.style.maxHeight = canvas.style.height || '300px';
-                  img.className = 'pdf-chart-img';
-                  canvas.style.display = 'none';
-                  canvas.parentNode.insertBefore(img, canvas.nextSibling);
-                  _printState.canvasImages.push({ canvas: canvas, img: img });
-              } catch (e) {
-                  // Canvas tainted or unavailable — skip silently
+          var keptPanels = [];
+          document.querySelectorAll('.report-panel').forEach(function(panel) {
+              if (PDF_PANELS.indexOf(panel.dataset.panel) === -1) {
+                  panel.classList.add('pdf-skip');
+                  _printState.skipped.push(panel);
+              } else {
+                  keptPanels.push(panel);
               }
+          });
+
+          // Unfold kept panels first: charts in a folded section have no size until shown.
+          keptPanels.forEach(function(panel) {
+              [panel].concat(Array.from(panel.querySelectorAll('details'))).forEach(function(el) {
+                  if (el.tagName !== 'DETAILS' || el.open) return;
+                  _printState.details.push(el);
+                  el.setAttribute('open', '');
+              });
+          });
+
+          // Canvas is blank in a PDF: print each drawn chart as an image, skip empty ones.
+          keptPanels.forEach(function(panel) {
+              panel.querySelectorAll('canvas').forEach(function(canvas) {
+                  var chart = window.Chart && Chart.getChart ? Chart.getChart(canvas) : null;
+                  if (chart) {
+                      try { chart.resize(); chart.update('none'); } catch (e) { /* ignore */ }
+                  }
+                  if (!canvas.width || !canvas.height) return;
+                  try {
+                      var img = document.createElement('img');
+                      img.src = chart ? chart.toBase64Image('image/png', 1.0) : canvas.toDataURL('image/png', 1.0);
+                      img.style.width = '100%';
+                      img.style.height = 'auto';
+                      img.style.maxHeight = canvas.style.height || '300px';
+                      img.className = 'pdf-chart-img';
+                      canvas.style.display = 'none';
+                      canvas.parentNode.insertBefore(img, canvas.nextSibling);
+                      _printState.canvasImages.push({ canvas: canvas, img: img });
+                  } catch (e) {
+                      // Canvas tainted or unavailable — skip silently
+                  }
+              });
           });
 
           // 2. Expand all collapsed sections
@@ -8040,6 +8050,10 @@
           // Restore closed details
           _printState.details.forEach(function(el) {
               el.removeAttribute('open');
+          });
+
+          _printState.skipped.forEach(function(panel) {
+              panel.classList.remove('pdf-skip');
           });
 
           _printState = null;

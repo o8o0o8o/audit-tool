@@ -290,4 +290,30 @@ void describe('lead scan page budget', () => {
     assert.deepEqual(listed, [], 'no error category still lists the page');
     assert.equal(results.pageData.urlsLeftUnloaded, 1);
   });
+
+  void it('the site search runs only when the page budget allows one more load, and always without a budget', async () => {
+    const { InteractionProbe } = await import('../lib/analyzers/visual/interaction-probe');
+    const url = `${ORIGIN}/`;
+    const html = `<!doctype html><html><body><header><nav><a href="/catalog">Catalog</a></nav></header>
+      <h1>Garden furniture</h1><form action="/find"><input type="search" name="q" aria-label="Search"></form>
+      </body></html>`;
+    const browser = await chromium.launch();
+    try {
+      const searched = async (mayLoad?: () => boolean) => {
+        const context = await browser.newContext({ viewport: { width: 414, height: 896 } });
+        await context.addInitScript({ content: 'window.__name = window.__name || function (f) { return f; };' });
+        const page = await context.newPage();
+        await page.route('**/*', (route) => route.fulfill({ contentType: 'text/html', body: html }));
+        await page.goto(url);
+        const data = await InteractionProbe.run(page as never, url, undefined, [], mayLoad);
+        await context.close();
+        return data.probed.some((p) => p.kind === 'search');
+      };
+      assert.equal(await searched(() => false), false, 'budget used up: no search');
+      assert.equal(await searched(() => true), true, 'budget left: search runs');
+      assert.equal(await searched(), true, 'no budget (full audit): search runs');
+    } finally {
+      await browser.close();
+    }
+  });
 });

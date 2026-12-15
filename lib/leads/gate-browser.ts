@@ -3,6 +3,7 @@
  * cache, a cleared bot challenge) can make a re-check agree with the scan by accident.
  */
 
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
@@ -609,9 +610,12 @@ export class PlaywrightGateBrowser implements GateBrowser {
       let spa: TagSession['spa'] = null;
       const before = Object.keys(hits).length;
       // A header or navigation link first, and never one that signs out, fills a cart or deletes.
-      const pick = pickSafeLink(await page.evaluate(collectSameSiteLinks).catch(() => []));
+      const token = randomUUID();
+      const pick = pickSafeLink(await page.evaluate(collectSameSiteLinks, token).catch(() => []));
       const to = pick
-        ? await page.evaluate(clickPickedLink, { index: pick.index, marker: '__leadGateMarker' }).catch(() => null)
+        ? await page
+            .evaluate(clickPickedLink, { index: pick.index, marker: '__leadGateMarker', token })
+            .catch(() => null)
         : null;
       if (to) {
         await page.waitForTimeout(5000);

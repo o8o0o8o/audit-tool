@@ -203,8 +203,8 @@ export const NAVIGATION_BUDGET_REACHED = 'Lead scan page budget reached: no furt
 /**
  * Every page load a lead scan starts, counted against its cap: a load that fails, a retry, and each
  * wait-and-try-again after HTTP 429 count as much as a load that works (the site served each one).
- * `take()` refuses a load past the cap. Loads the design allows beyond it (the click probes' site
- * search) are recorded with `record()` so the total the scan reports is the true one. Without a
+ * `take()` refuses a load past the cap; the click probes' site search takes from it too. The
+ * tag-behaviour probe's loads are made outside it and added to the scan's total in `SEOData`. Without a
  * cap (full audits) it is not used.
  */
 export class NavigationBudget {

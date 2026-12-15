@@ -8,7 +8,7 @@
 import { UNSAFE_CONTROL } from './interaction-probe';
 
 export interface LinkCandidate {
-  /** Position in the page's list; the element carries `data-audit-link="<index>"`. */
+  /** Position in the page's list; the element carries `data-audit-link="<token>-<index>"`. */
   index: number;
   href: string;
   text: string;
@@ -37,9 +37,10 @@ export function pickSafeLink(links: LinkCandidate[]): LinkCandidate | null {
 /**
  * Runs in the page (pass it to `page.evaluate`): the visible same-origin links a visitor could
  * follow to another page, in document order, each marked with `data-audit-link` so the chosen one
- * can be clicked by its index. No named inner functions: the body is serialised into the page.
+ * can be clicked by its index. `token` is random per call, so no attribute the page itself carries
+ * can match the mark. No named inner functions: the body is serialised into the page.
  */
-export function collectSameSiteLinks(): LinkCandidate[] {
+export function collectSameSiteLinks(token: string): LinkCandidate[] {
   const here = location.href.split('#')[0];
   const out: LinkCandidate[] = [];
   const all = Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href]'));
@@ -47,7 +48,7 @@ export function collectSameSiteLinks(): LinkCandidate[] {
     const l = all[i];
     if (l.origin !== location.origin || l.href.split('#')[0] === here) continue;
     if (l.target || l.hasAttribute('download') || l.getClientRects().length === 0) continue;
-    l.setAttribute('data-audit-link', String(out.length));
+    l.setAttribute('data-audit-link', `${token}-${out.length}`);
     out.push({
       index: out.length,
       href: l.href,
@@ -63,11 +64,19 @@ export function collectSameSiteLinks(): LinkCandidate[] {
 
 /**
  * Runs in the page (pass it to `page.evaluate`): clicks the link `collectSameSiteLinks` marked with
- * `index`, first setting `window[marker]` so a soft navigation can be told from a reload. Returns the
+ * `token` and `index`, first setting `window[marker]` so a soft navigation can be told from a reload. Returns the
  * link's address, or null when the link is gone.
  */
-export function clickPickedLink({ index, marker }: { index: number; marker: string }): string | null {
-  const a = document.querySelector<HTMLAnchorElement>(`[data-audit-link="${index}"]`);
+export function clickPickedLink({
+  index,
+  marker,
+  token,
+}: {
+  index: number;
+  marker: string;
+  token: string;
+}): string | null {
+  const a = document.querySelector<HTMLAnchorElement>(`[data-audit-link="${token}-${index}"]`);
   if (!a) return null;
   (window as unknown as Record<string, unknown>)[marker] = 1;
   a.click();

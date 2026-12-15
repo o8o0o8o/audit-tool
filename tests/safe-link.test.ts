@@ -74,7 +74,7 @@ void describe('choosing a link to click on a prospect site', () => {
         }),
       );
       await page.goto('https://site.test/');
-      const links = await page.evaluate(collectSameSiteLinks);
+      const links = await page.evaluate(collectSameSiteLinks, 't1');
       assert.deepEqual(
         links.map((l) => [l.href, l.text, l.inNav]),
         [
@@ -85,7 +85,7 @@ void describe('choosing a link to click on a prospect site', () => {
       );
       const pick = pickSafeLink(links);
       assert.equal(pick?.href, 'https://site.test/about');
-      assert.equal(await page.getAttribute(`[data-audit-link="${pick!.index}"]`, 'href'), '/about');
+      assert.equal(await page.getAttribute(`[data-audit-link="t1-${pick!.index}"]`, 'href'), '/about');
     } finally {
       await browser.close();
     }
@@ -104,13 +104,41 @@ void describe('choosing a link to click on a prospect site', () => {
         }),
       );
       await page.goto('https://site.test/');
-      const pick = pickSafeLink(await page.evaluate(collectSameSiteLinks));
+      const pick = pickSafeLink(await page.evaluate(collectSameSiteLinks, 't2'));
       assert.equal(
-        await page.evaluate(clickPickedLink, { index: pick!.index, marker: '__testMarker' }),
+        await page.evaluate(clickPickedLink, { index: pick!.index, marker: '__testMarker', token: 't2' }),
         'https://site.test/about',
       );
       assert.equal(await page.evaluate(() => (window as unknown as Record<string, unknown>).__testMarker), 1);
-      assert.equal(await page.evaluate(clickPickedLink, { index: 99, marker: '__testMarker' }), null);
+      assert.equal(await page.evaluate(clickPickedLink, { index: 99, marker: '__testMarker', token: 't2' }), null);
+    } finally {
+      await browser.close();
+    }
+  });
+
+  void it('a decoy element carrying data-audit-link="0" before the real link does not receive the click', async () => {
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      await page.route('**/*', (route) =>
+        route.fulfill({
+          contentType: 'text/html',
+          body: `<html><body>
+            <button data-audit-link="0" onclick="window.__decoy = 1">Delete account</button>
+            <nav><a href="/about">About</a></nav>
+            <script>document.querySelector('a').addEventListener('click', (e) => e.preventDefault());</script>
+          </body></html>`,
+        }),
+      );
+      await page.goto('https://site.test/');
+      const token = 'run-token';
+      const pick = pickSafeLink(await page.evaluate(collectSameSiteLinks, token));
+      assert.equal(pick?.index, 0);
+      assert.equal(
+        await page.evaluate(clickPickedLink, { index: pick!.index, marker: '__testMarker', token }),
+        'https://site.test/about',
+      );
+      assert.equal(await page.evaluate(() => (window as unknown as Record<string, unknown>).__decoy), undefined);
     } finally {
       await browser.close();
     }

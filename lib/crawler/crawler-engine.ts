@@ -1931,10 +1931,15 @@ class CrawlerEngine {
       const loadErrors = ((consoleData as { pageerrors?: Array<{ text?: string }> } | undefined)?.pageerrors ?? []).map(
         (e) => e.text ?? '',
       );
-      const { shots, ...probe } = await InteractionProbe.run(chromePage, url, this.#options.evidenceDir, loadErrors);
+      // A submitted site search may load a results page: taken from the lead scan's page budget.
+      const { shots, ...probe } = await InteractionProbe.run(
+        chromePage,
+        url,
+        this.#options.evidenceDir,
+        loadErrors,
+        () => this.#navigations.take(),
+      );
       pageData.interactionData = probe;
-      // A submitted site search may load a results page: counted in the lead scan's total, outside its cap.
-      if (probe.probed.some((p) => p.kind === 'search')) this.#navigations.record();
       if (shots?.length) pageData.visualShots = [...(pageData.visualShots ?? []), ...shots];
       for (const issue of probe.issues)
         this.#reportIssue(issue.message ?? '', issue.detail ?? '', String(issue.severity), issue.kind);

@@ -12,6 +12,7 @@
  * only when analytics consent is not denied (the linker stays off then).
  */
 
+import { randomUUID } from 'node:crypto';
 import { SEVERITY } from '../../constants';
 import type { Issue } from '../../types';
 import { escapeHtml } from '../../reports/html-utils';
@@ -208,9 +209,10 @@ export class TagBehaviorProbe {
         return spa;
       }, undefined);
       // A header or navigation link first, and never one that signs out, fills a cart or deletes.
-      const pick = spaApp ? pickSafeLink(await page.evaluate(collectSameSiteLinks, undefined)) : null;
+      const token = randomUUID();
+      const pick = spaApp ? pickSafeLink(await page.evaluate(collectSameSiteLinks, token)) : null;
       const target = pick
-        ? await page.evaluate(clickPickedLink, { index: pick.index, marker: '__seoAuditMarker' })
+        ? await page.evaluate(clickPickedLink, { index: pick.index, marker: '__seoAuditMarker', token })
         : null;
       if (!target) {
         checks.push({

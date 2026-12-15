@@ -623,6 +623,8 @@ async function probeSearch(
   errors: string[],
   /** Errors the page throws on its own: never blamed on the search. */
   background: Set<string>,
+  /** Asked once a search box and a word are found, right before submitting; false skips the search. */
+  mayLoad?: () => boolean,
 ): Promise<{ issues: Issue[]; name: string } | null> {
   const found = await page.evaluate(() => {
     const input = Array.from(
@@ -645,7 +647,7 @@ async function probeSearch(
   });
   if (!found) return null;
   const word = searchWord(found.texts);
-  if (!word) return null;
+  if (!word || mayLoad?.() === false) return null;
 
   let requests = 0;
   let status: number | null = null;
@@ -754,6 +756,8 @@ class InteractionProbe {
     evidenceDir?: string,
     /** Uncaught errors the page threw while it loaded; a click is never blamed for one of these. */
     knownErrors: string[] = [],
+    /** Asked once the site search is about to submit, which may load a page; false skips the search. */
+    mayLoad?: () => boolean,
   ): Promise<InteractionProbeData> {
     const data: InteractionProbeData = { probed: [], desktopChecked: false, issues: [], shots: [] };
     const keep = (shot: VisualShot | null) => {
@@ -825,7 +829,7 @@ class InteractionProbe {
       }
 
       if (Date.now() < deadline) {
-        const search = await probeSearch(page, url, errors, background);
+        const search = await probeSearch(page, url, errors, background, mayLoad);
         if (search) {
           data.issues.push(...search.issues);
           if (evidenceDir && search.issues.length > 0) {

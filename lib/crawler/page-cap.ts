@@ -209,7 +209,6 @@ export const NAVIGATION_BUDGET_REACHED = 'Lead scan page budget reached: no furt
  */
 export class NavigationBudget {
   #used = 0;
-  #extra = 0;
   #state: { pageLoadsStarted?: number } | null = null;
   constructor(readonly cap: number | null) {}
   /**
@@ -225,10 +224,6 @@ export class NavigationBudget {
   get used(): number {
     return this.#used;
   }
-  /** Loads recorded outside the cap. */
-  get extra(): number {
-    return this.#extra;
-  }
   get remaining(): number {
     return this.cap === null ? Infinity : Math.max(0, this.cap - this.#used);
   }
@@ -238,8 +233,5 @@ export class NavigationBudget {
     this.#used++;
     if (this.#state) this.#state.pageLoadsStarted = this.#used;
     return true;
-  }
-  record(n = 1): void {
-    this.#extra += n;
   }
 }

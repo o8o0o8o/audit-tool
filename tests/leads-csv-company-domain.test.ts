@@ -47,7 +47,7 @@ void describe('company domain', () => {
     assert.equal(companyDomainOf('localhost'), 'localhost');
   });
 
-  void test('rowsOfDomain returns only the named domain, so mark writes only its rows', () => {
+  void test('rowsOfDomain returns only the named domain', () => {
     const rows = rowsOfDomain(toRecords(parseTable(CSV)), 'example.com');
     assert.deepEqual(
       rows.map((r) => r.website),

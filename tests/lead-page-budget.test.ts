@@ -17,15 +17,13 @@ import { tagProbePageLoads } from '../lib/analyzers/site-checks/tag-behavior-pro
 const ORIGIN = 'https://lead.test';
 
 void describe('lead scan page budget', () => {
-  void it('NavigationBudget refuses a load past the cap and keeps loads made outside it apart', () => {
+  void it('NavigationBudget refuses a load past the cap', () => {
     const budget = new NavigationBudget(2);
     assert.equal(budget.take(), true);
     assert.equal(budget.take(), true);
     assert.equal(budget.take(), false);
     assert.equal(budget.used, 2);
     assert.equal(budget.remaining, 0);
-    budget.record();
-    assert.equal(budget.extra, 1);
     const none = new NavigationBudget(null);
     for (let i = 0; i < 100; i++) assert.equal(none.take(), true);
     assert.equal(none.remaining, Infinity);

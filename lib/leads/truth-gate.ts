@@ -366,13 +366,6 @@ function goneCheckDrop(status: number | null | undefined): DroppedCandidate['rea
   return REFUSED(status) ? 'blocked' : 'second-method-disagrees';
 }
 
-/**
- * Why a browser visit that should have loaded the page did not: a refusal is `blocked`, no response
- * or a server error is `no-answer`, and an answer that shows the page gone or moved (404, 410,
- * another status) disagrees: the page the fact is about is not there any more.
- */
-const visitDrop = goneCheckDrop;
-
 const pathOf = (url: string) => {
   try {
     const u = new URL(url);
@@ -1524,7 +1517,7 @@ async function checkTrackingBeforeConsent(
   if (!visit || visit.status === null || visit.status < 200 || visit.status >= 300) {
     ctx.dropped.push({
       type: c.type,
-      reason: visitDrop(visit?.status),
+      reason: goneCheckDrop(visit?.status),
       rootCause: c.rootCause,
       detail: `${c.url}: the first visit answered ${visit?.status ?? 'nothing'}`,
     });
@@ -1646,7 +1639,7 @@ async function checkUnnamedControls(c: UnnamedControlsCandidate, ctx: CheckConte
   if (!seen || seen.status === null || seen.status < 200 || seen.status >= 300) {
     ctx.dropped.push({
       type: c.type,
-      reason: visitDrop(seen?.status),
+      reason: goneCheckDrop(seen?.status),
       rootCause: c.rootCause,
       detail: `${c.url}: the page answered ${seen?.status ?? 'nothing'}`,
     });
@@ -1874,7 +1867,7 @@ async function checkAnalyticsGap(c: AnalyticsGapCandidate, ctx: CheckContext): P
   }
   const s = await ctx.tagSession;
   if (!s || s.status === null || s.status < 200 || s.status >= 300) {
-    return drop(visitDrop(s?.status), `the page answered ${s?.status ?? 'nothing'}`);
+    return drop(goneCheckDrop(s?.status), `the page answered ${s?.status ?? 'nothing'}`);
   }
   const base = { type: c.type, rootCause: c.rootCause, angle: c.angle, url: c.url, gate: 'pass' as const };
 

@@ -86,6 +86,7 @@ import {
   domainOf,
   findProspect,
   isDoNotContact,
+  companyDomainOf,
   originOf,
   rowsOfDomain,
   type CompanyRecord,
@@ -1190,14 +1191,22 @@ function mark() {
     process.exit(1);
   }
   const named = positional(1);
+  const companyRows = (): CompanyRecord[] =>
+    readCompanies(csvPath).filter(
+      (r) => r[KEY_COLUMN]?.trim() && companyDomainOf(r[KEY_COLUMN]) === companyDomainOf(named ?? ''),
+    );
+  // A CSV marked before the mark covered subdomains has the named host marked and a sibling not: the sibling is the row to move.
+  let unmarkedSibling: CompanyRecord | undefined;
   if (to === 'do_not_contact' && named?.trim()) {
-    const rows = rowsOfDomain(readCompanies(csvPath), named);
+    const rows = companyRows();
     if (rows.length && rows.every(isDoNotContact)) {
       console.log(`${domainOf(named)}: already do_not_contact`);
       return;
     }
+    const own = rowsOfDomain(rows, named);
+    if (own.length && own.every(isDoNotContact)) unmarkedSibling = rows.find((r) => !isDoNotContact(r));
   }
-  const { record, rows } = findRowWithSiblings(named, { allowDoNotContact: to === 'do_not_contact' });
+  const record = unmarkedSibling ?? findRowWithSiblings(named, { allowDoNotContact: to === 'do_not_contact' }).record;
   const domain = domainOf(record[KEY_COLUMN]);
   const from = stageOf(record);
   if (!canMove(from, to)) {
@@ -1213,8 +1222,17 @@ function mark() {
       process.exit(1);
     }
   }
-  // do_not_contact is about the company: every row of the domain gets it, whatever its spelling.
-  const targets = to === 'do_not_contact' ? rows.filter((r) => !isDoNotContact(r)) : [record];
+  // do_not_contact is about the company: every row of its domain and subdomains gets it, whatever its spelling.
+  const targets =
+    to === 'do_not_contact'
+      ? [
+          ...new Map(
+            companyRows()
+              .filter((r) => !isDoNotContact(r))
+              .map((r) => [r[KEY_COLUMN], r]),
+          ).values(),
+        ]
+      : [record];
   const now = new Date();
   if (!mustUpdate(targets.map((r) => ({ website: r[KEY_COLUMN], values: stageValues(to, now) })))) return;
   console.log(`${domain}: ${from} → ${to}${to === 'do_not_contact' ? ' (permanent)' : ''}`);

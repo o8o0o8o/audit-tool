@@ -58,7 +58,7 @@ interface AnalyzeContext {
     capturePSIForSampled?: () => Promise<{ attempted: number; succeeded: number }>;
     getSampledUrls?: () => string[];
     /** Lead scans: page loads started so far, and how many the budget still allows. */
-    readonly navigations?: { crawl: number; probes: number; remaining: number };
+    readonly navigations?: { crawl: number; remaining: number };
     finalizeIncomingLinks: (results: unknown, incomingLinksTracking: Map<string, Set<string>>) => void;
   };
   incomingLinksTracking: Map<string, Set<string>>;
@@ -461,8 +461,7 @@ class AuditOrchestrator {
     results.sitemaps.total = Object.keys(kept).length;
     results.leadScan.pagesLoaded = processedCount();
     const loads = crawlerEngine.navigations;
-    if (loads)
-      results.leadScan.pageLoads = { crawl: loads.crawl, probes: loads.probes, total: loads.crawl + loads.probes };
+    if (loads) results.leadScan.pageLoads = { crawl: loads.crawl, probes: 0, total: loads.crawl };
 
     return { alternatesErrors, isMultiLang, failedPages };
   }

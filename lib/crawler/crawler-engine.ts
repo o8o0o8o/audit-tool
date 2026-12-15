@@ -472,9 +472,9 @@ class CrawlerEngine {
     return this.#visual;
   }
 
-  /** Lead scans: page loads started (failed loads, retries and 429 back-offs included) and loads made by the click probes. */
-  get navigations(): { crawl: number; probes: number; remaining: number } {
-    return { crawl: this.#navigations.used, probes: this.#navigations.extra, remaining: this.#navigations.remaining };
+  /** Lead scans: page loads started (failed loads, retries, 429 back-offs and the click probes' site search included). */
+  get navigations(): { crawl: number; remaining: number } {
+    return { crawl: this.#navigations.used, remaining: this.#navigations.remaining };
   }
 
   /** Set before crawling starts; on `--proceed` the checkpoint's value replaces the CLI one. */

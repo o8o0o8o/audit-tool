@@ -53,4 +53,39 @@ void describe('lead-pipeline mark on a partly marked domain', () => {
     assert.doesNotMatch(res.stdout + res.stderr, /nothing is done for it/);
     assert.equal(fs.readFileSync(csv, 'utf8'), before);
   });
+
+  void it('marks sibling subdomain rows of the company domain', () => {
+    fs.writeFileSync(
+      csv,
+      ['company,website,stage', 'E,example.com,sent', 'E shop,shop.example.com,sent', 'O,other.com,sent', ''].join(
+        '\n',
+      ),
+    );
+    const res = runMark(csv, 'example.com', 'do_not_contact');
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(
+      readCompanies(csv).map((r) => [r.website, r.stage]),
+      [
+        ['example.com', 'do_not_contact'],
+        ['shop.example.com', 'do_not_contact'],
+        ['other.com', 'sent'],
+      ],
+    );
+  });
+
+  void it('marks the sibling rows when the named domain is already marked', () => {
+    fs.writeFileSync(
+      csv,
+      ['company,website,stage', 'E,example.com,do_not_contact', 'E shop,shop.example.com,sent', ''].join('\n'),
+    );
+    const res = runMark(csv, 'example.com', 'do_not_contact');
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(
+      readCompanies(csv).map((r) => [r.website, r.stage]),
+      [
+        ['example.com', 'do_not_contact'],
+        ['shop.example.com', 'do_not_contact'],
+      ],
+    );
+  });
 });

@@ -17,7 +17,7 @@ import {
   waitForAudit,
 } from '../core/audits';
 import { CoreError } from '../core/errors';
-import { requestPdf } from '../core/jobs';
+import { requestPdf, PdfKindSchema } from '../core/jobs';
 import { raiseWork } from '../core/cron-gate';
 import { getLeadSummary } from '../core/lead-summary';
 import { listLeadSummaries, ListLeadSummariesInput } from '../core/lead-summaries';
@@ -443,7 +443,7 @@ export function buildMcpServer(d: McpDeps): McpServer {
         "Queues a PDF of a finished audit's report (needs audits:pdf). report_print_pdf is the client PDF (summary, performance, charts, insights; audits run since it shipped); pdf is the curated audit report. ready when it exists already; joins a job already queued for the same audit and kind; pdf.ready webhook when done.",
       inputSchema: {
         audit_id: z.string(),
-        kind: z.enum(['pdf', 'verified_pdf', 'content_research_pdf', 'teaser_pdf', 'report_print_pdf']),
+        kind: PdfKindSchema,
       },
     },
     wrap(async (a) => {

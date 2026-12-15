@@ -115,6 +115,26 @@ void describe('print report PDF', () => {
     assert.ok(!fs.existsSync(path.join(dir, PRINT_REPORT_FILE)));
     assert.ok(!fs.readFileSync(path.join(dir, 'report.html'), 'utf8').includes('window.PRINT_REPORT = '));
   });
+
+  void it('is not written when its sections hold no data', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'print-report-'));
+    const audit = JSON.parse(fs.readFileSync(fixture, 'utf8')) as { pageData: { pages: Record<string, Record<string, unknown>> }; cruxData?: unknown };
+    for (const p of Object.values(audit.pageData.pages)) for (const k of ['TTFB', 'LCP', 'CLS', 'FCP', 'INP']) delete p[k];
+    delete audit.cruxData;
+    const file = path.join(dir, 'audit.json');
+    fs.writeFileSync(file, JSON.stringify(audit));
+    fs.writeFileSync(path.join(dir, PRINT_REPORT_FILE), 'stale');
+    generateHTML(file, 'fixture.example', path.join(dir, 'report.html'), undefined, { sections: ['performance'] });
+    assert.ok(!fs.existsSync(path.join(dir, PRINT_REPORT_FILE)), 'stale print report left in place');
+    assert.ok(!fs.readFileSync(path.join(dir, 'report.html'), 'utf8').includes('window.PRINT_REPORT = '));
+  });
+
+  void it('is written when a section has data', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'print-report-'));
+    generateHTML(fixture, 'fixture.example', path.join(dir, 'report.html'), undefined, { sections: ['executive-summary'] });
+    assert.ok(fs.existsSync(path.join(dir, PRINT_REPORT_FILE)));
+    assert.ok(fs.readFileSync(path.join(dir, 'report.html'), 'utf8').includes(`window.PRINT_REPORT = "${PRINT_REPORT_FILE}"`));
+  });
 });
 
 void describe('print report on the platform', () => {

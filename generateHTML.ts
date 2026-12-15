@@ -615,6 +615,24 @@ function generateHTML(
     jsonData.isMultiLang ? 'Multilanguage site' : 'Single language',
   ];
 
+  const printStarted = new Date(String(timingInfo.startTime ?? ''));
+  const printRunDate = Number.isNaN(printStarted.getTime()) ? generatedAt : printStarted;
+  const printModel = printSections.length
+    ? buildPrintModel({
+        domain: safeDomainName,
+        auditType: withQuickScanLabel(auditTypeLabel(selection.preset), jsonData),
+        dateLabel: printRunDate.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }),
+        noScore: selection.noScore === true,
+        sections: printSections,
+        summary: summary as Record<string, unknown>,
+        details: reportDetails(jsonData as Record<string, unknown>) as Record<string, AnalysisDetail>,
+        counts: tableCounts as Record<Severity, number>,
+        pages: Object.values((rawPageData.pages ?? {}) as Record<string, PageInfo>),
+        cruxData: (jsonData as { cruxData?: unknown }).cruxData,
+        sitemapListed: sitemapCount.listed,
+      })
+    : null;
+
   const htmlContent = `
   <!DOCTYPE html>
   <html lang="en">
@@ -770,7 +788,7 @@ function generateHTML(
           </div>
       </div>
 
-      ${printSections.length && selection.printReport !== false ? `<script>window.PRINT_REPORT = ${JSON.stringify(PRINT_REPORT_FILE)};</script>` : ''}
+      ${printModel?.sections.length && selection.printReport !== false ? `<script>window.PRINT_REPORT = ${JSON.stringify(PRINT_REPORT_FILE)};</script>` : ''}
       ${getScripts({ ...sectionData, domainName: safeDomainName })}
       ${getPanelScript()}
   </body>
@@ -787,26 +805,8 @@ function generateHTML(
   // The client PDF's source: summary, performance, charts and insights on A4 (lib/reports/print/).
   if (!isComparison && !loadError) {
     const printPath = path.join(path.dirname(htmlOutputPath), PRINT_REPORT_FILE);
-    if (printSections.length) {
-      const started = new Date(String(timingInfo.startTime ?? ''));
-      const runDate = Number.isNaN(started.getTime()) ? generatedAt : started;
-      const model = buildPrintModel({
-        domain: safeDomainName,
-        auditType: withQuickScanLabel(auditTypeLabel(selection.preset), jsonData),
-        dateLabel: runDate.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }),
-        noScore: selection.noScore === true,
-        sections: printSections,
-        summary: summary as Record<string, unknown>,
-        details: reportDetails(jsonData as Record<string, unknown>) as Record<string, AnalysisDetail>,
-        counts: tableCounts as Record<Severity, number>,
-        pages: Object.values((rawPageData.pages ?? {}) as Record<string, PageInfo>),
-        cruxData: (jsonData as { cruxData?: unknown }).cruxData,
-        sitemapListed: sitemapCount.listed,
-      });
-      fs.writeFileSync(printPath, renderPrintHtml(model));
-    } else if (fs.existsSync(printPath)) {
-      fs.rmSync(printPath);
-    }
+    if (printModel?.sections.length) fs.writeFileSync(printPath, renderPrintHtml(printModel));
+    else if (fs.existsSync(printPath)) fs.rmSync(printPath);
   }
 }
 

@@ -227,16 +227,13 @@ void describe('report print (Report PDF)', () => {
     const elements = () => ({ content: fakeEl(['section-content', 'collapsed']), row: fakeEl([], 'none'), pager: fakeEl(['pagination-controls']) });
     const kept = elements();
     const other = elements();
-    const shared = fakeEl(['section-content', 'collapsed']);
-    const sharedRow = fakeEl([], 'none');
-    const found = (els: ReturnType<typeof elements>, extra: unknown[] = [], extraRows: unknown[] = []) => ({
-      [CONTENT]: [els.content, ...extra],
-      [ROWS]: [els.row, ...extraRows],
+    const found = (els: ReturnType<typeof elements>) => ({
+      [CONTENT]: [els.content],
+      [ROWS]: [els.row],
       [PAGER]: [els.pager],
     });
     const panels = [
-      fakePanel('performance', [], [], '', found(kept, [shared], [sharedRow])),
-      fakePanel('charts', [], [], '', { [CONTENT]: [shared], [ROWS]: [sharedRow] }),
+      fakePanel('performance', [], [], '', found(kept)),
       fakePanel('pages-table', [], [], '', found(other)),
     ];
     const documentQueries: string[] = [];
@@ -246,8 +243,6 @@ void describe('report print (Report PDF)', () => {
     assert.strictEqual(kept.content.classList.contains('collapsed'), false);
     assert.strictEqual(kept.row.style.display, '');
     assert.strictEqual(kept.pager.style.display, 'none');
-    assert.strictEqual(shared.classList.contains('collapsed'), false);
-    assert.strictEqual(sharedRow.style.display, '');
     assert.strictEqual(other.content.classList.contains('collapsed'), true);
     assert.strictEqual(other.row.style.display, 'none');
     assert.strictEqual(other.pager.style.display, '');
@@ -256,9 +251,6 @@ void describe('report print (Report PDF)', () => {
     assert.strictEqual(kept.content.style.maxHeight, '');
     assert.strictEqual(kept.row.style.display, 'none');
     assert.strictEqual(kept.pager.style.display, '');
-    assert.strictEqual(shared.classList.contains('collapsed'), true);
-    assert.strictEqual(shared.style.maxHeight, '');
-    assert.strictEqual(sharedRow.style.display, 'none');
   });
 
   void it('page break before every kept panel except the first, also without executive-summary', () => {

@@ -249,6 +249,7 @@ export function getHeaderStyles(): string {
           }
           @media print {
               .report-toolbar, .export-menu { display: none !important; }
+              #ageBadge { display: none !important; }
               header .stat { border: 1px solid #ccc !important; background: #fff !important; }
           }
   `;

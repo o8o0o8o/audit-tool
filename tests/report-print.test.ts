@@ -1,6 +1,8 @@
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert';
 import vm from 'node:vm';
+import fs from 'node:fs';
+import path from 'node:path';
 import { parse } from 'node-html-parser';
 import { renderNoPresetHtml } from './fixtures/report-fixture/make-golden';
 
@@ -133,17 +135,22 @@ void describe('report print (Report PDF)', () => {
     assertPanelOrder(printCss(html));
   });
 
-  void it('print CSS scopes nth-child and breaks per panel', () => {
+  void it('print CSS has no pages-table rules and breaks per panel', () => {
     const css = printCss(html);
     for (const [sel] of rules(css)) {
-      for (const part of sel.split(',').map((s) => s.trim())) {
-        if (part.includes('nth-child')) assert.match(part, /^#panel-pages-table /, `unscoped nth-child: ${part}`);
-      }
+      assert.doesNotMatch(sel, /#panel-pages-table|nth-child/, `print rule for a panel that never prints: ${sel}`);
     }
     const breaks = rules(css)
       .filter(([, body]) => /page-break-before:\s*always/.test(body))
       .flatMap(([sel]) => sel.split(',').map((s) => s.trim()));
     assert.deepStrictEqual(breaks, ['.report-panel.pdf-page-break']);
+  });
+
+  void it('golden has no pages-table print rules', () => {
+    const golden = fs.readFileSync(path.join(__dirname, 'fixtures/report-fixture/golden/no-preset.html'), 'utf8');
+    for (const [sel] of rules(printCss(golden))) {
+      assert.doesNotMatch(sel, /#panel-pages-table/, `golden print rule: ${sel}`);
+    }
   });
 
   void it('missing sections print without error', () => {

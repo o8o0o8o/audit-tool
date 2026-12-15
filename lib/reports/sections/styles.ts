@@ -2706,41 +2706,6 @@ function getStyles() {
                   word-break: break-all;
               }
 
-              /* Hide non-essential columns in pages table for PDF.
-                 Keep: #(1) URL(2) Status(10) Title(11) Desc(12)
-                       LCP(15) CLS(16) PageSize(18) Requests(19)
-                       Canonical(20) H1(21) Score(45) WordCount(51) */
-              #panel-pages-table .table-container th,
-              #panel-pages-table .table-container td {
-                  display: none !important;
-              }
-              #panel-pages-table .table-container th:nth-child(1),  #panel-pages-table .table-container td:nth-child(1),
-              #panel-pages-table .table-container th:nth-child(2),  #panel-pages-table .table-container td:nth-child(2),
-              #panel-pages-table .table-container th:nth-child(10), #panel-pages-table .table-container td:nth-child(10),
-              #panel-pages-table .table-container th:nth-child(11), #panel-pages-table .table-container td:nth-child(11),
-              #panel-pages-table .table-container th:nth-child(12), #panel-pages-table .table-container td:nth-child(12),
-              #panel-pages-table .table-container th:nth-child(15), #panel-pages-table .table-container td:nth-child(15),
-              #panel-pages-table .table-container th:nth-child(16), #panel-pages-table .table-container td:nth-child(16),
-              #panel-pages-table .table-container th:nth-child(18), #panel-pages-table .table-container td:nth-child(18),
-              #panel-pages-table .table-container th:nth-child(19), #panel-pages-table .table-container td:nth-child(19),
-              #panel-pages-table .table-container th:nth-child(20), #panel-pages-table .table-container td:nth-child(20),
-              #panel-pages-table .table-container th:nth-child(21), #panel-pages-table .table-container td:nth-child(21),
-              #panel-pages-table .table-container th:nth-child(45), #panel-pages-table .table-container td:nth-child(45),
-              #panel-pages-table .table-container th:nth-child(51), #panel-pages-table .table-container td:nth-child(51) {
-                  display: table-cell !important;
-              }
-
-              #panel-pages-table .table-container table {
-                  min-width: 100% !important;
-                  table-layout: fixed !important;
-              }
-
-              #panel-pages-table .table-container th.url-col {
-                  width: 25% !important;
-                  min-width: 0 !important;
-                  max-width: none !important;
-              }
-
               /* === Info sections / Config === */
               .info-section {
                   padding: 15px !important;

@@ -7,12 +7,14 @@ import path from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright';
 import { renderNoPresetHtml } from './fixtures/report-fixture/make-golden';
 import { wrapReport } from '../web/lib/report-shell';
+import { pdfPageTexts } from './helpers/pdf-text';
 
 const PDF_PANELS = ['executive-summary', 'performance', 'charts', 'content-insights'];
 
 const shell = {
-  header: '<header class="header"><img src="/logo.svg" alt="" width="40" height="40"><nav class="header__nav"></nav></header>',
-  footer: '<footer><img src="/logo.svg" alt="" width="40" height="40"></footer>',
+  header:
+    '<header class="header"><img src="/logo.svg" alt="" width="40" height="40">SHELLHEADERMARKER<nav class="header__nav"></nav></header>',
+  footer: '<footer><img src="/logo.svg" alt="" width="40" height="40">SHELLFOOTERMARKER</footer>',
   css: '.header{position:fixed;top:0;left:0;right:0;height:96px}',
   fontFaces: '',
 };
@@ -131,6 +133,7 @@ void describe('printing the /view page', () => {
         badge: shown[2],
         paddingTop: getComputedStyle(document.body).paddingTop,
         summaryText: summary?.textContent ?? '',
+        summaryTitle: summary?.querySelector('.report-panel__title')?.textContent?.trim() ?? '',
       };
     });
     assert.deepStrictEqual(
@@ -139,22 +142,18 @@ void describe('printing the /view page', () => {
     );
     assert.match(state.summaryText, /Executive Summary/);
 
-    // Skia writes PDF page objects uncompressed, so pages can be counted without a PDF parser.
-    // With everything after the summary heading removed, one page means the heading prints on page 1.
-    await page.evaluate(() => {
-      const summary = document.querySelector('.report-panel[data-panel="executive-summary"]');
-      summary?.querySelector('.report-panel__body')?.remove();
-      document.querySelectorAll('.report-panel').forEach((p) => {
-        if (p !== summary) p.remove();
-      });
-      let el: Element | null | undefined = summary;
-      while (el && el !== document.body) {
-        while (el.nextElementSibling) el.nextElementSibling.remove();
-        el = el.parentElement;
+    // pdfjs-dist reads the text as printed, so chrome that prints anywhere is caught, not only one that adds a page.
+    const pages = await pdfPageTexts(await page.pdf({ format: 'A4', printBackground: true }));
+    // Inside a panel the section's own "Executive Summary" heading is hidden; the panel title prints.
+    assert.notStrictEqual(state.summaryTitle, '', 'the summary panel has no title');
+    assert.ok(
+      (pages[0]?.compact ?? '').toLowerCase().includes(state.summaryTitle.replace(/\s+/g, '').toLowerCase()),
+      `page 1 of ${pages.length} does not print the summary panel title "${state.summaryTitle}"`,
+    );
+    pages.forEach(({ compact }, i) => {
+      for (const marker of ['SHELLHEADERMARKER', 'SHELLFOOTERMARKER']) {
+        assert.ok(!compact.includes(marker), `${marker} prints on page ${i + 1} of ${pages.length}`);
       }
     });
-    const pdf = (await page.pdf({ format: 'A4', printBackground: true })).toString('latin1');
-    const pages = pdf.match(/\/Type\s*\/Page(?!s)/g)?.length ?? 0;
-    assert.strictEqual(pages, 1, `the summary heading prints after ${pages - 1} page(s)`);
   });
 });

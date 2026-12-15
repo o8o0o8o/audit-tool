@@ -147,9 +147,13 @@ const TYPES: Record<string, string> = {
 export const contentTypeFor = (key: string) =>
   TYPES[key.split('.').pop()?.toLowerCase() ?? ''] ?? 'application/octet-stream';
 
-/** Headers every report/file response carries (§7): sandbox, no referrer, no sniffing. */
+/**
+ * Headers every report/file response carries (§7): sandbox, no referrer, no sniffing.
+ * The sandbox allows downloads and modals so the report's exports and print-to-PDF work; never `allow-same-origin`.
+ */
 export const REPORT_HEADERS = {
-  'Content-Security-Policy': 'sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox',
+  'Content-Security-Policy':
+    'sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals',
   'Referrer-Policy': 'no-referrer',
   'X-Content-Type-Options': 'nosniff',
   'X-Robots-Tag': 'noindex',

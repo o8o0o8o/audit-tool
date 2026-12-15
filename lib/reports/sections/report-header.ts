@@ -66,7 +66,7 @@ const EXPORT_ITEMS: Array<[string, string, string]> = [
   ["exportCSV('performance')", 'Performance', 'CSV'],
   ['exportMarkdown()', 'Report', 'Markdown'],
   ['saveToPDF()', 'Report', 'PDF'],
-  ['exportAll()', 'Everything', 'ZIP'],
+  ['exportAll()', 'Everything', '5 files'],
 ];
 
 function exportMenu(): string {

@@ -2161,6 +2161,13 @@ ${noScore ? '' : `        'Security Score': {
               });
           });
 
+          // Charts are drawn for the dark screen theme: redraw their text and grid dark-on-white for paper.
+          if (typeof Chart !== 'undefined' && Chart.defaults) {
+              _printState.chartDefaults = { color: Chart.defaults.color, borderColor: Chart.defaults.borderColor };
+              Chart.defaults.color = '#333333';
+              Chart.defaults.borderColor = '#DDDDDD';
+          }
+
           // Canvas is blank in a PDF: print each chart as an image; a canvas Chart.js never drew on is left out.
           keptPanels.forEach(function(panel) {
               panel.querySelectorAll('canvas').forEach(function(canvas) {
@@ -2227,6 +2234,15 @@ ${noScore ? '' : `        'Security Score': {
 
           // Remove PDF mode class
           document.body.classList.remove('pdf-mode');
+
+          if (_printState.chartDefaults && typeof Chart !== 'undefined') {
+              Chart.defaults.color = _printState.chartDefaults.color;
+              Chart.defaults.borderColor = _printState.chartDefaults.borderColor;
+              _printState.canvasImages.forEach(function(item) {
+                  var chart = Chart.getChart(item.canvas);
+                  if (chart) { try { chart.update('none'); } catch (e) { /* ignore */ } }
+              });
+          }
 
           // Restore canvas charts and remove static images
           _printState.canvasImages.forEach(function(item) {

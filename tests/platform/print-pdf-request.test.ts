@@ -23,6 +23,8 @@ after(async () => {
 });
 
 const internal: Principal = { kind: 'internal', label: 'internal' };
+const canRender = () => true;
+const cannotRender = () => false;
 const identity = { verify: async () => ({ runId: '1', runAttempt: 1 }) };
 
 async function auditWithStoredPdfs(domain: string): Promise<string> {
@@ -46,11 +48,30 @@ async function dispatch(jobId: string) {
 
 void test('a stored client PDF still queues a reprint; other kinds stay ready', async () => {
   const id = await auditWithStoredPdfs('reprint-queues.example');
-  const first = await requestPdf(t.db, internal, { audit_id: id, kind: 'report_print_pdf' });
+  const first = await requestPdf(t.db, internal, { audit_id: id, kind: 'report_print_pdf' }, canRender);
   assert.equal(first.status, 'queued');
   assert.ok(first.job_id);
-  assert.deepEqual(await requestPdf(t.db, internal, { audit_id: id, kind: 'report_print_pdf' }), first);
+  assert.deepEqual(await requestPdf(t.db, internal, { audit_id: id, kind: 'report_print_pdf' }, canRender), first);
   assert.deepEqual(await requestPdf(t.db, internal, { audit_id: id, kind: 'pdf' }), { status: 'ready', job_id: null });
+});
+
+void test('a stored client PDF is ready where the print report cannot be re-rendered', async () => {
+  const id = await loadedAuditWithPrintReport(t.db, files.store, 'no-render.example');
+  const request = () => requestPdf(t.db, internal, { audit_id: id, kind: 'report_print_pdf' }, cannotRender);
+  const first = await request();
+  assert.equal(first.status, 'queued');
+  assert.ok(first.job_id);
+  await t.db.update(jobs).set({ status: 'done' }).where(eq(jobs.id, first.job_id));
+  await t.db.insert(artifacts).values({
+    auditId: id,
+    kind: 'report_print_pdf',
+    blobKey: `audits/${id}/1/report_print_pdf`,
+    bytes: 1,
+    sha256: 'a'.repeat(64),
+  });
+  assert.deepEqual(await request(), { status: 'ready', job_id: null });
+  assert.deepEqual(await request(), { status: 'ready', job_id: null });
+  assert.equal((await t.db.select().from(jobs).where(eq(jobs.auditId, id))).length, 1);
 });
 
 void test('reprint fails without a fresh print render', async () => {

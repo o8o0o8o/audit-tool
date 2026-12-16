@@ -12,6 +12,7 @@ import { CoreError } from './errors';
 import { requireScope, type Principal } from './principal';
 import { findArtifactByKind } from './reports';
 import { renderPrintReportHtml } from './render-report';
+import { auditToolAvailable } from './rescore';
 import { randomToken, sha256Hex } from './tokens';
 import { artifactExpiry } from './worker';
 
@@ -30,6 +31,7 @@ export async function requestPdf(
   db: Db,
   principal: Principal,
   raw: { audit_id: string; kind: string },
+  canRender: () => boolean = () => auditToolAvailable(),
 ): Promise<{ status: 'queued' | 'ready'; job_id: string | null }> {
   requireScope(principal, 'audits:pdf');
   const auditId = z.uuid().parse(raw.audit_id);
@@ -37,8 +39,10 @@ export async function requestPdf(
   const [audit] = await db.select({ status: audits.status }).from(audits).where(eq(audits.id, auditId));
   if (!audit) throw new CoreError('not_found', 'audit not found');
   if (audit.status !== 'succeeded') throw new CoreError('audit_not_ready', 'the audit has not finished');
-  // A rescore changes the print report's scores, so the client PDF is printed again on every request.
-  if (kind !== 'report_print_pdf' && (await findArtifactByKind(db, auditId, PDF_SOURCES[kind].pdf)))
+  // A rescore changes the print report's scores, so the client PDF is printed again on every request
+  // where the app can render it; elsewhere a reprint would only fail, so the stored PDF is ready.
+  const reprint = kind === 'report_print_pdf' && canRender();
+  if (!reprint && (await findArtifactByKind(db, auditId, PDF_SOURCES[kind].pdf)))
     return { status: 'ready', job_id: null };
   if (!(await findArtifactByKind(db, auditId, PDF_SOURCES[kind].md)))
     throw new CoreError('not_generated', `no Markdown for ${kind} in this audit`);

@@ -18,7 +18,7 @@ function spies() {
 }
 
 void describe('--pdf report PDF step', () => {
-  void it('skips the report PDF when no print file', async () => {
+  void it('skips quietly when there is no print file', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'print-pdf-step-'));
     const s = spies();
     assert.strictEqual(await printReportPdfIfPresent(dir, s.render, s.log), 'skipped');

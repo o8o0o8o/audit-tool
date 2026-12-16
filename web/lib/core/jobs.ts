@@ -37,7 +37,9 @@ export async function requestPdf(
   const [audit] = await db.select({ status: audits.status }).from(audits).where(eq(audits.id, auditId));
   if (!audit) throw new CoreError('not_found', 'audit not found');
   if (audit.status !== 'succeeded') throw new CoreError('audit_not_ready', 'the audit has not finished');
-  if (await findArtifactByKind(db, auditId, PDF_SOURCES[kind].pdf)) return { status: 'ready', job_id: null };
+  // A rescore changes the print report's scores, so the client PDF is printed again on every request.
+  if (kind !== 'report_print_pdf' && (await findArtifactByKind(db, auditId, PDF_SOURCES[kind].pdf)))
+    return { status: 'ready', job_id: null };
   if (!(await findArtifactByKind(db, auditId, PDF_SOURCES[kind].md)))
     throw new CoreError('not_generated', `no Markdown for ${kind} in this audit`);
   const clientId = principal.kind === 'client' ? principal.clientId : null;
@@ -165,7 +167,8 @@ export interface JobSession {
 
 /**
  * Binds a run to a PDF job. With `files`, a print report PDF is printed from the print report of the
- * current render (the one the dashboard shows) when the app can render one.
+ * current render (the one the dashboard shows) when the app can render one. A reprint that cannot
+ * render one fails, so the stored PDF is never replaced by a copy of the stored, older print report.
  */
 export async function registerJob(
   db: Db,
@@ -214,7 +217,14 @@ export async function registerJob(
         sql`${artifacts.deletedAt} is null`,
       ),
     );
-  const fresh = job.kind === 'report_print_pdf' && files ? await renderPrintReportHtml(db, files, job.auditId) : null;
+  const fresh =
+    job.kind === 'report_print_pdf' && files
+      ? await renderPrintReportHtml(db, files, job.auditId).catch(() => null)
+      : null;
+  if (!fresh && job.kind === 'report_print_pdf' && (await findArtifactByKind(db, job.auditId, src.pdf))) {
+    await db.update(jobs).set({ status: 'failed', finishedAt: new Date() }).where(eq(jobs.id, job.id));
+    throw new CoreError('not_generated', 'print report cannot be re-rendered');
+  }
   const jobFiles = fresh
     ? [...stored.filter((f) => f.kind !== src.md), { key: fresh.key, kind: src.md, path: src.file }]
     : stored;

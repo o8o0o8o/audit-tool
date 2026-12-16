@@ -115,7 +115,6 @@ export default async function AuditPage({ params }: { params: Promise<{ id: stri
             hasReportMd={a.artifacts.some((f) => f.kind === 'report_md')}
             hasPdf={a.artifacts.some((f) => f.kind === 'report_pdf')}
             hasPrintHtml={a.artifacts.some((f) => f.kind === 'report_print_html')}
-            hasPrintPdf={a.artifacts.some((f) => f.kind === 'report_print_pdf')}
             pageCap={a.mode === 'full' ? (a.page_cap?.cap ?? null) : null}
           />
           {a.status === 'succeeded' && a.artifacts.some((f) => f.kind === 'report_html') && (

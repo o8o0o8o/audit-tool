@@ -55,6 +55,20 @@ void describe('print report on the platform', () => {
     }
   });
 
+  void it('writes no print report when the print report is off', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'print-report-off-'));
+    try {
+      generateHTML(fixture, 'fixture.example', path.join(dir, 'report.html'), undefined, { printReport: false });
+      assert.ok(!fs.existsSync(path.join(dir, PRINT_REPORT_FILE)));
+      generateHTML(fixture, 'fixture.example', path.join(dir, 'report.html'));
+      assert.ok(fs.existsSync(path.join(dir, PRINT_REPORT_FILE)));
+      generateHTML(fixture, 'fixture.example', path.join(dir, 'report.html'), undefined, { printReport: false });
+      assert.ok(fs.existsSync(path.join(dir, PRINT_REPORT_FILE)), 'a re-render with the print report off keeps the stored one');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   void it('passes the print flag from the artifact row', () => {
     const files = { runDir: '/run', out: '/out.html', historyFile: '/h.json' };
     assert.ok(renderScriptArgs('/root', files, {}, false).includes('--no-print-report'));

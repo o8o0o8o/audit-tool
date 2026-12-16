@@ -803,7 +803,7 @@ function generateHTML(
   }
 
   // The client PDF's source: summary, performance, charts and insights on A4 (lib/reports/print/).
-  if (!isComparison && !loadError) {
+  if (!isComparison && !loadError && selection.printReport !== false) {
     const printPath = path.join(path.dirname(htmlOutputPath), PRINT_REPORT_FILE);
     if (printModel?.sections.length) fs.writeFileSync(printPath, renderPrintHtml(printModel));
     else if (fs.existsSync(printPath)) fs.rmSync(printPath);

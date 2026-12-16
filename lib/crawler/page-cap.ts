@@ -134,14 +134,18 @@ export function recordUrlsLeft(
   return left;
 }
 
-/** True when the crawl has used its page budget; the queued URLs it will not load are then recorded. */
+/**
+ * True when the crawl has used its page budget; the queued URLs it will not load are then recorded.
+ * `navigationsLeft` is a lead scan's `NavigationBudget.remaining`: page loads it may still start.
+ */
 export function stopAtPageBudget(
   pageData: { processedPages: Set<string>; urlsLeftUnloaded?: number },
   queuedRest: string[],
   maxPages: number | null | undefined,
   isMasked: (url: string) => boolean,
+  navigationsLeft: number = Infinity,
 ): boolean {
-  if (!maxPages || pageData.processedPages.size < maxPages) return false;
+  if (!maxPages || (pageData.processedPages.size < maxPages && navigationsLeft > 0)) return false;
   recordUrlsLeft(pageData, queuedRest, isMasked);
   return true;
 }
@@ -236,4 +240,43 @@ export function unloadedLinkFrontier(
   if (!frontier) return undefined;
   const done = processed instanceof Set ? (processed as Set<string>) : new Set(processed);
   return [...frontier].filter((url) => typeof url === 'string' && !done.has(url));
+}
+
+/** The error a page load past a lead scan's budget fails with. */
+export const NAVIGATION_BUDGET_REACHED = 'Lead scan page budget reached: no further page loads';
+
+/**
+ * Every page load a lead scan starts, counted against its cap: a load that fails, a retry, and each
+ * wait-and-try-again after HTTP 429 count as much as a load that works (the site served each one).
+ * `take()` refuses a load past the cap; the click probes' site search takes from it too. The
+ * tag-behaviour probe's loads are made outside it and added to the scan's total in `SEOData`. Without a
+ * cap (full audits) it is not used.
+ */
+export class NavigationBudget {
+  #used = 0;
+  #state: { pageLoadsStarted?: number } | null = null;
+  constructor(readonly cap: number | null) {}
+  /**
+   * Keeps the count in `state.pageLoadsStarted` (saved with the checkpoint), continuing from what a
+   * run before a restart saved there, so `--proceed` does not start with a fresh budget.
+   */
+  track(state: { pageLoadsStarted?: number }): void {
+    this.#used = Math.max(this.#used, state.pageLoadsStarted ?? 0);
+    state.pageLoadsStarted = this.#used;
+    this.#state = state;
+  }
+  /** Page loads started by the crawl, within the cap. */
+  get used(): number {
+    return this.#used;
+  }
+  get remaining(): number {
+    return this.cap === null ? Infinity : Math.max(0, this.cap - this.#used);
+  }
+  /** Counts one load; false (nothing counted) once the cap is used up. */
+  take(): boolean {
+    if (this.remaining <= 0) return false;
+    this.#used++;
+    if (this.#state) this.#state.pageLoadsStarted = this.#used;
+    return true;
+  }
 }

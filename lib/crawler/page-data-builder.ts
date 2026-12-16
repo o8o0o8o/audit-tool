@@ -1510,8 +1510,10 @@ export async function captureRepresentativeEvidence(
   // JS-disabled viewport shot — what crawlers that don't execute JavaScript
   // see. Loaded in a separate throwaway context (JS-enablement is a context-
   // level setting); paired with the hydrated shot for JS-rendering findings.
+  // Not in a lead scan: it is a second page load outside the scan's page budget, and only the
+  // Phase 2 report (which a lead scan does not write) shows it.
   try {
-    const browser = chromePage.context().browser();
+    const browser = options.lead ? null : chromePage.context().browser();
     if (browser) {
       const nojsContext = await browser.newContext({
         viewport: { width: VIEWPORT.WIDTH, height: VIEWPORT.HEIGHT },

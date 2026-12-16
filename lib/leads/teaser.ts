@@ -17,6 +17,7 @@
 
 import * as fs from 'node:fs';
 import type { LeadFile } from './lead-file';
+import { weighFact } from './fact-weight';
 import type { Highlight } from './truth-gate';
 
 export interface TeaserConfig {
@@ -242,6 +243,12 @@ export interface Teaser {
 
 export class TeaserError extends Error {}
 
+/** The highlights a teaser shows: one per root cause, in the gate's order, at most three. */
+export function teaserHighlights(lead: Pick<LeadFile, 'highlights'>): Highlight[] {
+  const seen = new Set<string>();
+  return lead.highlights.filter((h) => !seen.has(h.rootCause) && seen.add(h.rootCause)).slice(0, TEASER_HIGHLIGHTS);
+}
+
 export function buildTeaser(lead: LeadFile, config: TeaserConfig = DEFAULT_TEASER_CONFIG): Teaser {
   if (lead.disclosure.length) {
     // The caller decides whether the disclosure has been sent; this is the last line of defence.
@@ -249,14 +256,17 @@ export function buildTeaser(lead: LeadFile, config: TeaserConfig = DEFAULT_TEASE
       'a security exposure was found on this site: disclose it first (lead-pipeline.ts disclosed <domain>)',
     );
   }
-  const seen = new Set<string>();
-  const highlights = lead.highlights
-    .filter((h) => !seen.has(h.rootCause) && seen.add(h.rootCause))
-    .slice(0, TEASER_HIGHLIGHTS);
-  if (highlights.length < TEASER_HIGHLIGHTS && !lead.teaserReady) {
+  const highlights = teaserHighlights(lead);
+  // The gate's verdict is required, whatever the count: three causes without a heavy one are not a
+  // teaser. Its cause count is trusted (it may have been run with --min-causes); the heavy fact is
+  // checked again here, on the facts actually shown, so a stale flag cannot carry a light-only teaser.
+  if (!lead.teaserReady || !highlights.length) {
     throw new TeaserError(
-      `only ${highlights.length} confirmed problem(s) with different causes; a teaser is never padded`,
+      `the gate did not pass this lead for a teaser (${highlights.length} confirmed problem(s) with different causes); a teaser is never padded`,
     );
+  }
+  if (!highlights.some((h) => (h.weight ?? weighFact(h)) === 'heavy')) {
+    throw new TeaserError('none of the facts shown is heavy; a teaser needs at least one');
   }
 
   const n = highlights.length;

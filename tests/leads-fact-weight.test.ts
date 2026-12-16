@@ -79,6 +79,21 @@ void describe('fact weight', () => {
     );
   });
 
+  void it('a call-to-action or body link dead on many pages is medium, not heavy', () => {
+    assert.equal(
+      weigh('dead-nav-link', 'The "Book a demo" link on a call-to-action button returns 404 on all 25 pages scanned'),
+      'medium',
+    );
+    assert.equal(weigh('dead-nav-link', 'A link on the page returns 404 on 7 of 20 pages scanned'), 'medium');
+    // A language switch is main navigation wherever the scan found it.
+    assert.equal(
+      weighFact(
+        fact('dead-nav-link', 'The "Deutsch" link on the page returns 404 on all 20 pages scanned', 'language-switch'),
+      ),
+      'heavy',
+    );
+  });
+
   void it('a blocked tag is heavy when the vendor is known and it is blocked across the site', () => {
     assert.equal(
       weigh(

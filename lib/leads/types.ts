@@ -94,8 +94,15 @@ export interface LeadScanInfo {
   sitemapTotal: number;
   /** Up to 200 sitemap URLs spread evenly over the sitemap, for sampling checks. */
   sitemapSample: string[];
-  /** Navigations made (a redirect and its target count as two). */
+  /** Pages loaded and recorded (a redirect and its target count as two). */
   pagesLoaded?: number;
+  /**
+   * Every page load the scan started, the true load on the site: `crawl` counts each attempt
+   * (a failed load, a retry, a wait-and-retry after HTTP 429) and is held to `cap`; `probes` are the
+   * loads the design allows beyond it (the click probes' site search, the tag-behaviour probe's
+   * homepage and link loads).
+   */
+  pageLoads?: { crawl: number; probes: number; total: number };
   /** Requests sent to the site's own hosts. */
   requests?: { browser: number; node: number; total: number };
 }

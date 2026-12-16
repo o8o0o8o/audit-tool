@@ -196,6 +196,8 @@ export interface CrawlResults {
     truncatedPaginationSeries?: Record<string, number>;
     /** Queued URLs a full audit did not load because of its page budget or `--limit`, across resumes. */
     urlsLeftUnloaded?: number;
+    /** A lead scan's page loads started so far (`NavigationBudget`), kept so a resumed run continues the count. */
+    pageLoadsStarted?: number;
     /** Page each discovered link was first found on; feeds `PageInfo.discoveredOn`. */
     linkSources?: Map<string, string>;
     /**
@@ -299,6 +301,8 @@ export interface CrawlPageResult {
   isMultiLang?: boolean;
   failed: boolean;
   errorType?: string;
+  /** A lead scan's page budget ran out before this page could load: left unloaded, not failed. */
+  leftUnloaded?: boolean;
 }
 
 export type ReportIssueFn = (message: string, detail: string, severity: string, kind?: FindingKind) => void;

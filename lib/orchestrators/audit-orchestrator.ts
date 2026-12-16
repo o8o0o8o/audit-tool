@@ -63,6 +63,8 @@ interface AnalyzeContext {
     }>;
     capturePSIForSampled?: () => Promise<{ attempted: number; succeeded: number }>;
     getSampledUrls?: () => string[];
+    /** Lead scans: page loads started so far, and how many the budget still allows. */
+    readonly navigations?: { crawl: number; remaining: number };
     finalizeIncomingLinks: (results: unknown, incomingLinksTracking: Map<string, Set<string>>) => void;
   };
   incomingLinksTracking: Map<string, Set<string>>;
@@ -498,16 +500,20 @@ class AuditOrchestrator {
       return Array.isArray(done) ? done.length : done.size;
     };
     // A resumed scan keeps the selection it made before (its checkpoint has it, and its sitemap
-    // list may already be narrowed to it). A new selection is made with the whole cap: pages
-    // loaded already are skipped by the crawler and the page budget keeps the total at the cap.
+    // list may already be narrowed to it). A new selection counts the loads already used.
     const previous = results.leadScan?.selected?.length ? results.leadScan : undefined;
+    const loaded = processedCount();
     const selection = previous
       ? { selected: previous.selected, disallowed: previous.disallowedByRobots, languages: previous.languages }
       : selectLeadPages({
           home: landed,
           homeLinks,
           sitemapUrls: sitemapList,
-          cap: lead.cap,
+          // Failed loads and retries of the homepage used part of the budget too.
+          cap: Math.max(
+            1,
+            Math.min(lead.cap - Math.max(0, loaded - 1), (crawlerEngine.navigations?.remaining ?? Infinity) + 1),
+          ),
           isAllowed: lead.isAllowed,
         });
     const toCrawl = selection.selected.slice(1).map((p) => p.url);
@@ -557,6 +563,8 @@ class AuditOrchestrator {
     results.sitemaps.urls = kept;
     results.sitemaps.total = Object.keys(kept).length;
     results.leadScan.pagesLoaded = processedCount();
+    const loads = crawlerEngine.navigations;
+    if (loads) results.leadScan.pageLoads = { crawl: loads.crawl, probes: 0, total: loads.crawl };
 
     return { alternatesErrors, isMultiLang, failedPages };
   }

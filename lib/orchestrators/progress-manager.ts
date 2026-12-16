@@ -31,6 +31,8 @@ interface BatchInfo {
 /** How far the crawl got (`CrawlResults.pageData`); a `--proceed` run cannot work it out again. */
 interface CrawlState {
   urlsLeftUnloaded?: number;
+  /** A lead scan's page loads started, so a restart does not get a fresh budget. */
+  pageLoadsStarted?: number;
   /** Older checkpoints kept the links found and not loaded yet here; now `LINK_FRONTIER_FILE`. */
   linkFrontier?: string[];
   crawlFinished?: boolean;
@@ -470,6 +472,7 @@ class ProgressManager {
         attempts: manifestData.progress.attempts,
         incomingLinks: incomingLinksData.incomingLinks,
         urlsLeftUnloaded: manifestData.progress.urlsLeftUnloaded,
+        pageLoadsStarted: manifestData.progress.pageLoadsStarted,
         ...restoredLinkFrontier(this.fileManager.runDir, manifestData),
         crawlFinished: manifestData.progress.crawlFinished,
         frontierLost: manifestData.progress.frontierLost,
@@ -826,6 +829,7 @@ class ProgressManager {
         byError: results.pageData.byError,
         attempts: results.pageData.attempts,
         urlsLeftUnloaded: results.pageData.urlsLeftUnloaded,
+        pageLoadsStarted: results.pageData.pageLoadsStarted,
         crawlFinished: results.pageData.crawlFinished,
         frontierLost: results.pageData.frontierLost,
       },

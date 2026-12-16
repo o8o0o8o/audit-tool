@@ -10,7 +10,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { parseCsv, serializeCsv, withFileLock } from './csv-store';
+import { parseCsv, serializeCsv, withFileLock, writeFileAtomic } from './csv-store';
 
 export const DEFAULT_REVIEW_LOG = 'docs/gtm/review-log.csv';
 export const DEFAULT_SUSPENDED = 'docs/gtm/gate-suspended.json';
@@ -59,7 +59,7 @@ export function appendReviewRows(rows: ReviewRow[], file: string = DEFAULT_REVIE
         r.fact,
       ]);
     }
-    fs.writeFileSync(file, serializeCsv(existing));
+    writeFileAtomic(file, serializeCsv(existing));
   });
 }
 
@@ -100,25 +100,52 @@ export function precisionByType(
 
 export type SuspendedTypes = Record<string, { since: string; domain: string; reason: string }>;
 
+/**
+ * The suspended finding types. Fails closed: a file that exists but cannot be read throws, because
+ * reading it as empty would put every suspended type back on the allowlist (and the next suspension
+ * would overwrite the rest).
+ */
 export function readSuspended(file: string = DEFAULT_SUSPENDED): SuspendedTypes {
+  let text: string;
   try {
-    return JSON.parse(fs.readFileSync(file, 'utf8')) as SuspendedTypes;
-  } catch {
-    return {};
+    text = fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+    throw new Error(`Cannot read the suspended finding types in ${file}: ${(error as Error).message}`, {
+      cause: error,
+    });
   }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    throw new Error(
+      `${file} is not valid JSON (${(error as Error).message}). Fix it by hand: the gate does not run while the suspended finding types are unknown.`,
+      { cause: error },
+    );
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`${file} must hold an object of suspended finding types; fix it by hand before the gate runs.`);
+  }
+  return parsed as SuspendedTypes;
 }
 
 export function suspendType(type: string, domain: string, reason: string, file: string = DEFAULT_SUSPENDED): void {
-  const all = readSuspended(file);
-  all[type] ??= { since: new Date().toISOString().slice(0, 10), domain, reason };
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${JSON.stringify(all, null, 2)}\n`);
+  withFileLock(file, () => {
+    const all = readSuspended(file);
+    all[type] ??= { since: new Date().toISOString().slice(0, 10), domain, reason };
+    writeFileAtomic(file, `${JSON.stringify(all, null, 2)}\n`);
+  });
 }
 
 export function resumeType(type: string, file: string = DEFAULT_SUSPENDED): boolean {
-  const all = readSuspended(file);
-  if (!(type in all)) return false;
-  delete all[type];
-  fs.writeFileSync(file, `${JSON.stringify(all, null, 2)}\n`);
-  return true;
+  if (!fs.existsSync(file)) return false;
+  return withFileLock(file, () => {
+    const all = readSuspended(file);
+    if (!(type in all)) return false;
+    delete all[type];
+    writeFileAtomic(file, `${JSON.stringify(all, null, 2)}\n`);
+    return true;
+  });
 }

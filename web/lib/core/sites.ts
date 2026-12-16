@@ -1,5 +1,5 @@
 import { isIP } from 'node:net';
-import { asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, sql } from 'drizzle-orm';
 import { parse } from 'tldts';
 import type { Db } from '../../db/client';
 import { audits, siteAliases, sites } from '../../db/schema';
@@ -76,8 +76,27 @@ export async function findOrCreateSite(
 }
 
 /**
- * The site of a host: the site whose own host it is, else the site it is an alias of. A site's own
- * row comes first, so an alias can never shadow a site that exists in its own right.
+ * Whether a lookup follows an alias row. A `redirect` alias is followed only when its site has an
+ * audit not started by the public site of the site's own host or of one of its `www` / `manual`
+ * aliases (no public scan makes those): public scans used to add redirect aliases, so one of
+ * those may point someone else's host at the scanned site, and an
+ * audit that reached the site through a redirect alias names that host, so it cannot vouch for it.
+ */
+export const followedAlias = sql`(${siteAliases.reason} <> 'redirect' or exists (
+  select 1 from ${audits} va
+  join ${sites} vs on vs.id = va.site_id
+  where va.site_id = ${siteAliases.siteId} and va.source <> 'public'
+    and lower(substring(va.target_url from '^[a-zA-Z]+://([^/:?#]+)')) in (
+      select vs.host
+      union all
+      select vw.host from ${siteAliases} vw
+      where vw.site_id = vs.id and vw.reason in ('www', 'manual')
+    )
+))`;
+
+/**
+ * The site of a host: the site whose own host it is, else the site it is a followed alias of. A
+ * site's own row comes first, so an alias can never shadow a site that exists in its own right.
  */
 export async function findSiteByHost(db: Db, host: string) {
   const [row] = await db
@@ -89,7 +108,7 @@ export async function findSiteByHost(db: Db, host: string) {
     .select({ id: sites.id, host: sites.host, registrableDomain: sites.registrableDomain })
     .from(siteAliases)
     .innerJoin(sites, eq(sites.id, siteAliases.siteId))
-    .where(eq(siteAliases.host, host));
+    .where(and(eq(siteAliases.host, host), followedAlias));
   return alias ?? null;
 }
 
@@ -132,7 +151,10 @@ export async function addAlias(
 }
 
 export async function listAliases(db: Db, siteId: string): Promise<string[]> {
-  const rows = await db.select({ host: siteAliases.host }).from(siteAliases).where(eq(siteAliases.siteId, siteId));
+  const rows = await db
+    .select({ host: siteAliases.host })
+    .from(siteAliases)
+    .where(and(eq(siteAliases.siteId, siteId), followedAlias));
   return rows.map((r) => r.host);
 }
 
@@ -145,12 +167,15 @@ export interface RedirectAliasRow {
   own_site_id: string | null;
   /** Public scans of the site the alias points at. Public scans used to add redirect aliases. */
   public_audits: number;
+  /** Whether lookups follow the alias (see `followedAlias`). */
+  followed: boolean;
 }
 
 /**
  * Redirect aliases for review (read only): before aliases became add-only, a homepage redirect,
  * including one in a public scan, could make someone else's host an alias of the scanned site, or
- * re-point an existing alias. Nothing is changed here; an admin deletes a bad row by hand.
+ * re-point an existing alias. Such a row is ignored at lookup unless a non-public audit of the
+ * site's own host (or its www / manual alias) vouches for it. Nothing is changed here; deleting a bad row by hand is cleanup.
  */
 export async function listRedirectAliases(db: Db, principal: Principal): Promise<RedirectAliasRow[]> {
   requireInternal(principal);
@@ -161,6 +186,7 @@ export async function listRedirectAliases(db: Db, principal: Principal): Promise
       site_host: sites.host,
       own_site_id: sql<string | null>`(select o.id from ${sites} o where o.host = ${siteAliases.host})`,
       public_audits: sql<number>`(select count(*)::int from ${audits} pa where pa.site_id = ${sites.id} and pa.source = 'public')`,
+      followed: sql<boolean>`${followedAlias}`,
     })
     .from(siteAliases)
     .innerJoin(sites, eq(sites.id, siteAliases.siteId))

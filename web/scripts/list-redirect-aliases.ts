@@ -3,8 +3,9 @@
  *   yarn --cwd web tsx scripts/list-redirect-aliases.ts [--json]
  *
  * Before aliases became add-only, a redirect, including one seen by a public scan, could make
- * another site's host an alias of the scanned site. Look hardest at rows whose host has a site of
- * its own, or whose target site has public scans. To remove one:
+ * another site's host an alias of the scanned site. A row no non-public audit of the site's own
+ * host vouches for is ignored at lookup. Look hardest at rows whose host has a site of its own, or
+ * whose target site has public scans. To remove one (optional cleanup):
  *   delete from site_aliases where host = '<alias host>';
  */
 import { closeDb, getDb } from '../db/client';
@@ -20,6 +21,7 @@ async function main(): Promise<void> {
     for (const r of rows)
       console.log(
         `${r.alias_host} -> ${r.site_host} (${r.site_id}) | ${r.own_site_id ?? '-'} | ${r.public_audits}` +
+          (r.followed ? '' : '   (ignored at lookup)') +
           (r.own_site_id || r.public_audits ? '   <- review' : ''),
       );
     console.log(`${rows.length} redirect alias(es).`);

@@ -184,7 +184,15 @@ export const SiteDocument = z
     siteProfile: SiteProfile,
     fieldMetrics: z.array(FieldMetric),
     robots: z.object({ sitemaps: z.array(z.string()), userAgents: z.array(z.string()) }),
-    sitemaps: z.object({ total: nullableInt }),
+    sitemaps: z.object({
+      total: nullableInt.describe('URLs listed in the sitemaps (the whole sitemap, not only the URLs a page cap took)'),
+      unread: z
+        .array(z.object({ url: z.string(), reason: z.string() }))
+        .default([])
+        .describe(
+          'Sitemaps the scan could not read (timeout, network, refused, 5xx); while any is listed, "not in sitemap" is unknown',
+        ),
+    }),
     pages: z.object({
       crawled: z
         .number()

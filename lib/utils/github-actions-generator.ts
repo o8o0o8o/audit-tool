@@ -12,7 +12,7 @@ interface WorkflowOptions {
 function generateWorkflow(origin: string, options: WorkflowOptions = {}) {
   const schedule = options.schedule ?? '0 6 * * 1'; // Default: Monday 6am
   const threshold = options.threshold ?? 70;
-  const nodeVersion = options.nodeVersion ?? '18';
+  const nodeVersion = options.nodeVersion ?? '22';
 
   return `name: SEO Audit
 
@@ -38,28 +38,22 @@ jobs:
 
       - name: Install dependencies
         run: |
-          npm ci
+          yarn install --frozen-lockfile
           npx playwright install --with-deps chromium
 
+      # Fails the job when the score is below ${threshold} (exit code 3); the report is still uploaded.
       - name: Run SEO Audit
-        run: node start.js --origin=\${{ github.event.inputs.url || '${origin}' }} --ci=${threshold} --json > audit-result.json
-        continue-on-error: true
+        env:
+          AUDIT_URL: \${{ github.event.inputs.url || '${origin}' }}
+        run: npx tsx start.ts --origin="$AUDIT_URL" --ci=${threshold}
 
       - name: Upload Report
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: seo-report
           path: audit-results/
           retention-days: 30
-
-      - name: Check Score Threshold
-        run: |
-          SCORE=$(node -e "const r=require('./audit-result.json'); console.log(r.score)")
-          echo "Score: $SCORE / Threshold: ${threshold}"
-          if [ "$SCORE" -lt "${threshold}" ]; then
-            echo "::error::SEO score $SCORE is below threshold ${threshold}"
-            exit 1
-          fi
 `;
 }
 

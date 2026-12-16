@@ -16,6 +16,8 @@ export interface SiteCheckResult {
   note?: string;
   /** Machine-readable rows behind the note, for checks whose result other code reads (the lead gate). */
   details?: unknown[];
+  /** Set on a `skipped` probe the site refused (403/429): scan quality counts it (`countRefusedProbes`). */
+  blocked?: boolean;
 }
 
 /** Persisted in `metadata.json.gz` as `siteChecks`; read by the HTML report section. */

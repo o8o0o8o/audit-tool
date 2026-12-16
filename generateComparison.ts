@@ -1,5 +1,5 @@
 import * as fs from 'fs';
-import { HistoryManager } from './historyManager';
+import { HistoryManager, type ScoredComparison } from './historyManager';
 import { escapeHtml } from './lib/reports/html-utils';
 import { deltaClass, deltaSymbol, formatMetricDelta, formatDeltaSpan } from './lib/reports/comparison-helpers';
 import { getDesignTokens } from './lib/reports/sections/design-tokens';
@@ -61,11 +61,20 @@ function categoryComparisonRows(
   }));
 }
 
+/**
+ * The delta badge of a key metric; none when the two audits ran with different settings, since
+ * their difference would come from the settings.
+ */
+function keyMetricDelta(comparison: ScoredComparison, delta: number, lowerIsBetter: boolean, unit: string): string {
+  if (!comparison.settingsComparable) return '';
+  return `<span class="delta ${deltaClass(lowerIsBetter ? -delta : delta)}">${deltaSymbol(delta)}${delta}${unit}</span>`;
+}
+
 function buildComparisonHtml(
   domainName: string,
   oldAudit: HistoryAudit,
   newAudit: HistoryAudit,
-  comparison: ReturnType<HistoryManager['compareAudits']>,
+  comparison: ScoredComparison,
 ): string {
   return `
 <!DOCTYPE html>
@@ -337,7 +346,13 @@ function buildComparisonHtml(
         ${(() => {
           if (!comparison.scoresComparable)
             return `<div class="summary-banner unchanged">${escapeHtml(comparison.scoresNote ?? '')}</div>`;
+          // Compared, but one audit did not record its settings: say so under the banner.
+          const settingsLine = comparison.settingsNote
+            ? `<p class="date-range" style="margin: -16px 0 24px; font-size: 14px;">${escapeHtml(comparison.settingsNote)}</p>`
+            : '';
           const scoreDelta = comparison.scoreChange;
+          if (scoreDelta === null)
+            return `<div class="summary-banner unchanged">One of these audits has no overall score (no page loaded), so the scores cannot be compared.</div>`;
           let bannerClass = 'unchanged';
           let bannerText = 'No significant change in overall score';
 
@@ -349,23 +364,23 @@ function buildComparisonHtml(
             bannerText = `⚠️ Overall score declined by ${Math.abs(scoreDelta)} points`;
           }
 
-          return `<div class="summary-banner ${bannerClass}">${bannerText}</div>`;
+          return `<div class="summary-banner ${bannerClass}">${bannerText}</div>${settingsLine}`;
         })()}
 
         <div class="section">
             <h2>Overall Score Comparison <a href="#score-rules" class="score-rules-link" title="How is this score calculated?">ⓘ</a></h2>
             <div class="score-visual">
                 <div class="score-circle old">
-                    ${oldAudit.summary.overallScore}
+                    ${oldAudit.summary.overallScore ?? 'n/a'}
                     <div class="score-label">Before</div>
                 </div>
                 <div class="arrow">→</div>
                 <div class="score-circle new">
-                    ${newAudit.summary.overallScore}
+                    ${newAudit.summary.overallScore ?? 'n/a'}
                     <div class="score-label">After</div>
                 </div>
                 ${
-                  comparison.scoresComparable
+                  comparison.scoresComparable && comparison.scoreChange !== null
                     ? `<div class="delta ${deltaClass(comparison.scoreChange)}" style="font-size: 28px; padding: 12px 20px;">
                     ${deltaSymbol(comparison.scoreChange)}${comparison.scoreChange}
                 </div>`
@@ -383,9 +398,7 @@ function buildComparisonHtml(
                         <span class="old-value">${oldAudit.summary.totalIssues}</span>
                         <span class="arrow">→</span>
                         <span class="new-value">${newAudit.summary.totalIssues}</span>
-                        <span class="delta ${deltaClass(-comparison.deltaMetrics.totalIssues)}">
-                            ${deltaSymbol(comparison.deltaMetrics.totalIssues)}${comparison.deltaMetrics.totalIssues}
-                        </span>
+                        ${keyMetricDelta(comparison, comparison.deltaMetrics.totalIssues, true, '')}
                     </div>
                 </div>
 
@@ -395,9 +408,7 @@ function buildComparisonHtml(
                         <span class="old-value">${oldAudit.summary.criticalCount}</span>
                         <span class="arrow">→</span>
                         <span class="new-value">${newAudit.summary.criticalCount}</span>
-                        <span class="delta ${deltaClass(-comparison.deltaMetrics.critical)}">
-                            ${deltaSymbol(comparison.deltaMetrics.critical)}${comparison.deltaMetrics.critical}
-                        </span>
+                        ${keyMetricDelta(comparison, comparison.deltaMetrics.critical, true, '')}
                     </div>
                 </div>
 
@@ -407,9 +418,7 @@ function buildComparisonHtml(
                         <span class="old-value">${oldAudit.summary.highCount}</span>
                         <span class="arrow">→</span>
                         <span class="new-value">${newAudit.summary.highCount}</span>
-                        <span class="delta ${deltaClass(-comparison.deltaMetrics.high)}">
-                            ${deltaSymbol(comparison.deltaMetrics.high)}${comparison.deltaMetrics.high}
-                        </span>
+                        ${keyMetricDelta(comparison, comparison.deltaMetrics.high, true, '')}
                     </div>
                 </div>
 
@@ -419,9 +428,7 @@ function buildComparisonHtml(
                         <span class="old-value">${oldAudit.summary.passRate}%</span>
                         <span class="arrow">→</span>
                         <span class="new-value">${newAudit.summary.passRate}%</span>
-                        <span class="delta ${deltaClass(comparison.deltaMetrics.passRate)}">
-                            ${deltaSymbol(comparison.deltaMetrics.passRate)}${comparison.deltaMetrics.passRate}%
-                        </span>
+                        ${keyMetricDelta(comparison, comparison.deltaMetrics.passRate, false, '%')}
                     </div>
                 </div>
             </div>
@@ -525,10 +532,12 @@ function buildComparisonHtml(
             <div class="comparison-grid">
                 ${insightMetrics
                   .map((m) => {
-                    const oldVal = typeof m.old === 'number' ? m.old : 0;
-                    const newVal = typeof m.new === 'number' ? m.new : 0;
-                    const diff = newVal - oldVal;
-                    const cls = m.inverse ? deltaClass(-diff) : deltaClass(diff);
+                    // A value missing on either side ('-') gives no delta, never a change from 0.
+                    const diff = typeof m.old === 'number' && typeof m.new === 'number' ? m.new - m.old : null;
+                    const deltaHtml =
+                      diff === null || !comparison.settingsComparable
+                        ? ''
+                        : `<span class="delta ${m.inverse ? deltaClass(-diff) : deltaClass(diff)}">${deltaSymbol(diff)}${diff}</span>`;
                     return `
                 <div class="metric-card">
                     <div class="metric-label">${m.label}</div>
@@ -536,7 +545,7 @@ function buildComparisonHtml(
                         <span class="old-value">${m.old}</span>
                         <span class="arrow">→</span>
                         <span class="new-value">${m.new}</span>
-                        <span class="delta ${cls}">${deltaSymbol(diff)}${diff}</span>
+                        ${deltaHtml}
                     </div>
                 </div>`;
                   })

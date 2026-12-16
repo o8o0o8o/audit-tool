@@ -6,6 +6,7 @@
  * `--proceed --max-pages=<more>` continues the same run with them.
  */
 import { languagePrefix, pathSegments, templateKey } from '../leads/page-selector';
+import { normalizeUrlForComparison } from '../utils';
 
 export const DEFAULT_PAGE_CAP = 5000;
 
@@ -186,15 +187,59 @@ export function resumeLosesFrontier(checkpoint: { restoredPages: number; crawlFi
 
 /**
  * Only part of the site was loaded, so no page may be called orphaned or unreachable. Loading
- * exactly the page budget with nothing left queued is a full crawl.
+ * exactly the page budget with nothing left queued is a full crawl. A sitemap that could not be
+ * read (`sitemapIncomplete`) leaves its pages unloaded too.
  */
 export function isPartialCrawl(crawl: {
   lead: boolean;
   sitemapUrlsHeld: number;
   urlsLeftUnloaded: number;
   frontierLost: boolean;
+  sitemapIncomplete?: boolean;
 }): boolean {
-  return crawl.lead || crawl.sitemapUrlsHeld > 0 || crawl.urlsLeftUnloaded > 0 || crawl.frontierLost;
+  return (
+    crawl.lead ||
+    crawl.sitemapUrlsHeld > 0 ||
+    crawl.urlsLeftUnloaded > 0 ||
+    crawl.frontierLost ||
+    crawl.sitemapIncomplete === true
+  );
+}
+
+/**
+ * Puts the links a resumed run's checkpoint kept (`pageData.linkFrontier`) back into the discovery
+ * set, except those the sitemap selection already holds (same canonical key). Returns how many.
+ */
+export function seedLinkFrontier(
+  frontier: Iterable<string>,
+  collectedURLs: Set<string>,
+  crawlFrontierKeys: Set<string>,
+): number {
+  let seeded = 0;
+  for (const url of frontier) {
+    if (typeof url !== 'string') continue;
+    const key = normalizeUrlForComparison(url);
+    if (crawlFrontierKeys.has(key)) continue;
+    crawlFrontierKeys.add(key);
+    collectedURLs.add(url);
+    seeded++;
+  }
+  return seeded;
+}
+
+/** The links of `linkFrontier` not loaded yet: what a checkpoint keeps for a resumed run. */
+export function unloadedLinkFrontier(frontier: Iterable<string>, processed: Iterable<string>): string[];
+export function unloadedLinkFrontier(
+  frontier: Iterable<string> | undefined,
+  processed: Iterable<string>,
+): string[] | undefined;
+export function unloadedLinkFrontier(
+  frontier: Iterable<string> | undefined,
+  processed: Iterable<string>,
+): string[] | undefined {
+  if (!frontier) return undefined;
+  const done = processed instanceof Set ? (processed as Set<string>) : new Set(processed);
+  return [...frontier].filter((url) => typeof url === 'string' && !done.has(url));
 }
 
 /** The error a page load past a lead scan's budget fails with. */

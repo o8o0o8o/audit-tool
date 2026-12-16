@@ -4,10 +4,23 @@ import { SiteFooter } from './components/SiteFooter';
 import { SiteHeader } from './components/SiteHeader';
 import './fr-ui.css';
 import './globals.css';
+import type { Metadata } from 'next';
+import { SITE_DESCRIPTION, SITE_NAME, SITE_TITLE, SITE_URL } from '../lib/site';
 
-export const metadata = {
-  title: 'Website Audit | FocusReactive',
-  description: 'Check a website for SEO, performance, accessibility, security and UX problems',
+export const metadata: Metadata = {
+  metadataBase: new URL(SITE_URL),
+  title: SITE_TITLE,
+  description: SITE_DESCRIPTION,
+  applicationName: SITE_NAME,
+  openGraph: {
+    type: 'website',
+    siteName: SITE_NAME,
+    title: SITE_TITLE,
+    description: SITE_DESCRIPTION,
+    url: '/',
+    locale: 'en_US',
+  },
+  twitter: { card: 'summary_large_image', title: SITE_TITLE, description: SITE_DESCRIPTION },
 };
 
 // Same shell as focusreactive.com (src/_layouts/redesignPage.njk): main-wrapper > header, main, footer.

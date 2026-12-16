@@ -5,6 +5,7 @@
  */
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { SPEED_PRESET_RUN_OPTIONS } from '../preset-speeds';
 
 /** Tool major version; part of `profile_hash`. A test keeps it equal to package.json. */
 export const TOOL_MAJOR = 1;
@@ -156,10 +157,14 @@ export function toCliArgs(input: {
 export function estimateMinutes(mode: AuditMode, o: RunOptions): number {
   if (mode === 'quick') return 4;
   if (mode === 'page') return 2 + (o.perf ? 1 : 0) + (o.llm ? 2 : 0);
-  const pages = o.limit ?? 100;
+  // A speed preset sets the crawl's pace, page limit and lab run unless the options set them.
+  const preset = o.preset === 'quick' || o.preset === 'deep' ? SPEED_PRESET_RUN_OPTIONS[o.preset] : {};
+  const pages = o.limit ?? preset.limit ?? 100;
+  const concurrency = o.concurrency ?? preset.concurrency ?? 5;
+  const perf = preset.perf ?? o.perf; // as applyPresetRunOptions: the preset decides the lab run
   return Math.max(
     3,
-    Math.ceil((pages / (o.concurrency ?? 5)) * 0.2 * (o.perf ? 1.5 : 1)) +
+    Math.ceil((pages / concurrency) * 0.2 * (perf ? 1.5 : 1)) +
       3 +
       (o.llm ? 5 : 0) +
       (o.contentResearch ? 10 : 0),

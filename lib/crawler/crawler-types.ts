@@ -198,6 +198,8 @@ export interface CrawlResults {
     urlsLeftUnloaded?: number;
     /** A lead scan's page loads started so far (`NavigationBudget`), kept so a resumed run continues the count. */
     pageLoadsStarted?: number;
+    /** Page each discovered link was first found on; feeds `PageInfo.discoveredOn`. */
+    linkSources?: Map<string, string>;
     /**
      * Both crawl passes of a full audit ran to the end. Cleared when a page is loaded, so a checkpoint
      * saved mid-crawl does not read as finished; a resume that only skips loaded pages keeps it.

@@ -21,6 +21,8 @@ Vercel project `audit-tool` in the FocusReactive team, production address `https
 - **GitHub repository:** variables `PLATFORM_APP_URLS`, `PLATFORM_OIDC_AUDIENCE`, `PLATFORM_CRON_URL` and secret `PLATFORM_CRON_SECRET` (the same value as `CRON_SECRET`).
 - **The Vercel build:** the branch's preview deployment built and is Ready.
 
+- **Migrations on deploy** (since 2026-12-16): `web/vercel.json` builds with `yarn db:migrate:deploy && yarn build`. On a production build (`VERCEL_ENV=production`) `web/scripts/deploy-migrate.ts` applies `web/db/migrations` to `DATABASE_URL_UNPOOLED` (else `DATABASE_URL`) before the app is built; a failed migration fails the build and the previous deploy stays live. Preview builds skip it. A migration must therefore work with the code of the deploy before it as well, since that code serves until the new deploy is live. (Before this, migration 0013 was not applied on deploy and every worker's final status call failed with a 500.)
+
 - **Admins:** three people are created in the production database (step 2).
 
 - **Merged and deployed** (2026-11-23), and Vercel's own login (Deployment Protection) now covers preview deployments only. It used to cover the production address too, which sends every request from outside, the GitHub worker's and the cron's included, to Vercel's login instead of the app. The app is therefore reachable from the internet and protected by its own login and API keys.

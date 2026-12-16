@@ -11,6 +11,7 @@
  */
 
 import vocab from '../../data/schema-org-vocab.json';
+import { closestTerm } from '../../utils/closest-term';
 
 export type VocabFindingKind = 'unknown-type' | 'unknown-property' | 'property-not-for-type' | 'bad-context';
 
@@ -75,44 +76,13 @@ export function isSchemaOrgContext(context: unknown): boolean {
   return false;
 }
 
-function levenshtein(a: string, b: string): number {
-  if (Math.abs(a.length - b.length) > 2) return 3;
-  const prev = Array.from({ length: b.length + 1 }, (_, i) => i);
-  for (let i = 1; i <= a.length; i++) {
-    let diag = prev[0];
-    prev[0] = i;
-    for (let j = 1; j <= b.length; j++) {
-      const tmp = prev[j];
-      prev[j] = Math.min(prev[j] + 1, prev[j - 1] + 1, diag + (a[i - 1] === b[j - 1] ? 0 : 1));
-      diag = tmp;
-    }
-  }
-  return prev[b.length];
-}
-
-/** Closest known term within edit distance 2 (case-insensitive match wins outright). */
-function suggest(term: string, known: Iterable<string>): string | undefined {
-  const lower = term.toLowerCase();
-  let best: string | undefined;
-  let bestDist = 3;
-  for (const k of known) {
-    if (k.toLowerCase() === lower) return k;
-    const d = levenshtein(lower, k.toLowerCase());
-    if (d < bestDist) {
-      bestDist = d;
-      best = k;
-    }
-  }
-  return term.length >= 4 ? best : undefined;
-}
-
 /** Suggest a property, preferring ones valid for the node's type ("autor" → author, not actor). */
 function suggestProperty(prop: string, ancestors: Set<string>): string | undefined {
   const fitting = Object.keys(PROPERTIES).filter((p) => {
     const d = PROPERTIES[p];
     return d.length === 0 || d.some((t) => ancestors.has(t));
   });
-  return suggest(prop, fitting) ?? suggest(prop, Object.keys(PROPERTIES));
+  return closestTerm(prop, fitting) ?? closestTerm(prop, Object.keys(PROPERTIES));
 }
 
 /**
@@ -155,7 +125,7 @@ export function validateSchemaVocabulary(node: unknown, context: unknown): Vocab
         types.push(term);
       } else {
         checkProps = false;
-        findings.push({ kind: 'unknown-type', path, type: raw, suggestion: suggest(term, Object.keys(TYPES)) });
+        findings.push({ kind: 'unknown-type', path, type: raw, suggestion: closestTerm(term, Object.keys(TYPES)) });
       }
     }
     const label = types[0] ?? path;

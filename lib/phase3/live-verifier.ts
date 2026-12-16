@@ -29,7 +29,7 @@
  */
 
 import { chromium } from 'playwright';
-import type { Browser, BrowserContext, Page } from 'playwright';
+import type { Browser, BrowserContext, Page, Response as PageResponse } from 'playwright';
 import { AxeBuilder } from '@axe-core/playwright';
 import { parse as parseHtml } from 'node-html-parser';
 import { THRESHOLDS, DEFAULT_USER_AGENT, VIEWPORT, CRAWL_SETTINGS } from '../constants';
@@ -37,9 +37,19 @@ import { PaginationAnalyzer } from '../analyzers/seo/pagination-analyzer';
 import { withTimeout } from '../crawler/resilience';
 import { isFetchAllowed } from '../../validators';
 import { PhaseProgress } from '../utils/phase-progress';
-import { responseHeaderMap, xRobotsDirectives } from '../utils';
+import { readResponseTextCapped, responseHeaderMap, xRobotsDirectives } from '../utils';
+import {
+  blockedResponseReason,
+  isChallengeBody,
+  isChallengeResponse,
+  pickFinalMainFrame,
+  type MainFrameResponse,
+} from '../utils/blocked-fetch';
+import { classifyLinkStatus } from '../utils/link-status';
+import { followRedirects } from '../crawler/home-redirect';
 import { isVisualFinding } from '../phase2/categorize';
 import {
+  fetchSecurityTxt,
   fetchTextFile,
   securityTxtIssues,
   validateAdsTxtLines,
@@ -81,6 +91,8 @@ export type LiveStatus = 'confirmed' | 'refuted' | 'unverified';
  *   • volatile            — varies between loads (TTFB, TLS handshake, iframe presence)
  *   • site-level          — a cross-page aggregate not derivable from a per-page fetch
  *   • plural-undersampled — a plural finding whose sample didn't cover all occurrences
+ *   • blocked             — the site refused the re-fetch (401/403/429/999) or
+ *                           answered with a bot challenge; never evidence either way
  *   • llm-unsure          — the LLM stage reviewed it but couldn't decide
  *   • inconclusive        — checked, but the live reading didn't settle the claim
  */
@@ -95,6 +107,7 @@ export type VerdictReason =
   | 'volatile'
   | 'site-level'
   | 'plural-undersampled'
+  | 'blocked'
   | 'llm-unsure'
   | 'inconclusive';
 
@@ -288,6 +301,9 @@ export interface LiveSignals {
   url: string;
   finalUrl: string;
   status: number;
+  /** Why this load is not the page (a refusal status or a bot challenge), or null. Such a load is
+   *  never evidence: every check on it is `unverified` (`blocked`). */
+  blocked?: string | null;
   ttfbMs: number | null;
   htmlBytes: number;
   totalBytes: number;
@@ -585,8 +601,17 @@ async function captureOne(
     // pages — the page would then be wrongly recorded `unreachable`, killing
     // EVERY (including stable DOM/header) checker on it. The capped `networkidle`
     // settles + autoScroll below still let hydration and deferred content mount.
-    const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
-    if (!response) return null;
+    // Main-frame document responses, so a bot challenge that clears itself is judged by the page
+    // it navigates on to (the crawler's rule, pickFinalMainFrame), not by the challenge.
+    const mainFrame: Array<MainFrameResponse & { response: PageResponse }> = [];
+    page.on('response', (res) => {
+      const code = res.status();
+      if (code >= 300 && code < 400) return;
+      if (res.frame() === page.mainFrame() && res.request().isNavigationRequest())
+        mainFrame.push({ status: code, headers: res.headers(), response: res });
+    });
+    const navResponse = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+    if (!navResponse) return null;
     // Give client-side hydration / deferred content a chance to mount before we
     // read DOM signals. networkidle can never settle on sites with persistent
     // connections (analytics, websockets), so cap it and ignore the timeout.
@@ -595,6 +620,7 @@ async function captureOne(
     // scroll-loaded third parties so the DOM and network match a real visit.
     await autoScroll(page);
     await page.waitForLoadState('networkidle', { timeout: 3000 }).catch(() => undefined);
+    const response = pickFinalMainFrame(mainFrame)?.response ?? navResponse;
     const status = response.status();
     const finalUrl = response.url();
     const pageHost = new URL(finalUrl).hostname;
@@ -1156,6 +1182,7 @@ async function captureOne(
       url,
       finalUrl,
       status,
+      blocked: blockedResponseReason(status, headers, servedHtml),
       ttfbMs,
       htmlBytes,
       totalBytes,
@@ -1357,6 +1384,33 @@ const unverifiable = (reason: string, code: VerdictReason = 'under-observable'):
   reason,
   code,
 });
+
+/** The `unverified` verdict for a re-fetch the site refused or answered with a bot challenge. */
+const blockedFetch = (url: string, why: string): CheckResult =>
+  unverifiable(`${url}: ${why} — a blocked request is not evidence either way`, 'blocked');
+
+/**
+ * Why a re-fetched load is not the page a finding is about, as a verdict, or null when it is.
+ * A refusal or bot challenge is `blocked`. Any other error status is `unreachable`: a 5xx error
+ * page's markup says nothing about the page, and a 404/410 means the page as audited is gone, so
+ * a page-level claim about it can be neither confirmed nor refuted (the finding is kept).
+ */
+function notThePage(url: string, status: number, blocked: string | null | undefined): CheckResult | null {
+  if (blocked) return blockedFetch(url, blocked);
+  if (status >= 400)
+    return unverifiable(`${url} answered HTTP ${status} — an error page is not the page the finding is about`, 'unreachable');
+  return null;
+}
+
+/**
+ * Run a per-page checker on a page's live signals. The one guard every per-page path goes
+ * through: a load the site refused, answered with a bot challenge, or answered with an error
+ * status is never evidence, so the finding stays `unverified` instead of being confirmed or
+ * refuted against that page.
+ */
+function checkPage(checker: LiveChecker, s: LiveSignals, f: ReportFinding): CheckResult {
+  return notThePage(s.url, s.status, s.blocked) ?? checker.check(s, f);
+}
 
 /**
  * For RELIABLE signals (DOM structure, timing): confirmed when value > limit,
@@ -2768,13 +2822,9 @@ async function fetchSiteFile(url: string): Promise<TextFileFetch> {
 async function verifySecurityTxt(f: ReportFinding, originHint: string | null): Promise<CheckResult> {
   const origin = findingOrigin(f, originHint);
   if (!origin) return unverifiable('no site origin to fetch security.txt', 'no-example');
-  let file = await fetchSiteFile(`${origin}/.well-known/security.txt`);
-  let legacyOnly = false;
-  if (file.found === false) {
-    file = await fetchSiteFile(`${origin}/security.txt`);
-    legacyOnly = file.found === true;
-  }
-  if (file.found === undefined) return unverifiable('could not fetch security.txt', 'unreachable');
+  const { file, url, legacyOnly } = await fetchSecurityTxt(origin, fetchSiteFile);
+  if (file.found === undefined)
+    return file.blocked ? blockedFetch(url, file.blocked) : unverifiable('could not fetch security.txt', 'unreachable');
   return securityTxtVerdict(file.found ? file.body : null, file.contentType, new Date(), f.title, legacyOnly);
 }
 
@@ -2782,8 +2832,10 @@ async function verifyAdsTxt(f: ReportFinding, originHint: string | null): Promis
   const origin = findingOrigin(f, originHint);
   if (!origin) return unverifiable('no site origin to fetch ads.txt', 'no-example');
   const name = /app-ads\.txt/.test(plainTitle(f.title)) ? 'app-ads.txt' : 'ads.txt';
-  const file = await fetchSiteFile(`${origin}/${name}`);
-  if (file.found === undefined) return unverifiable(`could not fetch ${name}`, 'unreachable');
+  const url = `${origin}/${name}`;
+  const file = await fetchSiteFile(url);
+  if (file.found === undefined)
+    return file.blocked ? blockedFetch(url, file.blocked) : unverifiable(`could not fetch ${name}`, 'unreachable');
   return adsTxtVerdict(file.found ? file.body : null, f.title);
 }
 
@@ -2851,8 +2903,8 @@ async function verifyRobotsAi(f: ReportFinding, timeoutMs: number, originHint: s
     }
   }
   if (!origin) return unverifiable('no site origin to fetch robots.txt', 'no-example');
-  const body = await fetchText(`${origin}/robots.txt`, timeoutMs);
-  return robotsAiVerdict(f.title, body);
+  const robots = await readRobotsTxt(origin, timeoutMs);
+  return robots.blocked ?? robotsAiVerdict(f.title, robots.body);
 }
 
 /** Pure verdict for the "No Sitemap declared in robots.txt" finding: confirmed
@@ -2884,8 +2936,8 @@ async function verifyRobotsSitemap(
     }
   }
   if (!origin) return unverifiable('no site origin to fetch robots.txt', 'no-example');
-  const body = await fetchText(`${origin}/robots.txt`, timeoutMs);
-  return robotsSitemapVerdict(body);
+  const robots = await readRobotsTxt(origin, timeoutMs);
+  return robots.blocked ?? robotsSitemapVerdict(robots.body);
 }
 
 /**
@@ -2959,8 +3011,8 @@ async function verifyCssJsBlocked(
     }
   }
   if (!origin) return unverifiable('no site origin to fetch robots.txt', 'no-example');
-  const body = await fetchText(`${origin}/robots.txt`, timeoutMs);
-  return robotsCssJsBlockedVerdict(body);
+  const robots = await readRobotsTxt(origin, timeoutMs);
+  return robots.blocked ?? robotsCssJsBlockedVerdict(robots.body);
 }
 
 /** Page cap for the homepage reachability BFS (orphan/unreachable checks). */
@@ -2975,8 +3027,9 @@ const LOW_EQUITY_BAR = 3;
 export interface LiveSite {
   /** Normalized URLs declared in the sitemap(s); empty if none fetched. */
   sitemapUrls: Set<string>;
-  /** True when the sitemap fetch was truncated (budget / fan-out / URL cap) —
-   *  the set is INCOMPLETE, so a missing URL can't be asserted absent. */
+  /** True when the sitemap fetch was truncated (budget / fan-out / URL cap) or a
+   *  sitemap was blocked / unreachable — the set is INCOMPLETE, so a missing URL
+   *  can't be asserted absent. */
   sitemapCapped: boolean;
   /** Normalized URLs reachable from the homepage via internal links (bounded BFS,
    *  or the FULL persisted crawl graph when {@link LiveVerifyOptions.siteData} is supplied). */
@@ -3006,18 +3059,61 @@ export interface PersistedSiteGraph {
   sitemapCapped: boolean;
 }
 
-/** GET text with a timeout; null on any failure / non-2xx. */
-async function fetchText(url: string, timeoutMs: number): Promise<string | null> {
-  if (!liveFetchAllowed(url)) return null;
+/** What {@link fetchText} read: the body, or why there is none. */
+export type TextFetchResult =
+  | { body: string }
+  | {
+      body: null;
+      /** missing: a 4xx (not a refusal); unreachable: network error, 5xx or a hop the SSRF
+       *  guard refused; blocked: a refusal or bot challenge. */
+      failure: 'missing' | 'unreachable' | 'blocked';
+      reason: string;
+    };
+
+/**
+ * GET text (robots.txt, sitemaps) with a timeout. Redirects are followed by hand so every hop
+ * passes the SSRF guard, and the body read stops at `maxBytes`. A refusal or bot challenge is
+ * `blocked`, never a body (a blocked request is not evidence).
+ */
+export async function fetchText(
+  url: string,
+  timeoutMs: number,
+  maxBytes: number = THRESHOLDS.MAX_ROBOTS_FETCH,
+  fetchImpl: typeof fetch = fetch,
+): Promise<TextFetchResult> {
+  const fail = (failure: 'missing' | 'unreachable' | 'blocked', reason: string): TextFetchResult => ({
+    body: null,
+    failure,
+    reason,
+  });
+  if (!liveFetchAllowed(url)) return fail('unreachable', 'the SSRF guard refused the URL');
   try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-    const res = await fetch(url, { signal: ctrl.signal, redirect: 'follow' });
-    clearTimeout(timer);
-    return res.ok ? await res.text() : null;
+    const final = await followRedirects(new URL(url), verifyOriginHost ?? '', fetchImpl, {
+      headers: { 'User-Agent': DEFAULT_USER_AGENT },
+      timeoutMs,
+    });
+    if (!final) return fail('unreachable', 'network error, or a redirect the SSRF guard refused');
+    const { response } = final;
+    const refused = blockedResponseReason(response.status, response.headers);
+    if (refused || !response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      if (refused) return fail('blocked', refused);
+      return fail(response.status >= 500 ? 'unreachable' : 'missing', `HTTP ${response.status}`);
+    }
+    const body = await readResponseTextCapped(response, maxBytes);
+    const challenge = blockedResponseReason(response.status, response.headers, body);
+    return challenge ? fail('blocked', challenge) : { body };
   } catch {
-    return null;
+    return fail('unreachable', 'network error');
   }
+}
+
+/** robots.txt of `origin`: its body (null when there is none to read), or the `blocked` verdict. */
+async function readRobotsTxt(origin: string, timeoutMs: number): Promise<{ body: string | null; blocked?: CheckResult }> {
+  const url = `${origin}/robots.txt`;
+  const res = await fetchText(url, timeoutMs);
+  if (res.body === null && res.failure === 'blocked') return { body: null, blocked: blockedFetch(url, res.reason) };
+  return { body: res.body };
 }
 
 /**
@@ -3026,24 +3122,37 @@ async function fetchText(url: string, timeoutMs: number): Promise<string | null>
  * hit with child sitemaps still unread — the set is then INCOMPLETE, so a
  * missing URL can't be asserted as "absent from sitemap" (→ unverified).
  */
-async function fetchSitemapUrls(origin: string, timeoutMs: number): Promise<{ urls: Set<string>; capped: boolean }> {
+export async function fetchSitemapUrls(
+  origin: string,
+  timeoutMs: number,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ urls: Set<string>; capped: boolean }> {
   const urls = new Set<string>();
   const queue: string[] = [];
-  const robots = await fetchText(`${origin}/robots.txt`, timeoutMs);
+  const robotsRes = await fetchText(`${origin}/robots.txt`, timeoutMs, THRESHOLDS.MAX_ROBOTS_FETCH, fetchImpl);
+  const robots = robotsRes.body;
   if (robots) for (const m of robots.matchAll(/sitemap:\s*(\S+)/gi)) queue.push(m[1].trim());
   if (queue.length === 0) queue.push(`${origin}/sitemap.xml`);
   const seen = new Set<string>();
   let budget = 25;
   let droppedChild = false; // a child sitemap we couldn't enqueue (index fan-out cap)
+  // A sitemap (or a robots.txt that may declare sitemaps) that was blocked or unreachable — the
+  // URLs it lists are unknown. A robots.txt that answers 404 declares none.
+  let unread = robotsRes.body === null && robotsRes.failure !== 'missing';
   // Unknown total (an index fans out into children as we read it), so count-only.
   const progress = new PhaseProgress('Reading sitemaps', 0);
   while (queue.length && budget-- > 0) {
     const sm = queue.shift() as string;
     if (seen.has(sm)) continue;
     seen.add(sm);
-    const xml = await fetchText(sm, timeoutMs);
+    const res = await fetchText(sm, timeoutMs, THRESHOLDS.MAX_SITEMAP_FETCH, fetchImpl);
     progress.tick();
-    if (!xml) continue;
+    const xml = res.body;
+    if (xml === null) {
+      // A stale child that answers 404 lists no URLs; a blocked or failed one hides its URLs.
+      if (res.failure !== 'missing') unread = true;
+      continue;
+    }
     const isIndex = /<sitemapindex/i.test(xml);
     for (const m of xml.matchAll(/<loc>\s*([^<]+?)\s*<\/loc>/gi)) {
       const loc = m[1].trim();
@@ -3060,9 +3169,9 @@ async function fetchSitemapUrls(origin: string, timeoutMs: number): Promise<{ ur
     }
   }
   progress.done(`Read ${seen.size} sitemap(s), ${urls.size} URL(s)`);
-  // Incomplete if the fetch budget ran out with sitemaps still queued, or the
-  // index fan-out cap dropped a child we never read.
-  return { urls, capped: queue.length > 0 || droppedChild };
+  // Incomplete if the fetch budget ran out with sitemaps still queued, the
+  // index fan-out cap dropped a child we never read, or a sitemap could not be read.
+  return { urls, capped: queue.length > 0 || droppedChild || unread };
 }
 
 /** Bounded BFS from the homepage over internal links → reachable URL set. */
@@ -3083,7 +3192,8 @@ async function buildReachable(
   await injectNamePolyfill(context);
   let visited = 0;
   // True once we DISCOVER a reachable URL but stop enqueuing it for crawling
-  // (cap reached). The graph is then only partially explored, so a URL absent
+  // (cap reached), or a page was refused / challenged (its links are unknown).
+  // The graph is then only partially explored, so a URL absent
   // from `reachable` can't be asserted as an orphan — coverage is incomplete
   // even if the queue happens to drain to empty.
   let suppressed = false;
@@ -3098,7 +3208,17 @@ async function buildReachable(
       progress.tick();
       if (!liveFetchAllowed(url)) continue;
       try {
-        await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+        const resp = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+        // A refused, challenged or failing (5xx) page shows no links: the graph is then
+        // incomplete, never proof that a page is unreachable.
+        if (
+          resp &&
+          (resp.status() >= 500 ||
+            blockedResponseReason(resp.status(), resp.headers(), await resp.text().catch(() => '')))
+        ) {
+          suppressed = true;
+          continue;
+        }
         await page.waitForLoadState('networkidle', { timeout: 2000 }).catch(() => undefined);
         const links = await page.evaluate(() =>
           Array.from(document.querySelectorAll('a[href]'), (a) => (a as HTMLAnchorElement).href),
@@ -3130,7 +3250,17 @@ async function buildReachable(
   return { set: reachable, capped: queue.length > 0 || suppressed };
 }
 
-type LightFetch = { status: number; title: string; description: string | null; h1: string; wordCount: number };
+type LightFetch = {
+  status: number;
+  /** Why this load is not the page (refusal status or bot challenge), or null — see {@link blockedResponseReason}. */
+  blocked: string | null;
+  /** A bot challenge (by headers or body) rather than a plain status — never a dead page. */
+  challenge: boolean;
+  title: string;
+  description: string | null;
+  h1: string;
+  wordCount: number;
+};
 
 /**
  * Light fetch with retry: status + title + description + word count (no heavy
@@ -3160,6 +3290,10 @@ async function fetchLightOnce(browser: Browser, url: string, timeoutMs: number):
     // link routinely times out, which here would wrongly leave the finding unverified.
     const resp = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
     if (!resp) return null;
+    const body = await resp.text().catch(() => '');
+    const headers = resp.headers();
+    const blocked = blockedResponseReason(resp.status(), headers, body);
+    const challenge = isChallengeResponse(resp.status(), headers) || isChallengeBody(body, resp.status());
     await page.waitForLoadState('networkidle', { timeout: 3000 }).catch(() => undefined);
     const dom = await page.evaluate(() => {
       const text = (document.body?.innerText ?? '').trim();
@@ -3170,7 +3304,7 @@ async function fetchLightOnce(browser: Browser, url: string, timeoutMs: number):
         wordCount: text ? text.split(/\s+/).length : 0,
       };
     });
-    return { status: resp.status(), ...dom };
+    return { status: resp.status(), blocked, challenge, ...dom };
   } catch {
     return null;
   } finally {
@@ -3213,7 +3347,9 @@ async function verifyDuplicate(f: ReportFinding, browser: Browser, timeoutMs: nu
     fetchLight(browser, f.exampleUrls[0], timeoutMs),
     fetchLight(browser, f.exampleUrls[1], timeoutMs),
   ]);
-  if (!a || !b) return unverifiable('could not load both example pages');
+  if (!a || !b) return unverifiable('could not load both example pages', 'unreachable');
+  const skip = notThePage(f.exampleUrls[0], a.status, a.blocked) ?? notThePage(f.exampleUrls[1], b.status, b.blocked);
+  if (skip) return skip;
   return duplicateVerdict(field, isDesc ? a.description : a.title, isDesc ? b.description : b.title, f.count);
 }
 
@@ -3298,7 +3434,9 @@ async function verifyKeywordCannibalisation(
     fetchLight(browser, f.exampleUrls[0], timeoutMs),
     fetchLight(browser, f.exampleUrls[1], timeoutMs),
   ]);
-  if (!a || !b) return unverifiable('could not load both example pages');
+  if (!a || !b) return unverifiable('could not load both example pages', 'unreachable');
+  const skip = notThePage(f.exampleUrls[0], a.status, a.blocked) ?? notThePage(f.exampleUrls[1], b.status, b.blocked);
+  if (skip) return skip;
   let host: string | undefined;
   try {
     host = new URL(f.exampleUrls[0]).hostname;
@@ -3316,7 +3454,8 @@ async function verifyKeywordCannibalisation(
 /**
  * Per-page "Page has N broken outbound link(s)": the first example URL is the
  * on-site container page; the dead links are the remaining (external) example
- * URLs. Fetch the first external one and confirm a 4xx/5xx. Confirm-only — a
+ * URLs. Fetch the first external one and confirm a dead link (404/410 or a
+ * persistent 5xx; see {@link brokenOutboundVerdict}). Confirm-only — a
  * 200 means that one link recovered, but other links on the page may still be
  * dead, so we never refute (and never fetch the container, which would falsely
  * read 200).
@@ -3337,26 +3476,50 @@ async function verifyBrokenOutboundPage(f: ReportFinding, browser: Browser, time
     }
   });
   if (links.length === 0) return unverifiable('no external outbound link cited to re-fetch');
-  const state = await fetchLight(browser, links[0], timeoutMs);
-  if (!state) return unverifiable(`could not load cited outbound link ${links[0]}`);
-  return state.status >= 400
-    ? confirmed(`cited outbound link returns HTTP ${state.status}`)
-    : unverifiable(
-        `cited outbound link now returns HTTP ${state.status}; other links on the page unchecked — not dropping`,
-      );
+  const state = await fetchOutboundStatus(browser, links[0], timeoutMs);
+  if (!state) return unverifiable(`could not load cited outbound link ${links[0]}`, 'unreachable');
+  // Confirm-only: a live link now proves nothing about the page's other links.
+  const r = brokenOutboundVerdict(state.status, state.challenge);
+  return r.status === 'confirmed' ? confirmed(`cited ${r.reason}`) : r;
 }
 
 /**
- * Verdict for a re-fetched outbound link by HTTP status. Confirm-only: a 4xx/5xx
- * confirms the broken link; a sub-400 status is `unverified` (external-link
- * liveness is volatile — never drop on it). Pure, so it's unit-tested directly.
+ * Verdict for a re-fetched outbound link by HTTP status, with the same rule as the crawl's link
+ * check (`classifyLinkStatus`): only 404/410 and a 5xx that persisted through a second load
+ * confirm. 401/403/405/429/999 and bot challenges mean the site refused the check — `blocked`,
+ * never proof the page is gone. A sub-400 status is `unverified` (external-link liveness is
+ * volatile — never drop on it). Pure, so it's unit-tested directly.
  */
-export function brokenOutboundVerdict(status: number): CheckResult {
-  return status >= 400
-    ? confirmed(`outbound link returns HTTP ${status}`)
-    : unverifiable(
-        `outbound link now returns HTTP ${status}; external-link liveness is volatile (transient outage / UA gating) — not dropping`,
-      );
+export function brokenOutboundVerdict(status: number, challenge = false): CheckResult {
+  if (challenge)
+    return unverifiable(`outbound link answers a bot challenge (HTTP ${status}) — not evidence either way`, 'blocked');
+  const verdict = classifyLinkStatus(status);
+  if (verdict === 'dead') return confirmed(`outbound link returns HTTP ${status}`);
+  if (verdict === 'blocked')
+    return unverifiable(
+      `outbound link answers HTTP ${status} — the site refused the check (bot protection), not proof the page is gone`,
+      'blocked',
+    );
+  return unverifiable(
+    `outbound link now returns HTTP ${status}; external-link liveness is volatile (transient outage / UA gating) — not dropping`,
+    'volatile',
+  );
+}
+
+/**
+ * Load an outbound link for {@link brokenOutboundVerdict}. A 5xx is loaded once more: only a
+ * 5xx that persists counts as dead (a single 5xx can be a passing outage).
+ */
+async function fetchOutboundStatus(
+  browser: Browser,
+  url: string,
+  timeoutMs: number,
+): Promise<{ status: number; challenge: boolean } | null> {
+  const first = await fetchLight(browser, url, timeoutMs);
+  if (!first || first.challenge || first.status < 500 || first.status >= 600) return first;
+  await sleep(LIVE_NAV_BACKOFF_MS);
+  // A second load that fails proves nothing: the caller leaves the finding unverified.
+  return fetchLight(browser, url, timeoutMs);
 }
 
 /**
@@ -3366,10 +3529,10 @@ export function brokenOutboundVerdict(status: number): CheckResult {
  */
 async function verifyBrokenOutbound(f: ReportFinding, browser: Browser, timeoutMs: number): Promise<CheckResult> {
   if (!f.exampleUrl) return unverifiable('no outbound link cited to re-fetch');
-  const state = await fetchLight(browser, f.exampleUrl, timeoutMs);
+  const state = await fetchOutboundStatus(browser, f.exampleUrl, timeoutMs);
   return state
-    ? brokenOutboundVerdict(state.status)
-    : unverifiable(`could not load cited outbound link ${f.exampleUrl}`);
+    ? brokenOutboundVerdict(state.status, state.challenge)
+    : unverifiable(`could not load cited outbound link ${f.exampleUrl}`, 'unreachable');
 }
 
 /** Sitemap membership: confirm when the cited indexable page is absent from the sitemap. */
@@ -3382,7 +3545,7 @@ export function verifySitemapMembership(f: ReportFinding, site: LiveSite): Check
   // can't assert "absent" (never assert on incomplete data).
   return site.sitemapCapped
     ? unverifiable(
-        'sitemap fetch was truncated (large multi-sitemap index) — cannot assert the page is absent; not confirming',
+        'the sitemap set is incomplete (truncated, or a sitemap could not be read) — cannot assert the page is absent; not confirming',
       )
     : confirmed('cited page is absent from the sitemap');
 }
@@ -3453,9 +3616,33 @@ export function verifyLinkEquity(f: ReportFinding, site: LiveSite): CheckResult 
 }
 
 /**
+ * Verdict for the far page (`…/page/9999`) of a templated pagination series. Only a 404/410
+ * shows the series ends (refute); another error status says nothing about it. A thin 200
+ * confirms pagination that never terminates. Refusals and bot challenges are handled by the
+ * caller before this. Pure, so it's unit-tested directly.
+ */
+export function paginationFarPageVerdict(status: number, wordCount: number): CheckResult {
+  if (status === 404 || status === 410)
+    return refuted(`page #9999 correctly returns HTTP ${status} — pagination is bounded`);
+  if (status >= 400)
+    return unverifiable(
+      `page #9999 returns HTTP ${status} — only a 404/410 shows the series ends; not dropping`,
+      'inconclusive',
+    );
+  if (wordCount < 50)
+    return confirmed(
+      `page #9999 still returns HTTP ${status} with thin content (${wordCount} words) — pagination never terminates`,
+    );
+  return unverifiable(
+    `page #9999 returns HTTP ${status} with ${wordCount} words — inconclusive without walking the full series`,
+  );
+}
+
+/**
  * Broken/infinite pagination. Two finding forms:
  *  - Templated series (`…/page/{N}`, from the post-crawl analyzer): probe a page
- *    far past the end — a 4xx is a refute, a thin 200 confirms unboundedness.
+ *    far past the end — a 404/410 is a refute, a thin 200 confirms unboundedness
+ *    (see {@link paginationFarPageVerdict}); a refusal / bot challenge is `blocked`.
  *  - Active "next"-control probe (from pagination-analyzer): RE-RUN the same
  *    live probe on the cited pages. Catches the in-page-anchor / normal
  *    client-side-nav false positive (where "next" reaches pages that exist):
@@ -3471,16 +3658,9 @@ async function verifyPagination(f: ReportFinding, browser: Browser, timeoutMs: n
   if (m) {
     const far = m[1].replace(/\{N\}/g, '9999');
     const state = await fetchLight(browser, far, timeoutMs);
-    if (!state) return unverifiable(`could not load ${far}`);
-    if (state.status >= 400)
-      return refuted(`page #9999 correctly returns HTTP ${state.status} — pagination is bounded`);
-    if (state.wordCount < 50)
-      return confirmed(
-        `page #9999 still returns HTTP 200 with thin content (${state.wordCount} words) — pagination never terminates`,
-      );
-    return unverifiable(
-      `page #9999 returns HTTP 200 with ${state.wordCount} words — inconclusive without walking the full series`,
-    );
+    if (!state) return unverifiable(`could not load ${far}`, 'unreachable');
+    if (state.blocked) return blockedFetch(far, state.blocked);
+    return paginationFarPageVerdict(state.status, state.wordCount);
   }
 
   // Active "next"-control form — re-run the real probe on each cited page.
@@ -3495,6 +3675,7 @@ async function verifyPagination(f: ReportFinding, browser: Browser, timeoutMs: n
     const page = await context.newPage();
     let probed = 0;
     let anyEmptied = false;
+    let firstBlocked: CheckResult | null = null; // why the first unusable page was skipped
     for (const u of urls) {
       // Hard-cap each probe (parity with the crawl-time caller) so a frozen page
       // can't stall the verify pass past the rest of its budget.
@@ -3503,6 +3684,11 @@ async function verifyPagination(f: ReportFinding, browser: Browser, timeoutMs: n
         CRAWL_SETTINGS.BROKEN_PAGINATION_PROBE_TIMEOUT_MS + 2000,
         'pagination re-probe timeout',
       ).catch(() => null);
+      const skip = res?.status !== undefined ? notThePage(u, res.status, res.blocked) : null;
+      if (skip) {
+        firstBlocked ??= skip;
+        continue; // a refusal, bot challenge or error page is not the page — never counts as probed
+      }
       const nextProbe = res?.nextProbe ?? null;
       if (!nextProbe) continue; // probe couldn't run / timed out on this page
       probed++;
@@ -3512,7 +3698,7 @@ async function verifyPagination(f: ReportFinding, browser: Browser, timeoutMs: n
       // broken IN-PLACE pagination a single light probe may under-observe.
       if (nextProbe.emptyAfterClick) anyEmptied = true;
     }
-    if (probed === 0) return unverifiable('could not re-probe any cited page');
+    if (probed === 0) return firstBlocked ?? unverifiable('could not re-probe any cited page', 'unreachable');
     // Never drop when there's a hint of broken behavior we might have under-observed
     // (doctrine: don't refute on a signal a single light load can under-observe).
     if (anyEmptied)
@@ -3714,6 +3900,8 @@ export function aggregateSampledVerdict(
 export interface AnomalyEvidence {
   status: number;
   finalUrl: string;
+  /** Why the load is not the page (refusal status or bot challenge), or null. Not evidence. */
+  blocked: string | null;
   /** Viewport screenshot as base64 PNG; null when capture failed / too large. */
   screenshot: string | null;
 }
@@ -3758,6 +3946,9 @@ export async function captureAnomalyEvidence(
         // domcontentloaded (not `load`) for the same throttle/timeout reason as
         // captureOne; the networkidle settle below renders enough for the shot.
         const resp = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+        const blocked = resp
+          ? blockedResponseReason(resp.status(), resp.headers(), await resp.text().catch(() => ''))
+          : null;
         await page.waitForLoadState('networkidle', { timeout: 4000 }).catch(() => undefined);
         let screenshot: string | null = null;
         try {
@@ -3767,9 +3958,9 @@ export async function captureAnomalyEvidence(
         } catch {
           /* leave null → vision degrades to signals-only for this page */
         }
-        out.set(url, { status: resp?.status() ?? 0, finalUrl: resp?.url() ?? url, screenshot });
+        out.set(url, { status: resp?.status() ?? 0, finalUrl: resp?.url() ?? url, blocked, screenshot });
       } catch {
-        out.set(url, { status: 0, finalUrl: url, screenshot: null });
+        out.set(url, { status: 0, finalUrl: url, blocked: null, screenshot: null });
       } finally {
         await context.close().catch(() => undefined);
       }
@@ -4000,7 +4191,7 @@ export async function verifyFindings(
       // Site-wide page claim: judged against the resolved homepage. Confirm-only,
       // so no plural guard is needed (the checker never refutes).
       const r = homepageSignals
-        ? checker.check(homepageSignals, f)
+        ? checkPage(checker, homepageSignals, f)
         : unverifiable(
             siteOrigin
               ? 'could not load the site homepage for the site-wide check'
@@ -4022,7 +4213,7 @@ export async function verifyFindings(
     const results: CheckResult[] = sampleUrls.map((u) => {
       const signals = cache.get(u);
       return signals
-        ? checker.check(signals, f)
+        ? checkPage(checker, signals, f)
         : unverifiable(`could not load ${u}${unreachableReason(u)}`, 'unreachable');
     });
     verdicts.push(toVerdict(f, checker.kind, aggregateSampledVerdict(results, f.count)));
@@ -4128,5 +4319,5 @@ export function checkFindingSignals(title: string, signals: LiveSignals, count =
   if (!checker) return unverifiable('no live checker for this finding kind');
   const f: ReportFinding = { title, severity: 'HIGH', count, exampleUrls: [], kind };
   if (checker.noFetch) return checker.check({} as LiveSignals, f);
-  return guardPluralRefute(checker.check(signals, f), f);
+  return guardPluralRefute(checkPage(checker, signals, f), f);
 }

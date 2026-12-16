@@ -6,8 +6,10 @@
  *
  * 2: graduated SEO/technical scores; no performance score without a measurement; a finding with a
  *    count is never site-wide.
+ * 3: no Accessibility or Security score without a measurement (was 100) and no score at all when no
+ *    page loaded; agentic and visual findings never count in the SEO or Technical score.
  */
-export const SCORING_VERSION = 2;
+export const SCORING_VERSION = 3;
 
 /** Version of a stored snapshot; snapshots without the field were scored by the first rules. */
 export function scoringVersionOf(snapshot: object | null | undefined): number {

@@ -4,7 +4,8 @@
  */
 import { z } from 'zod';
 
-export const MODEL_VERSION = '0.1.0';
+// 0.2.0: `sitemaps.unread`; `sitemaps.total` and `scanQuality.sitemapTotal` are the whole sitemap.
+export const MODEL_VERSION = '0.2.0';
 
 /** A model version string, `major.minor.patch`. The loader refuses an unknown major. */
 export const ModelVersion = z

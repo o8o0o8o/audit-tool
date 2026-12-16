@@ -247,6 +247,7 @@ export class ExposedFilesProbe {
         : stopped
           ? 'probes blocked by the server (403/429); result incomplete'
           : `${PROBE_TARGETS.length + directories.length} paths checked`,
+      ...(stopped && !issues.length ? { blocked: true } : {}),
     };
     return { issues, checks: [check] };
   }

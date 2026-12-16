@@ -7,10 +7,11 @@ import { and, asc, eq, inArray, lt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Db } from '../../db/client';
 import { artifacts, audits, jobs } from '../../db/schema';
-import type { Platform, WorkerIdentity } from '../platform/types';
+import type { FileStore, Platform, WorkerIdentity } from '../platform/types';
 import { CoreError } from './errors';
 import { requireScope, type Principal } from './principal';
 import { findArtifactByKind } from './reports';
+import { renderPrintReportHtml } from './render-report';
 import { randomToken, sha256Hex } from './tokens';
 import { artifactExpiry } from './worker';
 
@@ -162,7 +163,17 @@ export interface JobSession {
   kind: PdfKind;
 }
 
-export async function registerJob(db: Db, identity: WorkerIdentity, token: string | null, raw: unknown) {
+/**
+ * Binds a run to a PDF job. With `files`, a print report PDF is printed from the print report of the
+ * current render (the one the dashboard shows) when the app can render one.
+ */
+export async function registerJob(
+  db: Db,
+  identity: WorkerIdentity,
+  token: string | null,
+  raw: unknown,
+  files?: FileStore,
+) {
   const input = z
     .object({ job_id: z.uuid(), attempt: z.number().int().positive(), nonce: z.string().min(8) })
     .parse(raw);
@@ -193,7 +204,7 @@ export async function registerJob(db: Db, identity: WorkerIdentity, token: strin
   if (!job) throw new CoreError('unauthorized', 'job is not waiting for this run');
   const [audit] = await db.select({ attempt: audits.currentAttempt }).from(audits).where(eq(audits.id, job.auditId));
   const src = PDF_SOURCES[job.kind as PdfKind];
-  const files = await db
+  const stored: Array<{ key: string; kind: string; path?: string }> = await db
     .select({ key: artifacts.blobKey, kind: artifacts.kind })
     .from(artifacts)
     .where(
@@ -203,6 +214,10 @@ export async function registerJob(db: Db, identity: WorkerIdentity, token: strin
         sql`${artifacts.deletedAt} is null`,
       ),
     );
+  const fresh = job.kind === 'report_print_pdf' && files ? await renderPrintReportHtml(db, files, job.auditId) : null;
+  const jobFiles = fresh
+    ? [...stored.filter((f) => f.kind !== src.md), { key: fresh.key, kind: src.md, path: src.file }]
+    : stored;
   return {
     session,
     job: {
@@ -211,7 +226,7 @@ export async function registerJob(db: Db, identity: WorkerIdentity, token: strin
       kind: job.kind,
       audit_attempt: audit?.attempt ?? 1,
       markdown: src.file,
-      files,
+      files: jobFiles,
     },
   };
 }
@@ -268,9 +283,10 @@ export async function finishJob(
   return { status: input.status };
 }
 
-/** The job worker reads only its audit's files. */
+/** The job worker reads only its audit's files, and its audit's rendered reports. */
 export async function jobFile(platform: Pick<Platform, 'files'>, s: JobSession, key: string) {
-  if (!key.startsWith(`audits/${s.auditId}/`) || key.split('/').includes('..')) throw new CoreError('forbidden');
+  const own = key.startsWith(`audits/${s.auditId}/`) || key.startsWith(`renders/${s.auditId}/`);
+  if (!own || key.split('/').includes('..')) throw new CoreError('forbidden');
   const got = await platform.files.get(key);
   if (!got) throw new CoreError('not_found');
   return got;

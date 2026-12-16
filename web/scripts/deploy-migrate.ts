@@ -4,19 +4,24 @@
  * code that needs a schema the database does not have yet. A failed migration fails the build, and
  * the deploy before it stays live.
  *
- * Only on production builds (`VERCEL_ENV=production`): previews share no database with production.
- * Uses the unpooled address when there is one (DDL and the migrator's lock want a direct session).
+ * Only on production builds (`VERCEL_ENV=production`) that have a database address: previews share
+ * no database with production, and other Vercel projects built from this repository (the app from
+ * before the platform) have none and are skipped. On the platform (`PLATFORM_MODE=production`) a
+ * missing database address fails the build. Uses the unpooled address when there is one (DDL and the migrator's lock want a direct session).
  */
 import { runMigrations } from '../db/migrate';
 
 const env = process.env.VERCEL_ENV;
-if (env !== 'production') {
-  console.log(`deploy-migrate: skipped (VERCEL_ENV=${env ?? 'unset'})`);
+const mode = process.env.PLATFORM_MODE;
+const url = process.env.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL;
+if (env !== 'production' || (!url && mode !== 'production')) {
+  console.log(
+    `deploy-migrate: skipped (VERCEL_ENV=${env ?? 'unset'}, PLATFORM_MODE=${mode ?? 'unset'}, database ${url ? 'set' : 'not set'})`,
+  );
   process.exit(0);
 }
-const url = process.env.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL;
 if (!url) {
-  console.error('deploy-migrate: neither DATABASE_URL_UNPOOLED nor DATABASE_URL is set');
+  console.error('deploy-migrate: PLATFORM_MODE=production but neither DATABASE_URL_UNPOOLED nor DATABASE_URL is set');
   process.exit(1);
 }
 runMigrations(url).then(

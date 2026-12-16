@@ -3,7 +3,7 @@
  * second request for the same audit and kind joins it. The job runs on a worker that registers and
  * heartbeats like an audit attempt, bound to the `jobs` row.
  */
-import { and, asc, eq, inArray, lt, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, lt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Db } from '../../db/client';
 import { artifacts, audits, jobs } from '../../db/schema';
@@ -279,14 +279,31 @@ export async function finishJob(
       throw new CoreError('invalid_input', 'artifact outside the audit');
     const [audit] = await db.select({ source: audits.source }).from(audits).where(eq(audits.id, s.auditId));
     const kind = PDF_SOURCES[s.kind].pdf;
-    await db.insert(artifacts).values({
-      auditId: s.auditId,
-      kind,
-      blobKey: input.artifact.key,
-      bytes: input.artifact.bytes,
-      sha256: input.artifact.sha256,
-      createdAt: now,
-      expiresAt: artifactExpiry(kind, audit?.source ?? 'api', now),
+    const { key, bytes, sha256 } = input.artifact;
+    // A reprint uploads to the same key: the earlier row goes, so retention never deletes the file
+    // the new row points to when the earlier row expires.
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`artifact:${s.auditId}:${kind}`}))`);
+      await tx
+        .update(artifacts)
+        .set({ deletedAt: now })
+        .where(
+          and(
+            eq(artifacts.auditId, s.auditId),
+            eq(artifacts.kind, kind),
+            eq(artifacts.blobKey, key),
+            isNull(artifacts.deletedAt),
+          ),
+        );
+      await tx.insert(artifacts).values({
+        auditId: s.auditId,
+        kind,
+        blobKey: key,
+        bytes,
+        sha256,
+        createdAt: now,
+        expiresAt: artifactExpiry(kind, audit?.source ?? 'api', now),
+      });
     });
   }
   await db

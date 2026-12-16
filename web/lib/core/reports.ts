@@ -163,11 +163,18 @@ export const REPORT_HEADERS = {
 } as const;
 
 /**
- * The HTML a run stored before the print report shipped sets no `window.PRINT_REPORT`, so its
- * Report PDF prints the dashboard. Once a print report was rebuilt for the audit, the stored HTML
- * served is given the link (at its end: a script before the doctype would put the page in quirks mode).
+ * The HTML a run stored before the print report shipped prints the dashboard: its Report PDF button
+ * calls a global `saveToPDF()` that prints the page, and its `p` key calls `window.print()`; neither
+ * reads `window.PRINT_REPORT`. Once a print report was rebuilt for the audit, the stored HTML served
+ * is given a script that points both at it, as a current report's Report PDF does (opens it with its
+ * print dialog). Browser printing (Ctrl+P) still prints the page. Appended at the end: a script
+ * before the doctype would put the page in quirks mode, and it must run after the page's own script.
  */
 export function linkPrintReport(html: string, hasPrintReport: boolean): string {
   if (!hasPrintReport || html.includes('window.PRINT_REPORT')) return html;
-  return `${html}\n<script>window.PRINT_REPORT = "audit-report.print.html";</script>\n`;
+  return `${html}\n${PRINT_REPORT_LINK}\n`;
 }
+
+const PRINT_REPORT_LINK =
+  '<script>(function(){var f="audit-report.print.html";window.PRINT_REPORT=f;' +
+  'function o(){window.open(f+"#print","_blank","noopener")}window.saveToPDF=o;window.print=o;})();</script>';

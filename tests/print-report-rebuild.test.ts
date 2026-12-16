@@ -9,7 +9,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:f
 import os from 'node:os';
 import path from 'node:path';
 import { rebuildPrintReport } from '../lib/platform-worker/render-pdf-job';
+import { chromium, type Page } from 'playwright';
 import { linkPrintReport } from '../web/lib/core/reports';
+import { wrapReport } from '../web/lib/report-shell';
 import { writeFixtureRun } from './platform/helpers';
 
 void test('the print report is rebuilt from a raw archive of the run', () => {
@@ -41,12 +43,61 @@ void test('a missing raw archive fails the rebuild', () => {
   }
 });
 
+/** The print handlers of a report stored before the print report shipped (lib/reports/sections, ad5ffd6). */
+const OLD_REPORT = `<!DOCTYPE html><html><head><title>r</title></head><body>
+<button id="pdf" onclick="saveToPDF()">Report PDF</button>
+<script>
+  function saveToPDF() { setTimeout(function () { window.print(); }, 0); }
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'p' && !e.ctrlKey && !e.metaKey) window.print();
+  });
+</script></body></html>`;
+
+const SHELL = { header: '<header>h</header>', footer: '<footer>f</footer>', css: '', fontFaces: '' };
+
+/** Serves `html` as the view page and returns the addresses of the tabs `act` opens. */
+async function opened(html: string, act: (page: Page) => Promise<void>): Promise<string[]> {
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext();
+    await context.route('https://app.test/**', (route) =>
+      route.fulfill({
+        contentType: 'text/html',
+        body: route.request().url().endsWith('/view') ? html : 'print report',
+      }),
+    );
+    const page = await context.newPage();
+    await page.goto('https://app.test/internal/audits/a/view');
+    await act(page);
+    await page.waitForTimeout(300);
+    return context
+      .pages()
+      .filter((p) => p !== page)
+      .map((p) => p.url());
+  } finally {
+    await browser.close();
+  }
+}
+
+const PRINT_URL = 'https://app.test/r/tok/audit-report.print.html#print';
+
+void test('Report PDF and p on an old stored report open the rebuilt print report, in the view shell', async () => {
+  const html = wrapReport(linkPrintReport(OLD_REPORT, true), SHELL, '/r/tok/');
+  assert.deepEqual(await opened(html, (p) => p.click('#pdf')), [PRINT_URL]);
+  assert.deepEqual(await opened(html, (p) => p.keyboard.press('p')), [PRINT_URL]);
+});
+
+void test('without a print report the old stored report still prints itself', async () => {
+  const html = wrapReport(linkPrintReport(OLD_REPORT, false), SHELL, '/r/tok/');
+  assert.deepEqual(await opened(html, (p) => p.click('#pdf')), []);
+});
+
 void test('the stored dashboard links the print report only when one exists', () => {
   const html = '<!DOCTYPE html><html><body>report</body></html>';
   assert.equal(linkPrintReport(html, false), html);
   const linked = linkPrintReport(html, true);
   assert.ok(linked.startsWith('<!DOCTYPE html>'), 'nothing before the doctype');
-  assert.match(linked, /window\.PRINT_REPORT = "audit-report\.print\.html"/);
+  assert.match(linked, /window\.PRINT_REPORT=f/);
   const already = '<html><script>window.PRINT_REPORT = "x";</script></html>';
   assert.equal(linkPrintReport(already, true), already);
 });

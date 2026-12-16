@@ -280,7 +280,7 @@ Every table the loader fills from chunks has a `chunk` column, which is what "de
 | `technologies` | `audit_id`, `name`, `kind` (`cms`/`framework`/`library`/`runtime`/`server`/`cdn`/`hosting`/`analytics`/`tag_manager`/`consent`/`session_replay`/`chat`/`ads`/`forms`/`crm`/`ab_testing`/`search`/`other`), `version`, `confidence`, `eol_date`, `evidence` jsonb | Stack rows come from the fingerprint step, which runs in every audit started through the platform (§8.4) |
 | `tracking_ids` | `audit_id`, `kind` (`ga4`/`gtm`/`meta_pixel`/`ua`/`ads`/`other`), `value`, `pages_seen`, `sends_hits` | |
 | `content_research` | `audit_id`, `competitors` jsonb, `gaps` jsonb, `plan` jsonb | Phase 4 |
-| `artifacts` | `id` (UUID), `audit_id`, `page_url` null, `finding_id` null, `kind` (`report_html`/`report_md`/`report_pdf`/`report_print_html`/`report_print_pdf`/`report_verified_md`/`report_verified_pdf`/`content_research_md`/`content_research_pdf`/`teaser_md`/`teaser_pdf`/`screenshot`/`evidence`/`gate_evidence`/`raw_archive`), `blob_key`, `bytes`, `sha256`, `expires_at` null, `deleted_at` null | Text kinds, `raw_archive` and `gate_evidence` (the raw answers behind lead facts, small files) never expire |
+| `artifacts` | `id` (UUID), `audit_id`, `page_url` null, `finding_id` null, `kind` (`report_html`/`report_md`/`report_pdf`/`report_verified_md`/`report_verified_pdf`/`content_research_md`/`content_research_pdf`/`teaser_md`/`teaser_pdf`/`screenshot`/`evidence`/`gate_evidence`/`raw_archive`), `blob_key`, `bytes`, `sha256`, `expires_at` null, `deleted_at` null | Text kinds, `raw_archive` and `gate_evidence` (the raw answers behind lead facts, small files) never expire |
 
 **A blocked request is never evidence.** `buildAuditModel` drops findings raised on a page that was blocked or challenged (`pages.blocked`). A `blocked` scan has no scores. A `partial` scan's scores are computed from the pages that were read and carry the state.
 
@@ -569,7 +569,7 @@ create table artifacts (
   page_url   text,
   finding_id uuid references findings(id) on delete set null,
   kind       text not null check (kind in
-               ('report_html','report_md','report_pdf','report_print_html','report_print_pdf','report_verified_md','report_verified_pdf',
+               ('report_html','report_md','report_pdf','report_verified_md','report_verified_pdf',
                 'content_research_md','content_research_pdf','teaser_md','teaser_pdf',
                 'screenshot','evidence','gate_evidence','raw_archive')),
   blob_key   text not null,
@@ -901,8 +901,8 @@ A webhook is sent only for audits the client started (cases 2, 3 and 5). Sharing
 | `get_tech_stack` | `domain`/`audit_id`, `kinds?` | technologies and vendors, versions, confidence, EOL; tracking IDs | 4 |
 | `list_check_types` | `family?`, `category?` | the finding vocabulary | 4 |
 | `get_prospect` / `list_prospects` | `domain` / `stage?`, `fit_score_min?`, `do_not_contact?` | prospect rows | 2 |
-| `get_report_url` | `audit_id`, `kind` (`html`/`md`/`pdf`/`print_html`/`print_pdf`/`verified_md`/`verified_pdf`/`content_research_md`/`content_research_pdf`/`teaser_md`/`teaser_pdf`) | a report-token link (§7) valid 1 h, made per call; `not_generated` when that file was not made | 2 |
-| `request_pdf` | `audit_id`, `kind` (`pdf`/`verified_pdf`/`content_research_pdf`/`teaser_pdf`/`report_print_pdf`: the client PDF, printed from the print report of the same render as the dashboard, or the stored `audit-report.print.html` where the app cannot render) | `status` (`queued`/`ready`); joins a job already queued for that audit and kind. `report_print_pdf` is printed again on each request where the app can render the report, so a rescore reaches the PDF; a reprint writes over the same file and marks the earlier row deleted, so one row stays and retention follows the newest; where it cannot (`auditToolAvailable()` false, e.g. production on Vercel) it is `ready` once a print PDF exists, and the first request prints the stored `audit-report.print.html`; a reprint that cannot render a fresh print report fails and the stored PDF stays | 2 |
+| `get_report_url` | `audit_id`, `kind` (`html`/`md`/`pdf`/`verified_md`/`verified_pdf`/`content_research_md`/`content_research_pdf`/`teaser_md`/`teaser_pdf`) | a report-token link (§7) valid 1 h, made per call; `not_generated` when that file was not made | 2 |
+| `request_pdf` | `audit_id`, `kind` | `status` (`queued`/`ready`); joins a job already queued for that audit and kind | 2 |
 | `get_finding` | `finding_id` | description, fix, occurrences (paged), artifact links | 6 |
 | `get_top_issues` | `audit_id`/`domain`, `limit?`, `section?` | ranked, merged issues as the report shows them, with business impact and narrative | 6 |
 | `list_pages` | `audit_id`/`domain`, `status_code?`, `template?`, `url_contains?`, `has_code?`, metric thresholds, `fields?` | pages | 6 |
@@ -983,8 +983,6 @@ The full REST mirror of the MCP tools, with OpenAPI, waits (§11). What exists n
 There is one way to open a report or a file, whoever asks:
 
 - `/r/{token}/report.html` and `/r/{token}/a/{artifact}`. The token is signed and names one audit and an expiry (1 h). The renderer emits relative links (`a/{artifact}`), which resolve under the same prefix, so screenshots need no cookie.
-- Report PDF in `report.html` opens `audit-report.print.html` only when the audit has a `report_print_html` artifact that has not been deleted (`renderReportHtml` checks for one, and the answer is part of the render cache key). Audits from before the print report existed print the dashboard instead.
-- `/r/{token}/audit-report.print.html` serves the print report built in the same render as `report.html` (cached next to it as `renders/<audit>/….print.html`, so its scores match the dashboard's); where the app cannot render, the stored artifact.
 - The app makes the token after checking the caller: the internal run page (cookie), `/scan/{audit_id}` (public audits only), `get_report_url` (API key), and `/internal/audits/{id}/a/{artifact}`, which checks the cookie and redirects to a fresh token address.
 - The route keeps today's sandbox header (`Content-Security-Policy: sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals`, never `allow-same-origin`; `allow-downloads` lets the report's CSV/Markdown exports save files and `allow-modals` lets Report PDF open the print dialog): a report contains text the audited site controls, and it must never run with the app's origin or the internal cookie. Because the token is in the path, the sandbox does not get in the way of loading images.
 - It also sends `Referrer-Policy: no-referrer`, so the token never reaches the audited site through a link in the report.

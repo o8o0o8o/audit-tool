@@ -3,35 +3,31 @@
  * second request for the same audit and kind joins it. The job runs on a worker that registers and
  * heartbeats like an audit attempt, bound to the `jobs` row.
  */
-import { and, asc, eq, inArray, isNull, lt, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, lt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Db } from '../../db/client';
 import { artifacts, audits, jobs } from '../../db/schema';
-import type { FileStore, Platform, WorkerIdentity } from '../platform/types';
+import type { Platform, WorkerIdentity } from '../platform/types';
 import { CoreError } from './errors';
 import { requireScope, type Principal } from './principal';
 import { findArtifactByKind } from './reports';
-import { renderPrintReportHtml } from './render-report';
-import { auditToolAvailable } from './rescore';
 import { randomToken, sha256Hex } from './tokens';
 import { artifactExpiry } from './worker';
 
-/** PDF kinds and the source each is printed from (Markdown; the print report's HTML for report_print_pdf). */
+/** PDF kinds and the Markdown each is printed from. */
 export const PDF_SOURCES = {
   pdf: { md: 'report_md', pdf: 'report_pdf', file: 'audit-report.md' },
   verified_pdf: { md: 'report_verified_md', pdf: 'report_verified_pdf', file: 'audit-report.verified.md' },
   content_research_pdf: { md: 'content_research_md', pdf: 'content_research_pdf', file: 'content-research-report.md' },
   teaser_pdf: { md: 'teaser_md', pdf: 'teaser_pdf', file: 'lead/teaser.md' },
-  report_print_pdf: { md: 'report_print_html', pdf: 'report_print_pdf', file: 'audit-report.print.html' },
 } as const;
 export type PdfKind = keyof typeof PDF_SOURCES;
-export const PdfKindSchema = z.enum(Object.keys(PDF_SOURCES) as [PdfKind, ...PdfKind[]]);
+export const PdfKindSchema = z.enum(['pdf', 'verified_pdf', 'content_research_pdf', 'teaser_pdf']);
 
 export async function requestPdf(
   db: Db,
   principal: Principal,
   raw: { audit_id: string; kind: string },
-  canRender: () => boolean = () => auditToolAvailable(),
 ): Promise<{ status: 'queued' | 'ready'; job_id: string | null }> {
   requireScope(principal, 'audits:pdf');
   const auditId = z.uuid().parse(raw.audit_id);
@@ -39,11 +35,7 @@ export async function requestPdf(
   const [audit] = await db.select({ status: audits.status }).from(audits).where(eq(audits.id, auditId));
   if (!audit) throw new CoreError('not_found', 'audit not found');
   if (audit.status !== 'succeeded') throw new CoreError('audit_not_ready', 'the audit has not finished');
-  // A rescore changes the print report's scores, so the client PDF is printed again on every request
-  // where the app can render it; elsewhere a reprint would only fail, so the stored PDF is ready.
-  const reprint = kind === 'report_print_pdf' && canRender();
-  if (!reprint && (await findArtifactByKind(db, auditId, PDF_SOURCES[kind].pdf)))
-    return { status: 'ready', job_id: null };
+  if (await findArtifactByKind(db, auditId, PDF_SOURCES[kind].pdf)) return { status: 'ready', job_id: null };
   if (!(await findArtifactByKind(db, auditId, PDF_SOURCES[kind].md)))
     throw new CoreError('not_generated', `no Markdown for ${kind} in this audit`);
   const clientId = principal.kind === 'client' ? principal.clientId : null;
@@ -169,18 +161,7 @@ export interface JobSession {
   kind: PdfKind;
 }
 
-/**
- * Binds a run to a PDF job. With `files`, a print report PDF is printed from the print report of the
- * current render (the one the dashboard shows) when the app can render one. A reprint that cannot
- * render one fails, so the stored PDF is never replaced by a copy of the stored, older print report.
- */
-export async function registerJob(
-  db: Db,
-  identity: WorkerIdentity,
-  token: string | null,
-  raw: unknown,
-  files?: FileStore,
-) {
+export async function registerJob(db: Db, identity: WorkerIdentity, token: string | null, raw: unknown) {
   const input = z
     .object({ job_id: z.uuid(), attempt: z.number().int().positive(), nonce: z.string().min(8) })
     .parse(raw);
@@ -211,7 +192,7 @@ export async function registerJob(
   if (!job) throw new CoreError('unauthorized', 'job is not waiting for this run');
   const [audit] = await db.select({ attempt: audits.currentAttempt }).from(audits).where(eq(audits.id, job.auditId));
   const src = PDF_SOURCES[job.kind as PdfKind];
-  const stored: Array<{ key: string; kind: string; path?: string }> = await db
+  const files = await db
     .select({ key: artifacts.blobKey, kind: artifacts.kind })
     .from(artifacts)
     .where(
@@ -221,17 +202,6 @@ export async function registerJob(
         sql`${artifacts.deletedAt} is null`,
       ),
     );
-  const fresh =
-    job.kind === 'report_print_pdf' && files
-      ? await renderPrintReportHtml(db, files, job.auditId).catch(() => null)
-      : null;
-  if (!fresh && job.kind === 'report_print_pdf' && (await findArtifactByKind(db, job.auditId, src.pdf))) {
-    await db.update(jobs).set({ status: 'failed', finishedAt: new Date() }).where(eq(jobs.id, job.id));
-    throw new CoreError('not_generated', 'print report cannot be re-rendered');
-  }
-  const jobFiles = fresh
-    ? [...stored.filter((f) => f.kind !== src.md), { key: fresh.key, kind: src.md, path: src.file }]
-    : stored;
   return {
     session,
     job: {
@@ -240,7 +210,7 @@ export async function registerJob(
       kind: job.kind,
       audit_attempt: audit?.attempt ?? 1,
       markdown: src.file,
-      files: jobFiles,
+      files,
     },
   };
 }
@@ -279,31 +249,14 @@ export async function finishJob(
       throw new CoreError('invalid_input', 'artifact outside the audit');
     const [audit] = await db.select({ source: audits.source }).from(audits).where(eq(audits.id, s.auditId));
     const kind = PDF_SOURCES[s.kind].pdf;
-    const { key, bytes, sha256 } = input.artifact;
-    // A reprint uploads to the same key: the earlier row goes, so retention never deletes the file
-    // the new row points to when the earlier row expires.
-    await db.transaction(async (tx) => {
-      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`artifact:${s.auditId}:${kind}`}))`);
-      await tx
-        .update(artifacts)
-        .set({ deletedAt: now })
-        .where(
-          and(
-            eq(artifacts.auditId, s.auditId),
-            eq(artifacts.kind, kind),
-            eq(artifacts.blobKey, key),
-            isNull(artifacts.deletedAt),
-          ),
-        );
-      await tx.insert(artifacts).values({
-        auditId: s.auditId,
-        kind,
-        blobKey: key,
-        bytes,
-        sha256,
-        createdAt: now,
-        expiresAt: artifactExpiry(kind, audit?.source ?? 'api', now),
-      });
+    await db.insert(artifacts).values({
+      auditId: s.auditId,
+      kind,
+      blobKey: input.artifact.key,
+      bytes: input.artifact.bytes,
+      sha256: input.artifact.sha256,
+      createdAt: now,
+      expiresAt: artifactExpiry(kind, audit?.source ?? 'api', now),
     });
   }
   await db
@@ -314,10 +267,9 @@ export async function finishJob(
   return { status: input.status };
 }
 
-/** The job worker reads only its audit's files, and its audit's rendered reports. */
+/** The job worker reads only its audit's files. */
 export async function jobFile(platform: Pick<Platform, 'files'>, s: JobSession, key: string) {
-  const own = key.startsWith(`audits/${s.auditId}/`) || key.startsWith(`renders/${s.auditId}/`);
-  if (!own || key.split('/').includes('..')) throw new CoreError('forbidden');
+  if (!key.startsWith(`audits/${s.auditId}/`) || key.split('/').includes('..')) throw new CoreError('forbidden');
   const got = await platform.files.get(key);
   if (!got) throw new CoreError('not_found');
   return got;

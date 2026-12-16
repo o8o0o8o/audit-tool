@@ -8,8 +8,6 @@ export function RunActions(props: {
   succeeded: boolean;
   hasReportMd: boolean;
   hasPdf: boolean;
-  /** The client PDF's source (audits run since it shipped); the PDF is printed again on each request. */
-  hasPrintHtml?: boolean;
   /** The cap that stopped the crawl; the audit can then be continued with a higher one. */
   pageCap?: number | null;
 }) {
@@ -84,14 +82,9 @@ export function RunActions(props: {
           Cancel audit
         </button>
       )}
-      {props.succeeded && props.hasPrintHtml && (
-        <button type="button" className="btn btn--outline" onClick={() => void post('pdf', { kind: 'report_print_pdf' })}>
-          Generate report PDF
-        </button>
-      )}
       {props.succeeded && props.hasReportMd && !props.hasPdf && (
         <button type="button" className="btn btn--outline" onClick={() => void post('pdf', { kind: 'pdf' })}>
-          Generate curated PDF
+          Generate PDF
         </button>
       )}
       {message && <span className="muted">{message}</span>}

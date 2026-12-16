@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull, lt, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, lt } from 'drizzle-orm';
 import type { Db } from '../../db/client';
 import { artifacts, auditRunData, audits, pages } from '../../db/schema';
 import type { FileStore } from '../platform/types';
@@ -123,22 +123,13 @@ export async function runRetention(
   now = new Date(),
 ): Promise<{ files: number; rateEvents: number; checkpoints: number; pageData: number }> {
   const expired = await db
-    .select({ id: artifacts.id, key: artifacts.blobKey, auditId: artifacts.auditId, kind: artifacts.kind })
+    .select({ id: artifacts.id, key: artifacts.blobKey })
     .from(artifacts)
     .where(and(isNull(artifacts.deletedAt), lt(artifacts.expiresAt, now)))
     .limit(500);
   for (const a of expired) {
-    // Same lock as a reprint's `finishJob`, which retires this row and adds a live one for the same key.
-    await db.transaction(async (tx) => {
-      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`artifact:${a.auditId}:${a.kind}`}))`);
-      const live = await tx
-        .select({ id: artifacts.id })
-        .from(artifacts)
-        .where(and(eq(artifacts.blobKey, a.key), isNull(artifacts.deletedAt)));
-      if (!live.some((r) => r.id === a.id)) return;
-      if (live.length === 1) await files.delete([a.key]);
-      await tx.update(artifacts).set({ deletedAt: now }).where(eq(artifacts.id, a.id));
-    });
+    await files.delete([a.key]);
+    await db.update(artifacts).set({ deletedAt: now }).where(eq(artifacts.id, a.id));
   }
   return {
     files: expired.length,

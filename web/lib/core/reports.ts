@@ -12,8 +12,6 @@ export const REPORT_KINDS = {
   html: 'report_html',
   md: 'report_md',
   pdf: 'report_pdf',
-  print_html: 'report_print_html',
-  print_pdf: 'report_print_pdf',
   verified_md: 'report_verified_md',
   verified_pdf: 'report_verified_pdf',
   content_research_md: 'content_research_md',

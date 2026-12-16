@@ -175,8 +175,6 @@ export const ARTIFACT_KINDS = [
   'report_html',
   'report_md',
   'report_pdf',
-  'report_print_html',
-  'report_print_pdf',
   'report_verified_md',
   'report_verified_pdf',
   'content_research_md',

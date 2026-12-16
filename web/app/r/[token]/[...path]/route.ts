@@ -7,12 +7,9 @@ import {
   reportTokenTarget,
   servedByReportLink,
 } from '../../../../lib/core/reports';
-import { PDF_SOURCES } from '../../../../lib/core/jobs';
-import { hasPrintReport, renderPrintReportHtml, renderReportHtml } from '../../../../lib/core/render-report';
+import { renderReportHtml } from '../../../../lib/core/render-report';
 import { secretFromEnv } from '../../../../lib/core/tokens';
 import { ctx } from '../../../../lib/server';
-
-const PRINT_REPORT_FILE = PDF_SOURCES.report_print_pdf.file;
 
 export const dynamic = 'force-dynamic';
 
@@ -41,14 +38,6 @@ export async function GET(_request: Request, { params }: { params: Promise<{ tok
     const html = await renderReportHtml(db, platform.files, auditId);
     if (html !== null)
       return new Response(html, {
-        headers: { ...REPORT_HEADERS, 'Content-Type': 'text/html; charset=utf-8', 'Content-Disposition': 'inline' },
-      });
-  }
-  if (path.length === 1 && path[0] === PRINT_REPORT_FILE && (await hasPrintReport(db, auditId))) {
-    // From the same render as report.html, so its scores match the dashboard's.
-    const fresh = await renderPrintReportHtml(db, platform.files, auditId);
-    if (fresh)
-      return new Response(fresh.html, {
         headers: { ...REPORT_HEADERS, 'Content-Type': 'text/html; charset=utf-8', 'Content-Disposition': 'inline' },
       });
   }

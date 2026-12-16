@@ -2290,13 +2290,7 @@ ${noScore ? '' : `        'Security Score': {
       window.addEventListener('beforeprint', _prepareForPrint);
       window.addEventListener('afterprint', _restoreAfterPrint);
 
-      // Report PDF: the print report next to this file (summary, performance, charts, insights on
-      // A4), opened in a new tab with its print dialog. Without one (a comparison), this page prints.
       function saveToPDF() {
-          if (window.PRINT_REPORT) {
-              window.open(window.PRINT_REPORT + '#print', '_blank', 'noopener');
-              return;
-          }
           _prepareForPrint();
           // Wait for chart images to render before triggering print
           setTimeout(function() {
@@ -2512,9 +2506,9 @@ ${noScore ? '' : `        'Security Score': {
                       }
                       break;
                   case 'p':
-                      // Report PDF (the print report)
+                      // Toggle print view
                       if (!e.ctrlKey && !e.metaKey) {
-                          saveToPDF();
+                          window.print();
                       }
                       break;
                   case '1': case '2': case '3': case '4': case '5': case '6': case '7': case '8': case '9':

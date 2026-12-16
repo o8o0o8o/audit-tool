@@ -215,7 +215,7 @@ export const artifacts = pgTable(
   (t) => [
     check(
       'artifacts_kind',
-      sql`${t.kind} in ('report_html','report_md','report_pdf','report_print_html','report_print_pdf','report_verified_md','report_verified_pdf','content_research_md','content_research_pdf','teaser_md','teaser_pdf','screenshot','evidence','gate_evidence','raw_archive')`,
+      sql`${t.kind} in ('report_html','report_md','report_pdf','report_verified_md','report_verified_pdf','content_research_md','content_research_pdf','teaser_md','teaser_pdf','screenshot','evidence','gate_evidence','raw_archive')`,
     ),
     index('artifacts_audit').on(t.auditId, t.kind),
     // A report asks for each of its files by key.

@@ -15,7 +15,8 @@ interface JobInfo {
   kind: PdfKind;
   audit_attempt: number;
   markdown: string;
-  files: Array<{ key: string; kind: string }>;
+  /** `path`: where the file goes in the run folder, when its key is not under the audit's attempt. */
+  files: Array<{ key: string; kind: string; path?: string }>;
 }
 
 export async function runPdfJob(env: WorkerEnv): Promise<number> {
@@ -32,7 +33,7 @@ export async function runPdfJob(env: WorkerEnv): Promise<number> {
   try {
     const dir = path.join(env.workDir, 'run');
     for (const f of job.files) {
-      const rel = f.key.split('/').slice(3).join('/');
+      const rel = f.path ?? f.key.split('/').slice(3).join('/');
       if (!rel || rel.includes('..')) continue;
       const r = await fetch(`${env.appUrl}/api/worker/file?key=${encodeURIComponent(f.key)}`, {
         headers: { authorization: `Bearer ${session}` },

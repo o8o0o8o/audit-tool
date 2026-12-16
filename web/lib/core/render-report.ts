@@ -10,14 +10,14 @@
  * app runs without the audit tool (a Vercel function), nothing is rendered here.
  */
 import { execFile } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
-import { and, asc, desc, eq, inArray, lt, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, lt, ne, sql } from 'drizzle-orm';
 import type { Db } from '../../db/client';
-import { auditDocuments, auditRunData, audits, pages, scores } from '../../db/schema';
+import { artifacts, auditDocuments, auditRunData, audits, pages, scores } from '../../db/schema';
 import type { FileStore } from '../platform/types';
 import { repoRootFrom } from '../platform/local/dispatcher';
 import { auditToolAvailable, ensureScored, hashSources, scoringVersion } from './rescore';
@@ -138,14 +138,62 @@ export async function auditHistory(db: Db, audit: AuditRow): Promise<HistoryEntr
   });
 }
 
+/** Whether the audit stores its print report, which the rendered report's Report PDF opens. */
+export async function hasPrintReport(db: Db, auditId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: artifacts.id })
+    .from(artifacts)
+    .where(and(eq(artifacts.auditId, auditId), eq(artifacts.kind, 'report_print_html'), isNull(artifacts.deletedAt)))
+    .limit(1);
+  return Boolean(row);
+}
+
+export function renderCacheKey(
+  auditId: string,
+  version: string,
+  history: number,
+  stale: number,
+  printReport: boolean,
+): string {
+  return `renders/${auditId}/${version}-h${history}-s${stale}-p${printReport ? 1 : 0}.html`;
+}
+
+export function renderScriptArgs(
+  root: string,
+  files: { runDir: string; out: string; historyFile: string },
+  options: { preset?: string | null; sections?: string[] },
+  printReport: boolean,
+): string[] {
+  return [
+    '--import',
+    pathToFileURL(path.join(root, 'node_modules', 'tsx', 'dist', 'loader.mjs')).href,
+    path.join(root, 'scripts', 'render-report.ts'),
+    `--run=${files.runDir}`,
+    `--out=${files.out}`,
+    `--history=${files.historyFile}`,
+    ...(options.preset ? [`--preset=${options.preset}`] : []),
+    ...(options.sections?.length ? [`--sections=${options.sections.join(',')}`] : []),
+    ...(printReport ? [] : ['--no-print-report']),
+  ];
+}
+
+/** The print report built in the same render as the dashboard cached at `key`. */
+export function printCacheKey(key: string): string {
+  return key.replace(/\.html$/, '.print.html');
+}
+
 const inflight = new Map<string, Promise<string | null>>();
 
-/**
- * The report HTML for an audit, rendered from the database with the current code (cached), or null.
- * Null also where the audit tool is not installed next to the app: the caller then serves the HTML
- * the run stored.
- */
-export async function renderReportHtml(db: Db, files: FileStore, auditId: string): Promise<string | null> {
+interface RenderPlan {
+  audit: AuditRow;
+  key: string;
+  root: string;
+  history: HistoryEntry[];
+  printReport: boolean;
+}
+
+/** Scores the audit and its History with the current code and names the cache entry its render goes to. */
+async function planRender(db: Db, files: FileStore, auditId: string): Promise<RenderPlan | null> {
   if (!auditToolAvailable()) return null;
   const [audit] = await db.select().from(audits).where(eq(audits.id, auditId));
   if (!audit || audit.status !== 'succeeded') return null;
@@ -160,14 +208,53 @@ export async function renderReportHtml(db: Db, files: FileStore, auditId: string
   await ensureScored(db, files, [audit.id, ...earlier]);
   const history = await auditHistory(db, audit);
   const stale = history.filter((h) => !h.scoredWithCurrentRules).length;
-  const key = `renders/${auditId}/${rendererVersion(root)}-h${history.length}-s${stale}.html`;
-  const cached = await files.get(key);
-  if (cached) return new Response(cached.body).text();
-  const running = inflight.get(key);
+  const printReport = await hasPrintReport(db, auditId);
+  const key = renderCacheKey(auditId, rendererVersion(root), history.length, stale, printReport);
+  return { audit, key, root, history, printReport };
+}
+
+function startRender(db: Db, files: FileStore, plan: RenderPlan): Promise<string | null> {
+  const running = inflight.get(plan.key);
   if (running) return running;
-  const job = render(db, files, audit, key, root, history).finally(() => inflight.delete(key));
-  inflight.set(key, job);
+  const job = render(db, files, plan).finally(() => inflight.delete(plan.key));
+  inflight.set(plan.key, job);
   return job;
+}
+
+/**
+ * The report HTML for an audit, rendered from the database with the current code (cached), or null.
+ * Null also where the audit tool is not installed next to the app: the caller then serves the HTML
+ * the run stored.
+ */
+export async function renderReportHtml(db: Db, files: FileStore, auditId: string): Promise<string | null> {
+  const plan = await planRender(db, files, auditId);
+  if (!plan) return null;
+  const cached = await files.get(plan.key);
+  if (cached) return new Response(cached.body).text();
+  return startRender(db, files, plan);
+}
+
+/**
+ * The print report built in the same render as the dashboard `renderReportHtml` serves, and its
+ * file store key, or null where nothing can be rendered (the caller then uses the stored one).
+ */
+export async function renderPrintReportHtml(
+  db: Db,
+  files: FileStore,
+  auditId: string,
+): Promise<{ html: string; key: string } | null> {
+  const plan = await planRender(db, files, auditId);
+  if (!plan) return null;
+  const key = printCacheKey(plan.key);
+  let cached = await files.get(key);
+  if (!cached) {
+    // Rendered even when the dashboard is cached: the stored print report has the run's old scores.
+    if ((await startRender(db, files, plan)) === null) return null;
+    cached = await files.get(key);
+    if (!cached) return null;
+  }
+  const html = await new Response(cached.body).text();
+  return html ? { html, key } : null;
 }
 
 /** Rebuilds the run folder the renderer reads, from the rows (and the screenshots from the file store). */
@@ -266,14 +353,8 @@ export async function materialize(
   }
 }
 
-async function render(
-  db: Db,
-  files: FileStore,
-  audit: AuditRow,
-  cacheKey: string,
-  root: string,
-  history: HistoryEntry[],
-): Promise<string | null> {
+async function render(db: Db, files: FileStore, plan: RenderPlan): Promise<string | null> {
+  const { audit, key: cacheKey, root, history, printReport } = plan;
   const tmp = mkdtempSync(path.join(os.tmpdir(), 'render-'));
   try {
     const runDir = path.join(tmp, 'run');
@@ -283,16 +364,7 @@ async function render(
     const out = path.join(tmp, 'report.html');
     const historyFile = path.join(tmp, 'history.json');
     writeFileSync(historyFile, JSON.stringify(history));
-    const args = [
-      '--import',
-      pathToFileURL(path.join(root, 'node_modules', 'tsx', 'dist', 'loader.mjs')).href,
-      path.join(root, 'scripts', 'render-report.ts'),
-      `--run=${runDir}`,
-      `--out=${out}`,
-      `--history=${historyFile}`,
-      ...(options.preset ? [`--preset=${options.preset}`] : []),
-      ...(options.sections?.length ? [`--sections=${options.sections.join(',')}`] : []),
-    ];
+    const args = renderScriptArgs(root, { runDir, out, historyFile }, options, printReport);
     // cwd: the scratch folder, so the renderer reads no history file of its own.
     await new Promise<void>((resolve, reject) =>
       execFile(process.execPath, args, { cwd: tmp, timeout: 120_000, maxBuffer: 20 * 1024 * 1024 }, (err, _so, se) =>
@@ -300,6 +372,11 @@ async function render(
       ),
     );
     const html = readFileSync(out, 'utf8');
+    // Written by generateHTML next to the report as PRINT_REPORT_FILE ('audit-report.print.html').
+    const printFile = path.join(tmp, 'audit-report.print.html');
+    // Stored empty when this render wrote none, so later calls do not render again to find out.
+    const print = existsSync(printFile) ? readFileSync(printFile) : new Uint8Array();
+    await files.put(printCacheKey(cacheKey), print, { contentType: 'text/html' });
     await files.put(cacheKey, new TextEncoder().encode(html), { contentType: 'text/html' });
     return html;
   } catch (err) {

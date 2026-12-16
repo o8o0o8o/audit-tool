@@ -10,6 +10,6 @@ export const POST = handle(async (request: Request) => {
   const token = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ?? null;
   const body = (await readJson(request)) as Record<string, unknown>;
   if (body && typeof body === 'object' && 'job_id' in body)
-    return Response.json(await registerJob(db, platform.identity, token, body));
+    return Response.json(await registerJob(db, platform.identity, token, body, platform.files));
   return Response.json(await registerWorker(db, platform.identity, token, body));
 });

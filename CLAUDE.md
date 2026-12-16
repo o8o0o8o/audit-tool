@@ -105,7 +105,7 @@ Centralized CLI argument parsing. Every flag is listed once in `CLI_FLAGS` (name
 - `--content-research` - Phase 4 competitive content research (opt-in; see Phase 4 below). Competitor pages that answer non-2xx or a bot challenge are skipped; apex and `www.` are one competitor, and the audited site is never its own competitor
 - `--competitors=<csv|file>` - competitor hosts for `--content-research` (optional; LLM discovers when omitted; also `competitors: []` in `.seoauditrc`)
 - `--phase2` / `--no-phase2` - curated Phase 2 report in Markdown (on by default); its styled HTML is written only with `--pdf`, next to the PDF
-- `--pdf` - print PDFs: the client report PDF (`audit-report.print.pdf`, from `audit-report.print.html`: summary, performance, charts, insights on A4; `lib/reports/print/`) and the Phase 2/3/4 reports (off by default; also `pdf: true` in `.seoauditrc`). `scripts/render-pdf.ts <run dir> --kind=…` prints one for a finished run (`report_print_pdf` for the client PDF)
+- `--pdf` - print PDFs of the Phase 2/3/4 reports (off by default; also `pdf: true` in `.seoauditrc`). `scripts/render-pdf.ts <run dir> --kind=…` prints one for a finished run
 - `--profile=public` - the audit platform's public scans: no JS-secrets scan, no subdomain-takeover check. Metadata records `publicProfile`, and the HTML and Phase 2 reports then show the clean visual note as just "No UI issues found"
 - `--visual` - run the visual (UI defect) analyzers: broken images/media, template tokens, lorem ipsum, mojibake, clipped text (opt-in)
 - `--no-agentic` - skip the agentic browsing checks (accessible name, click target role, form label, hover-only content, llms.txt); on by default
@@ -369,8 +369,6 @@ audit-results/
         ├── link-frontier.json.gz        # Links found, with the page each was found on; seeds a resumed crawl with those not loaded
         ├── incoming-links.json.gz
         ├── pages/                       # Per-batch page JSONs
-        ├── audit-report.print.html       # client PDF source: summary, performance, charts, insights (A4; Report PDF opens it)
-        ├── audit-report.print.pdf        # client PDF (only with --pdf)
         ├── audit-report.md               # Phase 2 curated markdown
         ├── audit-report.html             # Phase 2 styled HTML, the PDF renderer's input (only with --pdf)
         ├── audit-report.pdf              # Phase 2 curated PDF (only with --pdf)

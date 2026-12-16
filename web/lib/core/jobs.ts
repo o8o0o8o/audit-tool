@@ -44,8 +44,11 @@ export async function requestPdf(
   const reprint = kind === 'report_print_pdf' && canRender();
   if (!reprint && (await findArtifactByKind(db, auditId, PDF_SOURCES[kind].pdf)))
     return { status: 'ready', job_id: null };
-  if (!(await findArtifactByKind(db, auditId, PDF_SOURCES[kind].md)))
-    throw new CoreError('not_generated', `no Markdown for ${kind} in this audit`);
+  // An audit run before the print report shipped has none; the job rebuilds it from the raw archive.
+  const source =
+    (await findArtifactByKind(db, auditId, PDF_SOURCES[kind].md)) ??
+    (kind === 'report_print_pdf' ? await findArtifactByKind(db, auditId, 'raw_archive') : null);
+  if (!source) throw new CoreError('not_generated', `no Markdown for ${kind} in this audit`);
   const clientId = principal.kind === 'client' ? principal.clientId : null;
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`job:${auditId}:${kind}`}))`);
@@ -76,6 +79,9 @@ export async function requestPdf(
     return { status: 'queued' as const, job_id: row!.id };
   });
 }
+
+/** Where a print report job puts the raw archive in its run folder. */
+export const RAW_ARCHIVE_PATH = 'model/raw-archive.tar.gz';
 
 export const JOB_LIMITS = { silentMs: 20 * 60_000, maxTries: 3 };
 
@@ -209,7 +215,10 @@ export async function registerJob(
     )
     .returning();
   if (!job) throw new CoreError('unauthorized', 'job is not waiting for this run');
-  const [audit] = await db.select({ attempt: audits.currentAttempt }).from(audits).where(eq(audits.id, job.auditId));
+  const [audit] = await db
+    .select({ attempt: audits.currentAttempt, options: audits.options })
+    .from(audits)
+    .where(eq(audits.id, job.auditId));
   const src = PDF_SOURCES[job.kind as PdfKind];
   const stored: Array<{ key: string; kind: string; path?: string }> = await db
     .select({ key: artifacts.blobKey, kind: artifacts.kind })
@@ -229,9 +238,22 @@ export async function registerJob(
     await db.update(jobs).set({ status: 'failed', finishedAt: new Date() }).where(eq(jobs.id, job.id));
     throw new CoreError('not_generated', 'print report cannot be re-rendered');
   }
-  const jobFiles = fresh
+  let jobFiles = fresh
     ? [...stored.filter((f) => f.kind !== src.md), { key: fresh.key, kind: src.md, path: src.file }]
     : stored;
+  // No print report stored (an audit from before it shipped) and none rendered here: the worker
+  // rebuilds it from the run's raw archive, with the audit's preset and sections.
+  let regenerate: { preset: string | null; sections: string[] } | undefined;
+  if (job.kind === 'report_print_pdf' && !jobFiles.some((f) => f.kind === src.md)) {
+    const archive = await findArtifactByKind(db, job.auditId, 'raw_archive');
+    if (!archive) {
+      await db.update(jobs).set({ status: 'failed', finishedAt: new Date() }).where(eq(jobs.id, job.id));
+      throw new CoreError('not_generated', 'no print report and no raw archive to rebuild it from');
+    }
+    const options = (audit?.options ?? {}) as { preset?: string | null; sections?: string[] };
+    regenerate = { preset: options.preset ?? null, sections: options.sections ?? [] };
+    jobFiles = [...jobFiles, { key: archive.blobKey, kind: 'raw_archive', path: RAW_ARCHIVE_PATH }];
+  }
   return {
     session,
     job: {
@@ -241,6 +263,7 @@ export async function registerJob(
       audit_attempt: audit?.attempt ?? 1,
       markdown: src.file,
       files: jobFiles,
+      ...(regenerate ? { regenerate } : {}),
     },
   };
 }
@@ -271,40 +294,53 @@ export async function finishJob(
       artifact: z
         .object({ key: z.string(), bytes: z.number().int(), sha256: z.string().regex(/^[0-9a-f]{64}$/) })
         .nullish(),
+      /** A print report the job rebuilt from the raw archive (report_print_pdf only). */
+      source: z
+        .object({ key: z.string(), bytes: z.number().int(), sha256: z.string().regex(/^[0-9a-f]{64}$/) })
+        .nullish(),
       error: z.string().nullish(),
     })
     .parse(raw);
+  if (input.source && s.kind !== 'report_print_pdf')
+    throw new CoreError('invalid_input', 'only a print report job sends a rebuilt source');
   if (input.status === 'done' && input.artifact) {
     if (!input.artifact.key.startsWith(`audits/${s.auditId}/`))
       throw new CoreError('invalid_input', 'artifact outside the audit');
     const [audit] = await db.select({ source: audits.source }).from(audits).where(eq(audits.id, s.auditId));
-    const kind = PDF_SOURCES[s.kind].pdf;
-    const { key, bytes, sha256 } = input.artifact;
-    // A reprint uploads to the same key: the earlier row goes, so retention never deletes the file
-    // the new row points to when the earlier row expires.
-    await db.transaction(async (tx) => {
-      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`artifact:${s.auditId}:${kind}`}))`);
-      await tx
-        .update(artifacts)
-        .set({ deletedAt: now })
-        .where(
-          and(
-            eq(artifacts.auditId, s.auditId),
-            eq(artifacts.kind, kind),
-            eq(artifacts.blobKey, key),
-            isNull(artifacts.deletedAt),
-          ),
-        );
-      await tx.insert(artifacts).values({
-        auditId: s.auditId,
-        kind,
-        blobKey: key,
-        bytes,
-        sha256,
-        createdAt: now,
-        expiresAt: artifactExpiry(kind, audit?.source ?? 'api', now),
+    const outputs: Array<{ kind: string; key: string; bytes: number; sha256: string }> = [
+      { kind: PDF_SOURCES[s.kind].pdf, ...input.artifact },
+    ];
+    if (input.source) {
+      if (!input.source.key.startsWith(`audits/${s.auditId}/`))
+        throw new CoreError('invalid_input', 'artifact outside the audit');
+      outputs.unshift({ kind: PDF_SOURCES[s.kind].md, ...input.source });
+    }
+    for (const { kind, key, bytes, sha256 } of outputs)
+      // A reprint uploads to the same key: the earlier row goes, so retention never deletes the file
+      // the new row points to when the earlier row expires.
+      await db.transaction(async (tx) => {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`artifact:${s.auditId}:${kind}`}))`);
+        await tx
+          .update(artifacts)
+          .set({ deletedAt: now })
+          .where(
+            and(
+              eq(artifacts.auditId, s.auditId),
+              eq(artifacts.kind, kind),
+              eq(artifacts.blobKey, key),
+              isNull(artifacts.deletedAt),
+            ),
+          );
+        await tx.insert(artifacts).values({
+          auditId: s.auditId,
+          kind,
+          blobKey: key,
+          bytes,
+          sha256,
+          createdAt: now,
+          expiresAt: artifactExpiry(kind, audit?.source ?? 'api', now),
+        });
       });
-    });
   }
   await db
     .update(jobs)

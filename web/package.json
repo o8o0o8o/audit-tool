@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "vercel-build": "tsx scripts/vercel-migrate.ts && next build",
     "start": "next start",
     "upload-results": "node scripts/upload-results.mjs",
     "sync-fr-ui": "node scripts/sync-fr-ui.mjs",

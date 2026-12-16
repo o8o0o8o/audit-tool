@@ -2,6 +2,7 @@ import { and, eq, inArray, lt, ne, notInArray, sql } from 'drizzle-orm';
 import type { Db } from '../../db/client';
 import { auditAttempts, audits } from '../../db/schema';
 import type { Dispatcher } from '../platform/types';
+import { isUniqueViolation } from './audits';
 
 export const REAPER = {
   registerTimeoutMs: 15 * 60_000,
@@ -24,11 +25,6 @@ export interface ReaperResult {
   stalled: string[];
   failed: string[];
 }
-
-const isUniqueViolation = (err: unknown) => {
-  const e = (err as { cause?: { code?: string }; code?: string }) ?? {};
-  return e.code === '23505' || e.cause?.code === '23505';
-};
 
 /** States of a pipeline import before its publisher completes it (then `built`, and the loader's). */
 const IMPORT_UPLOADING = ['queued', 'dispatched', 'running', 'stalled'] as const;

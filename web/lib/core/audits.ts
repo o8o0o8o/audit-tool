@@ -58,7 +58,7 @@ function sourceOf(p: Principal): 'internal' | 'api' {
   return p.kind === 'internal' ? 'internal' : 'api';
 }
 
-const isUniqueViolation = (err: unknown) => {
+export const isUniqueViolation = (err: unknown) => {
   const e = (err as { cause?: { code?: string }; code?: string }) ?? {};
   return e.code === '23505' || e.cause?.code === '23505';
 };

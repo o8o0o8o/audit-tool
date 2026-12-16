@@ -53,6 +53,7 @@ It asks for a password (12+ characters). Because admins exist from the start, th
 ## 3. Vercel project settings (set; listed for reference)
 
 - **Root Directory:** `web` (already so).
+- **Build command:** `web/vercel.json` sets `yarn vercel-build`, which runs `scripts/vercel-migrate.ts` and then `next build`. On a production deploy it applies pending migrations over `DATABASE_URL_UNPOOLED` (or `DATABASE_URL`), one deploy at a time under a Postgres advisory lock that gives up after 5 minutes; preview builds skip it. A failed migration fails the deploy. Migrations run before `next build`, so if the build then fails, the database is migrated while the old code still serves: every migration must work with the deploy before it. Promoting an older deploy does not revert the schema. When a migration fails in the build, ship a migration that fixes it, or for the time being set the build command to `next build` in the project settings and run `yarn --cwd web db:migrate` by hand.
 - **Function duration:** the team is on the Pro plan; the status route and the cron route ask for 300 seconds.
 
 | Variable | Value |

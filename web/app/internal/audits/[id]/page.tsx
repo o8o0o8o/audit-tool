@@ -10,7 +10,9 @@ export const dynamic = 'force-dynamic';
 const LABELS: Record<string, string> = {
   report_html: 'HTML report',
   report_md: 'Report (Markdown)',
-  report_pdf: 'Report (PDF)',
+  report_pdf: 'Curated report (PDF)',
+  report_print_html: 'Report for print (HTML)',
+  report_print_pdf: 'Report (PDF)',
   report_verified_md: 'Verified report (Markdown)',
   report_verified_pdf: 'Verified report (PDF)',
   content_research_md: 'Content research (Markdown)',
@@ -112,6 +114,7 @@ export default async function AuditPage({ params }: { params: Promise<{ id: stri
             succeeded={a.status === 'succeeded'}
             hasReportMd={a.artifacts.some((f) => f.kind === 'report_md')}
             hasPdf={a.artifacts.some((f) => f.kind === 'report_pdf')}
+            hasPrintHtml={a.artifacts.some((f) => f.kind === 'report_print_html')}
             pageCap={a.mode === 'full' ? (a.page_cap?.cap ?? null) : null}
           />
           {a.status === 'succeeded' && a.artifacts.some((f) => f.kind === 'report_html') && (

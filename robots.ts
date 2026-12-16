@@ -645,6 +645,13 @@ async function audit() {
       noScore: args.noScore === true,
     });
 
+    // The client PDF (summary, performance, charts, insights): only with --pdf.
+    const { pdfRequested } = await import('./lib/reports/pdf-policy');
+    if (pdfRequested()) {
+      const { printReportPdfIfPresent } = await import('./lib/reports/print/print-pdf-step');
+      await printReportPdfIfPresent(seo.fileManager.resultsDir);
+    }
+
     // Phase 2 — curated markdown + PDF report. Opt-out via --no-phase2.
     let phase2Succeeded = false;
     if (args.phase2 !== false) {

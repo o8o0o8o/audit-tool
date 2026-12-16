@@ -12,7 +12,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { chromium } from 'playwright';
+import { chromium, type Browser } from 'playwright';
 import { marked } from 'marked';
 
 export interface PdfRenderOptions {
@@ -540,30 +540,60 @@ export async function renderMarkdownToPdf(
 
   // Use page.goto(file://) instead of setContent so file:// image URLs are
   // permitted (setContent runs in an about:blank context which blocks them).
-  //
-  // Launching Chromium can fail transiently when this runs at the tail of an
-  // audit, while the crawler's own browser is tearing down (resource/port
-  // contention). Retry once before giving up so a one-off hiccup doesn't
-  // silently lose the report.
+  return withBrowserRetry(async (browser) => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await page.goto(`file://${path.resolve(htmlPath)}`, { waitUntil: 'networkidle' });
+    await page.pdf({
+      path: outputPath,
+      format: options.format ?? 'A4',
+      printBackground: true,
+      margin: { top: '22mm', bottom: '22mm', left: '18mm', right: '18mm' },
+    });
+    return outputPath;
+  });
+}
+
+/**
+ * Runs `fn` with a fresh Chromium, closed afterwards. Launching Chromium can fail transiently when
+ * this runs at the tail of an audit, while the crawler's own browser is tearing down (resource/port
+ * contention), so a failed attempt is retried once before giving up.
+ */
+async function withBrowserRetry<T>(fn: (browser: Browser) => Promise<T>): Promise<T> {
   let lastError: unknown;
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const browser = await chromium.launch();
+    let browser: Browser | undefined;
     try {
-      const context = await browser.newContext();
-      const page = await context.newPage();
-      await page.goto(`file://${path.resolve(htmlPath)}`, { waitUntil: 'networkidle' });
-      await page.pdf({
-        path: outputPath,
-        format: options.format ?? 'A4',
-        printBackground: true,
-        margin: { top: '22mm', bottom: '22mm', left: '18mm', right: '18mm' },
-      });
-      return outputPath;
+      browser = await chromium.launch();
+      return await fn(browser);
     } catch (e: unknown) {
       lastError = e;
     } finally {
-      await browser.close();
+      await browser?.close();
     }
   }
   throw lastError;
+}
+
+/**
+ * Prints a finished HTML page (the print report, `audit-report.print.html`) to a PDF. The page sets
+ * its own size and margins (`@page`); the footer carries `footerLabel` (default: the page's title)
+ * and page numbers.
+ */
+export async function renderHtmlFileToPdf(htmlPath: string, outputPath: string, footerLabel?: string): Promise<string> {
+  const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return withBrowserRetry(async (browser) => {
+    const page = await (await browser.newContext()).newPage();
+    await page.goto(`file://${path.resolve(htmlPath)}`, { waitUntil: 'load' });
+    const label = footerLabel ?? (await page.title());
+    await page.pdf({
+      path: outputPath,
+      preferCSSPageSize: true,
+      printBackground: true,
+      displayHeaderFooter: true,
+      headerTemplate: '<span></span>',
+      footerTemplate: `<div style="width:100%;font:7pt Helvetica,Arial,sans-serif;color:#999;padding:0 15mm;display:flex;justify-content:space-between"><span>${esc(label)}</span><span><span class="pageNumber"></span> / <span class="totalPages"></span></span></div>`,
+    });
+    return outputPath;
+  });
 }

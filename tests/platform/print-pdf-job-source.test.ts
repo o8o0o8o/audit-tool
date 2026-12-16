@@ -5,7 +5,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { and, createTestDb, eq, type TestDb } from './db-harness';
+import { and, createTestDb, SKIP_DB, eq, type TestDb } from './db-harness';
 import { tempStore } from './helpers';
 import { loadedAuditWithPrintReport } from './fixture-audit';
 import { auditRunData, jobs } from '../../web/db/schema';
@@ -15,7 +15,7 @@ import { renderPrintReportHtml } from '../../web/lib/core/render-report';
 let t: TestDb;
 const files = tempStore();
 before(async () => {
-  t = await createTestDb();
+  if (!SKIP_DB) t = await createTestDb();
 });
 after(async () => {
   await t?.close();
@@ -41,7 +41,7 @@ async function register(auditId: string, withFiles: boolean) {
   return registerJob(t.db, identity, 'tok', body, withFiles ? files.store : undefined);
 }
 
-void test('a print report PDF job prints the fresh render, else the stored file', async () => {
+void test('a print report PDF job prints the fresh render, else the stored file', { skip: SKIP_DB }, async () => {
   const id = await loadedAuditWithPrintReport(t.db, files.store, 'pdfjob.example');
 
   const fresh = await register(id, true);

@@ -4,7 +4,7 @@
  */
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createTestDb, type TestDb } from './db-harness';
+import { createTestDb, SKIP_DB, type TestDb } from './db-harness';
 import { tempStore } from './helpers';
 import { dashboardScore, loadedAuditWithPrintReport, OLD_SCORE, ringScore } from './fixture-audit';
 import { renderPrintReportHtml, renderReportHtml } from '../../web/lib/core/render-report';
@@ -12,14 +12,14 @@ import { renderPrintReportHtml, renderReportHtml } from '../../web/lib/core/rend
 let t: TestDb;
 const files = tempStore();
 before(async () => {
-  t = await createTestDb();
+  if (!SKIP_DB) t = await createTestDb();
 });
 after(async () => {
   await t?.close();
   files.cleanup();
 });
 
-void test('score ring matches the dashboard', async () => {
+void test('score ring matches the dashboard', { skip: SKIP_DB }, async () => {
   const id = await loadedAuditWithPrintReport(t.db, files.store, 'ring.example');
   const dashboard = await renderReportHtml(t.db, files.store, id);
   const print = await renderPrintReportHtml(t.db, files.store, id);

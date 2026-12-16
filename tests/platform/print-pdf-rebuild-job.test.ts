@@ -6,7 +6,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { and, createTestDb, eq, sql, type TestDb } from './db-harness';
+import { and, createTestDb, SKIP_DB, eq, sql, type TestDb } from './db-harness';
 import { tempStore } from './helpers';
 import { loadedAuditWithPrintReport } from './fixture-audit';
 import { artifacts, audits, jobs } from '../../web/db/schema';
@@ -16,7 +16,7 @@ import type { Principal } from '../../web/lib/core/principal';
 let t: TestDb;
 const files = tempStore();
 before(async () => {
-  t = await createTestDb();
+  if (!SKIP_DB) t = await createTestDb();
 });
 after(async () => {
   await t?.close();
@@ -31,7 +31,7 @@ const live = (id: string, kind: string) =>
     .from(artifacts)
     .where(and(eq(artifacts.auditId, id), eq(artifacts.kind, kind), sql`${artifacts.deletedAt} is null`));
 
-void test('an audit without a print report gets one rebuilt from its raw archive', async () => {
+void test('an audit without a print report gets one rebuilt from its raw archive', { skip: SKIP_DB }, async () => {
   const id = await loadedAuditWithPrintReport(t.db, files.store, 'rebuild-job.example');
   // As an audit from before the print report: none stored, the raw archive kept.
   await t.db.delete(artifacts).where(and(eq(artifacts.auditId, id), eq(artifacts.kind, 'report_print_html')));
@@ -81,7 +81,7 @@ void test('an audit without a print report gets one rebuilt from its raw archive
   assert.equal((await live(id, 'report_print_pdf')).length, 1);
 });
 
-void test('a PDF job other than the client PDF cannot send a rebuilt source', async () => {
+void test('a PDF job other than the client PDF cannot send a rebuilt source', { skip: SKIP_DB }, async () => {
   const session = { jobId: randomUUID(), auditId: randomUUID(), attempt: 1, kind: 'pdf' as const };
   const a = { key: `audits/${session.auditId}/1/a`, bytes: 1, sha256: 'c'.repeat(64) };
   await assert.rejects(finishJob(t.db, session, { status: 'done', artifact: a, source: a }), { code: 'invalid_input' });

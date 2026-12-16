@@ -5,7 +5,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { and, createTestDb, eq, type TestDb } from './db-harness';
+import { and, createTestDb, SKIP_DB, eq, type TestDb } from './db-harness';
 import { tempStore } from './helpers';
 import { loadedAuditWithPrintReport } from './fixture-audit';
 import { artifacts, auditRunData, jobs } from '../../web/db/schema';
@@ -15,7 +15,7 @@ import type { Principal } from '../../web/lib/core/principal';
 let t: TestDb;
 const files = tempStore();
 before(async () => {
-  t = await createTestDb();
+  if (!SKIP_DB) t = await createTestDb();
 });
 after(async () => {
   await t?.close();
@@ -46,7 +46,7 @@ async function dispatch(jobId: string) {
   return { job_id: jobId, attempt: 1, nonce };
 }
 
-void test('a stored client PDF still queues a reprint; other kinds stay ready', async () => {
+void test('a stored client PDF still queues a reprint; other kinds stay ready', { skip: SKIP_DB }, async () => {
   const id = await auditWithStoredPdfs('reprint-queues.example');
   const first = await requestPdf(t.db, internal, { audit_id: id, kind: 'report_print_pdf' }, canRender);
   assert.equal(first.status, 'queued');
@@ -55,7 +55,7 @@ void test('a stored client PDF still queues a reprint; other kinds stay ready', 
   assert.deepEqual(await requestPdf(t.db, internal, { audit_id: id, kind: 'pdf' }), { status: 'ready', job_id: null });
 });
 
-void test('a stored client PDF is ready where the print report cannot be re-rendered', async () => {
+void test('a stored client PDF is ready where the print report cannot be re-rendered', { skip: SKIP_DB }, async () => {
   const id = await loadedAuditWithPrintReport(t.db, files.store, 'no-render.example');
   const request = () => requestPdf(t.db, internal, { audit_id: id, kind: 'report_print_pdf' }, cannotRender);
   const first = await request();
@@ -74,7 +74,7 @@ void test('a stored client PDF is ready where the print report cannot be re-rend
   assert.equal((await t.db.select().from(jobs).where(eq(jobs.auditId, id))).length, 1);
 });
 
-void test('reprint fails without a fresh print render', async () => {
+void test('reprint fails without a fresh print render', { skip: SKIP_DB }, async () => {
   const id = await auditWithStoredPdfs('reprint-stale.example');
   await t.db.delete(auditRunData).where(and(eq(auditRunData.auditId, id), eq(auditRunData.name, 'manifest')));
   const storedBefore = await t.db
@@ -94,7 +94,7 @@ void test('reprint fails without a fresh print render', async () => {
   assert.deepEqual(storedAfter, storedBefore);
 });
 
-void test('reprint fails when the print render throws', async () => {
+void test('reprint fails when the print render throws', { skip: SKIP_DB }, async () => {
   const id = await auditWithStoredPdfs('reprint-throws.example');
   const broken = new Proxy(files.store, {
     get: () => () => Promise.reject(new Error('store down')),
@@ -107,7 +107,7 @@ void test('reprint fails when the print render throws', async () => {
   assert.equal(job!.status, 'failed');
 });
 
-void test('a failed reprint does not block the next request', async () => {
+void test('a failed reprint does not block the next request', { skip: SKIP_DB }, async () => {
   const id = await auditWithStoredPdfs('reprint-again.example');
   const first = await requestPdf(t.db, internal, { audit_id: id, kind: 'report_print_pdf' });
   await t.db.update(jobs).set({ status: 'failed' }).where(eq(jobs.id, first.job_id!));

@@ -2,23 +2,39 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createTestDb, eq, testDatabaseUrl, type TestDb } from './db-harness';
+import { startLocalPostgres, type LocalPostgres } from './local-postgres';
+import { createTestDb as createTestDbAt } from '../../web/db/test-db';
 import { prospects } from '../../web/db/schema';
 import { CoreError } from '../../web/lib/core/errors';
 import { patchProspect, upsertProspect } from '../../web/lib/core/prospects';
 import type { Principal } from '../../web/lib/core/principal';
 
-// Unlike the other platform tests this file does not skip without a database: it is the only proof of the lock.
+// Unlike the other platform tests this file does not skip without a database: it is the only proof of the lock,
+// so without DATABASE_URL_TEST it starts a throwaway Postgres of its own.
 let t: TestDb | undefined;
+let local: LocalPostgres | undefined;
 before(async () => {
-  if (testDatabaseUrl()) t = await createTestDb();
+  if (testDatabaseUrl()) {
+    t = await createTestDb();
+    return;
+  }
+  local = startLocalPostgres();
+  try {
+    t = await createTestDbAt(local.url);
+  } catch (e) {
+    throw new Error(`migrations failed on the local Postgres from ${local.binDir}`, { cause: e });
+  }
 });
-after(async () => t?.close());
+after(async () => {
+  await t?.close();
+  local?.stop();
+});
 
 const internal: Principal = { kind: 'internal', label: 'internal' };
 const code = (c: string) => (e: unknown) => e instanceof CoreError && e.code === c;
 
 function db(): TestDb {
-  if (!t) throw new Error('DATABASE_URL_TEST is not set');
+  if (!t) throw new Error('no test database');
   return t;
 }
 

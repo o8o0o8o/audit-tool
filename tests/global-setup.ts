@@ -5,11 +5,10 @@
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import type * as DbHarness from './platform/db-harness';
+import { testDatabaseUrl } from './platform/db-harness';
 
 const START_ATTEMPTS = 3;
 // macOS limits a Unix socket path to 103 bytes.
@@ -87,16 +86,8 @@ async function startCluster(password: string): Promise<number> {
   }
 }
 
-// Node loads this file without tsx's loader, so the harness goes through tsx's own require.
-function loadHarness(): typeof DbHarness {
-  const harnessFile = path.resolve('tests/platform/db-harness.ts');
-  const tsx = createRequire(harnessFile)('tsx/cjs/api') as { require: (id: string, from: string) => unknown };
-  return tsx.require(harnessFile, harnessFile) as typeof DbHarness;
-}
-
 export async function globalSetup(): Promise<void> {
   process.env.AUDIT_TEST_GLOBAL_SETUP = '1';
-  const { testDatabaseUrl } = loadHarness();
   if (testDatabaseUrl()) return;
   if (!onPath('initdb') || !onPath('pg_ctl')) {
     console.log('Platform tests: install Postgres (initdb/pg_ctl) or set DATABASE_URL_TEST');

@@ -1,6 +1,7 @@
 /**
  * Platform test harness: each test file gets a schema of its own in DATABASE_URL_TEST with the
- * migrations applied, and drops it at the end. Without DATABASE_URL_TEST the tests are skipped.
+ * migrations applied, and drops it at the end. Without DATABASE_URL_TEST most
+ * platform tests are skipped, but prospect-domain-lock.test.ts fails.
  */
 import { readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';

@@ -6,6 +6,7 @@
  * `--proceed --max-pages=<more>` continues the same run with them.
  */
 import { languagePrefix, pathSegments, templateKey } from '../leads/page-selector';
+import { normalizeUrlForComparison } from '../utils';
 
 export const DEFAULT_PAGE_CAP = 5000;
 
@@ -133,14 +134,18 @@ export function recordUrlsLeft(
   return left;
 }
 
-/** True when the crawl has used its page budget; the queued URLs it will not load are then recorded. */
+/**
+ * True when the crawl has used its page budget; the queued URLs it will not load are then recorded.
+ * `navigationsLeft` is a lead scan's `NavigationBudget.remaining`: page loads it may still start.
+ */
 export function stopAtPageBudget(
   pageData: { processedPages: Set<string>; urlsLeftUnloaded?: number },
   queuedRest: string[],
   maxPages: number | null | undefined,
   isMasked: (url: string) => boolean,
+  navigationsLeft: number = Infinity,
 ): boolean {
-  if (!maxPages || pageData.processedPages.size < maxPages) return false;
+  if (!maxPages || (pageData.processedPages.size < maxPages && navigationsLeft > 0)) return false;
   recordUrlsLeft(pageData, queuedRest, isMasked);
   return true;
 }
@@ -182,13 +187,96 @@ export function resumeLosesFrontier(checkpoint: { restoredPages: number; crawlFi
 
 /**
  * Only part of the site was loaded, so no page may be called orphaned or unreachable. Loading
- * exactly the page budget with nothing left queued is a full crawl.
+ * exactly the page budget with nothing left queued is a full crawl. A sitemap that could not be
+ * read (`sitemapIncomplete`) leaves its pages unloaded too.
  */
 export function isPartialCrawl(crawl: {
   lead: boolean;
   sitemapUrlsHeld: number;
   urlsLeftUnloaded: number;
   frontierLost: boolean;
+  sitemapIncomplete?: boolean;
 }): boolean {
-  return crawl.lead || crawl.sitemapUrlsHeld > 0 || crawl.urlsLeftUnloaded > 0 || crawl.frontierLost;
+  return (
+    crawl.lead ||
+    crawl.sitemapUrlsHeld > 0 ||
+    crawl.urlsLeftUnloaded > 0 ||
+    crawl.frontierLost ||
+    crawl.sitemapIncomplete === true
+  );
+}
+
+/**
+ * Puts the links a resumed run's checkpoint kept (`pageData.linkFrontier`) back into the discovery
+ * set, except those the sitemap selection already holds (same canonical key). Returns how many.
+ */
+export function seedLinkFrontier(
+  frontier: Iterable<string>,
+  collectedURLs: Set<string>,
+  crawlFrontierKeys: Set<string>,
+): number {
+  let seeded = 0;
+  for (const url of frontier) {
+    if (typeof url !== 'string') continue;
+    const key = normalizeUrlForComparison(url);
+    if (crawlFrontierKeys.has(key)) continue;
+    crawlFrontierKeys.add(key);
+    collectedURLs.add(url);
+    seeded++;
+  }
+  return seeded;
+}
+
+/** The links of `linkFrontier` not loaded yet: what a checkpoint keeps for a resumed run. */
+export function unloadedLinkFrontier(frontier: Iterable<string>, processed: Iterable<string>): string[];
+export function unloadedLinkFrontier(
+  frontier: Iterable<string> | undefined,
+  processed: Iterable<string>,
+): string[] | undefined;
+export function unloadedLinkFrontier(
+  frontier: Iterable<string> | undefined,
+  processed: Iterable<string>,
+): string[] | undefined {
+  if (!frontier) return undefined;
+  const done = processed instanceof Set ? (processed as Set<string>) : new Set(processed);
+  return [...frontier].filter((url) => typeof url === 'string' && !done.has(url));
+}
+
+/** The error a page load past a lead scan's budget fails with. */
+export const NAVIGATION_BUDGET_REACHED = 'Lead scan page budget reached: no further page loads';
+
+/**
+ * Every page load a lead scan starts, counted against its cap: a load that fails, a retry, and each
+ * wait-and-try-again after HTTP 429 count as much as a load that works (the site served each one).
+ * `take()` refuses a load past the cap; the click probes' site search takes from it too. The
+ * tag-behaviour probe's loads are made outside it and added to the scan's total in `SEOData`. Without a
+ * cap (full audits) it is not used.
+ */
+export class NavigationBudget {
+  #used = 0;
+  #state: { pageLoadsStarted?: number } | null = null;
+  constructor(readonly cap: number | null) {}
+  /**
+   * Keeps the count in `state.pageLoadsStarted` (saved with the checkpoint), continuing from what a
+   * run before a restart saved there, so `--proceed` does not start with a fresh budget.
+   */
+  track(state: { pageLoadsStarted?: number }): void {
+    this.#used = Math.max(this.#used, state.pageLoadsStarted ?? 0);
+    state.pageLoadsStarted = this.#used;
+    this.#state = state;
+  }
+  /** Page loads started by the crawl, within the cap. */
+  get used(): number {
+    return this.#used;
+  }
+  get remaining(): number {
+    return this.cap === null ? Infinity : Math.max(0, this.cap - this.#used);
+  }
+  /** Counts one load; false (nothing counted) once the cap is used up. */
+  take(): boolean {
+    if (this.remaining <= 0) return false;
+    this.#used++;
+    if (this.#state) this.#state.pageLoadsStarted = this.#used;
+    return true;
+  }
 }

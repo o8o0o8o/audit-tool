@@ -9,6 +9,7 @@ import { getLetterGrade, estimateScoreAfterFixes, truncateText } from '../utils'
 import { SCORING } from '../constants';
 import { LLM_CATEGORY_ORDER, type LlmUsageSnapshot } from './llm-usage-tracker';
 import { computePageCounts } from './page-counts';
+import { sitemapSize } from './sitemap-facts';
 
 /** Human labels for the LLM cost categories shown in the summary. */
 const LLM_CATEGORY_LABELS: Record<string, string> = {
@@ -214,7 +215,7 @@ function printAuditSummary(results: AuditResultsExtended, domainName: string, ht
     for (const cat of categories) {
       const score = categoryScores[cat.key];
       if (typeof score !== 'number') {
-        // Only Performance can be missing: no lab run and no real-user data.
+        // Not measured: Performance without lab or real-user data; Accessibility or Security when no page carried their results.
         line(`  ${cat.icon} ${cat.name.padEnd(14)} ${C.DIM}not measured${C.RESET}`);
         continue;
       }
@@ -246,10 +247,11 @@ function printAuditSummary(results: AuditResultsExtended, domainName: string, ht
     }
   }
   // Sitemap/robots info
-  const sitemapTotal = results.sitemaps?.total ?? 0;
+  const size = sitemapSize(results);
   const sitemapCount = results.robots?.sitemaps?.length ?? 0;
-  if (sitemapTotal > 0 || sitemapCount > 0) {
-    line(`  ${C.CYAN}📋${C.RESET} ${sitemapCount} sitemap(s), ${sitemapTotal} URLs`);
+  if (size.listed > 0 || sitemapCount > 0) {
+    const taken = size.limitedBy ? `, ${size.selected} taken (${size.limitedBy})` : '';
+    line(`  ${C.CYAN}📋${C.RESET} ${sitemapCount} sitemap(s), ${size.listed} URLs${taken}`);
   }
   emptyLine();
 

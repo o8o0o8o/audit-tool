@@ -4,19 +4,27 @@
  */
 
 /**
- * Generate an SVG score badge
- * @param {number} score - Score 0-100
- * @param {string} label - Badge label
- * @returns {string} SVG string
+ * Generate an SVG score badge. `scoreValue` is 0-100, or null when the run had no score (no page
+ * loaded): the badge then reads "n/a" in grey, never 0.
  */
-function generateBadgeSVG(score: number, label: string = 'SEO Score') {
-  const color = score >= 80 ? '#4c1' : score >= 60 ? '#dfb317' : score >= 40 ? '#fe7d37' : '#e05d44';
+function generateBadgeSVG(scoreValue: number | null, label: string = 'SEO Score') {
+  const score = scoreValue ?? 'n/a';
+  const color =
+    scoreValue === null
+      ? '#9f9f9f'
+      : scoreValue >= 80
+        ? '#4c1'
+        : scoreValue >= 60
+          ? '#dfb317'
+          : scoreValue >= 40
+            ? '#fe7d37'
+            : '#e05d44';
   const labelWidth = label.length * 6.5 + 10;
   const valueWidth = 44;
   const totalWidth = labelWidth + valueWidth;
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${totalWidth}" height="20" role="img" aria-label="${label}: ${score}">
-  <title>${label}: ${score}/100</title>
+  <title>${label}: ${scoreValue === null ? 'not measured' : `${score}/100`}</title>
   <linearGradient id="s" x2="0" y2="100%">
     <stop offset="0" stop-color="#bbb" stop-opacity=".1"/>
     <stop offset="1" stop-opacity=".1"/>

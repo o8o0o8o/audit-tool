@@ -3,9 +3,10 @@
  * The platform's report view runs it on demand (web/lib/core/render-report.ts), so every view shows
  * the current report, not the HTML written when the audit ran.
  *
- *   npx tsx scripts/render-report.ts --run=<run dir> --out=<file.html> [--preset=<name>] [--sections=<csv>] [--history=<file.json>]
+ *   npx tsx scripts/render-report.ts --run=<run dir> --out=<file.html> [--preset=<name>] [--sections=<csv>] [--history=<file.json>] [--no-print-report]
  *
  * --history: earlier audits of the same site with the same settings (ReportHistoryEntry[], oldest first).
+ * --no-print-report: the audit stored no print report, so the report links none.
  */
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -32,6 +33,7 @@ function main(): void {
     preset: resolved.preset ?? undefined,
     rescore: true,
     history,
+    printReport: !process.argv.includes('--no-print-report'),
   });
 }
 

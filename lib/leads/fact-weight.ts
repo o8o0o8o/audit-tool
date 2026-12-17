@@ -65,6 +65,10 @@ function frameworkFarBehind(fact: string): boolean {
   return have !== null && need !== null && need - have >= FRAMEWORK_MAJORS_BEHIND;
 }
 
+/** The gate's wording for a link in the header or navigation (`positionWords` in truth-gate.ts), or a language switch. */
+const mainNavigation = (h: WeighableFact) =>
+  h.rootCause === 'language-switch' || / in the (?:header|navigation) /.test(h.fact);
+
 /** The gate names the vendor when it knows the tag (`blocks the Pinterest tag`); otherwise `blocks requests to <host>`. */
 const namesVendor = (fact: string) => /Content Security Policy blocks /.test(fact) && !/blocks requests to /.test(fact);
 
@@ -79,7 +83,9 @@ export function weighFact(h: WeighableFact): FactWeight {
       return frameworkFarBehind(h.fact) ? 'heavy' : 'light';
     case 'dead-nav-link':
       if (/ in the footer /.test(h.fact)) return 'light';
-      return siteWide(h.fact) ? 'heavy' : 'medium';
+      // Heavy only in the main navigation (header, navigation, a language switch) across the site;
+      // a call-to-action or body link dead on many pages is still a contained fix.
+      return mainNavigation(h) && siteWide(h.fact) ? 'heavy' : 'medium';
     case 'blocked-by-policy':
       return namesVendor(h.fact) && siteWide(h.fact) ? 'heavy' : 'medium';
     case 'noindex':

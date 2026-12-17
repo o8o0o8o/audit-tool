@@ -1,13 +1,14 @@
 import { NextResponse } from 'next/server';
 import {
   findArtifactByKind,
+  linkPrintReport,
   makeReportToken,
   REPORT_HEADERS,
   REPORT_TOKEN_TTL_SECONDS,
 } from '../../../../../lib/core/reports';
 import { secretFromEnv } from '../../../../../lib/core/tokens';
 import { loadShell, wrapReport } from '../../../../../lib/report-shell';
-import { renderReportHtml } from '../../../../../lib/core/render-report';
+import { hasPrintReport, renderReportHtml } from '../../../../../lib/core/render-report';
 import { ctx, internalPrincipal } from '../../../../../lib/server';
 
 export const dynamic = 'force-dynamic';
@@ -31,7 +32,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     const art = await findArtifactByKind(db, id, 'report_html');
     const file = art ? await platform.files.get(art.blobKey) : null;
     if (!file) return new Response('This audit has no HTML report.', { status: 404 });
-    report = await new Response(file.body).text();
+    report = linkPrintReport(await new Response(file.body).text(), await hasPrintReport(db, id));
   }
   const token = makeReportToken(id, secretFromEnv('REPORT_TOKEN_SECRET'), Date.now(), REPORT_TOKEN_TTL_SECONDS, true);
   const shell = await loadShell(url.origin);

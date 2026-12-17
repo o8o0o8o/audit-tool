@@ -164,7 +164,7 @@ export function responded(o: ClickOutcome): boolean {
 
 /** Button texts and labels the probe leaves alone: they buy, send, sign in, change consent or remove something. */
 export const UNSAFE_CONTROL =
-  /\b(?:add to|cart|basket|bag|buy|purchase|checkout|check out|order|pay|book|reserve|submit|send|subscribe|sign|log ?in|log ?out|register|join|apply|delete|remove|clear|accept|agree|allow|reject|decline|deny|consent|cookies?|donate|download|install|share|print|call|chat|kaufen|bestellen|warenkorb|buchen|senden|anmelden|akzeptieren|ablehnen|acheter|panier|envoyer|accepter|refuser|comprar|carrito|enviar|aceptar|rechazar)\b/i;
+  /\b(?:add to|cart|basket|bag|buy|purchase|checkout|check out|order|pay|book|reserve|submit|send|subscribe|unsubscribe|sign|sign ?out|sign ?off|log ?in|log ?out|log ?off|register|join|apply|delete|remove|clear|accept|agree|allow|reject|decline|deny|consent|cookies?|donate|download|install|share|print|call|chat|kaufen|bestellen|warenkorb|buchen|senden|anmelden|abmelden|ausloggen|uitloggen|afmelden|d[ée]connexion|d[ée]connecter|cerrar sesi[oó]n|akzeptieren|ablehnen|acheter|panier|envoyer|accepter|refuser|comprar|carrito|enviar|aceptar|rechazar)\b/i;
 
 /** A word of 4 to 14 letters from the page's own navigation or heading, to search the site for. */
 export function searchWord(texts: string[]): string | null {
@@ -623,6 +623,8 @@ async function probeSearch(
   errors: string[],
   /** Errors the page throws on its own: never blamed on the search. */
   background: Set<string>,
+  /** Asked once a search box and a word are found, right before submitting; false skips the search. */
+  mayLoad?: () => boolean,
 ): Promise<{ issues: Issue[]; name: string } | null> {
   const found = await page.evaluate(() => {
     const input = Array.from(
@@ -645,7 +647,7 @@ async function probeSearch(
   });
   if (!found) return null;
   const word = searchWord(found.texts);
-  if (!word) return null;
+  if (!word || mayLoad?.() === false) return null;
 
   let requests = 0;
   let status: number | null = null;
@@ -754,6 +756,8 @@ class InteractionProbe {
     evidenceDir?: string,
     /** Uncaught errors the page threw while it loaded; a click is never blamed for one of these. */
     knownErrors: string[] = [],
+    /** Asked once the site search is about to submit, which may load a page; false skips the search. */
+    mayLoad?: () => boolean,
   ): Promise<InteractionProbeData> {
     const data: InteractionProbeData = { probed: [], desktopChecked: false, issues: [], shots: [] };
     const keep = (shot: VisualShot | null) => {
@@ -825,7 +829,7 @@ class InteractionProbe {
       }
 
       if (Date.now() < deadline) {
-        const search = await probeSearch(page, url, errors, background);
+        const search = await probeSearch(page, url, errors, background, mayLoad);
         if (search) {
           data.issues.push(...search.issues);
           if (evidenceDir && search.issues.length > 0) {

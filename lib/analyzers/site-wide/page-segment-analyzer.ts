@@ -312,6 +312,8 @@ class PageSegmentAnalyzer {
       if (
         segment.count > 5 &&
         segment.avgWordCount < 100 &&
+        // "Other Pages" is the catch-all for URLs matching no pattern, not a section readers know.
+        segment.type !== 'other' &&
         segment.type !== 'search' &&
         segment.type !== 'api' &&
         segment.type !== 'account' &&
@@ -326,25 +328,9 @@ class PageSegmentAnalyzer {
       }
     });
 
-    // Issue 3: High error rate in segment
-    Object.values(segments).forEach((segment: SegmentData) => {
-      const errorRate =
-        segment.count > 0
-          ? ((segment.statusBreakdown['4xx'] + segment.statusBreakdown['5xx']) / segment.count) * 100
-          : 0;
-
-      if (errorRate > 20 && segment.count > 5) {
-        issues.push({
-          message: `High error rate in ${segment.label}`,
-          detail: `${errorRate.toFixed(0)}% of pages in ${segment.label} return 4xx/5xx errors (${segment.statusBreakdown['4xx'] + segment.statusBreakdown['5xx']} pages). Investigate and fix these errors.${withPages(
-            'Pages',
-            pagesOf(segment.type, (p) => status(p) >= 400),
-          )}`,
-          severity: SEVERITY.HIGH,
-          segment: segment.type,
-        });
-      }
-    });
+    // No per-segment error-rate finding: every crawled 4xx/5xx page is already reported (sitemap
+    // 4xx/5xx, internal links to a missing page, error pages wasting crawl budget), and a rate over
+    // a capped sample under an internal segment name added nothing but a second HIGH.
 
     // Issue 4: Unbalanced site structure
     const otherPercentage = segments.other ? (segments.other.count / totalPages) * 100 : 0;

@@ -17,6 +17,8 @@ const REPORT_KINDS: Array<[RegExp, string]> = [
   [/^audit-report\.verified\.pdf$/, 'report_verified_pdf'],
   [/^audit-report\.md$/, 'report_md'],
   [/^audit-report\.pdf$/, 'report_pdf'],
+  [/^audit-report\.print\.html$/, 'report_print_html'],
+  [/^audit-report\.print\.pdf$/, 'report_print_pdf'],
   [/^content-research-report\.md$/, 'content_research_md'],
   [/^content-research-report\.pdf$/, 'content_research_pdf'],
   [/^lead\/teaser\.md$/, 'teaser_md'],

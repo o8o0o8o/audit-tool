@@ -341,7 +341,7 @@ function renderIssueDetail(
     <div style="margin-bottom:12px;">
       <div style="font-size:var(--font-size-xs);font-weight:var(--font-weight-semibold);color:var(--green-emerald-600);margin-bottom:4px;">How to fix</div>
       <div style="font-size:var(--font-size-sm);color:var(--color-text-secondary);line-height:1.5;">${escapeHtml(fix.fix)}</div>
-      ${fix.example ? `<details style="margin-top:6px;"><summary style="cursor:pointer;font-size:var(--font-size-xs);color:var(--color-info);font-weight:var(--font-weight-medium);">Code example</summary><pre style="margin-top:4px;padding:8px;background:var(--gray-800);color:var(--color-border-default);border-radius:var(--radius-sm);font-size:var(--font-size-xs);overflow-x:auto;white-space:pre-wrap;">${escapeHtml(fix.example)}</pre></details>` : ''}
+      ${fix.example ? `<details style="margin-top:6px;"><summary style="cursor:pointer;font-size:var(--font-size-xs);color:var(--color-info);font-weight:var(--font-weight-medium);">Code example</summary><pre class="fix-example" style="margin-top:4px;padding:8px;background:var(--gray-800);color:var(--color-border-default);border-radius:var(--radius-sm);font-size:var(--font-size-xs);overflow-x:auto;white-space:pre-wrap;">${escapeHtml(fix.example)}</pre></details>` : ''}
     </div>
   `
     : '';

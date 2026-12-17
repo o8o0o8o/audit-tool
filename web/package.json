@@ -11,10 +11,12 @@
     "sync-fr-ui": "node scripts/sync-fr-ui.mjs",
     "db:generate": "node scripts/db-generate.mjs",
     "db:migrate": "tsx --env-file-if-exists=.env.local scripts/db-migrate.ts",
+    "db:migrate:deploy": "tsx scripts/deploy-migrate.ts",
     "crons": "tsx --env-file-if-exists=.env.local scripts/local-crons.ts",
     "key:create": "tsx --env-file-if-exists=.env.local scripts/create-key.ts",
     "admin:create": "tsx --env-file-if-exists=.env.local scripts/create-admin.ts",
     "hash-password": "tsx scripts/hash-password.ts",
+    "seed:print-audit": "tsx --env-file-if-exists=.env.local scripts/seed-print-audit.ts",
     "seed:prospects": "tsx --env-file-if-exists=.env.local scripts/seed-prospects.ts",
     "tsx": "tsx --env-file-if-exists=.env.local"
   },

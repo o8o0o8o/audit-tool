@@ -2446,6 +2446,29 @@ function getStyles() {
                   --color-border-default: #ccc;
                   --color-border-subtle: #e5e5e5;
                   --color-link: #000;
+                  /* The screen theme is dark: its scales run dark-to-light. Paper gets a light palette. */
+                  --fr-black: #fff; --fr-dark: #fff; --fr-grey-100: #f5f5f5; --fr-grey-120: #f0f0f0; --fr-grey-200: #ddd;
+                  --fr-text-soft: #555; --fr-white: #111;
+                  --gray-50: #fafafa; --gray-100: #f5f5f5; --gray-200: #e5e5e5; --gray-300: #d4d4d4; --gray-400: #737373;
+                  --gray-500: #737373; --gray-600: #525252; --gray-700: #404040; --gray-800: #262626; --gray-900: #111;
+                  --red-50: #fef2f2; --red-100: #fee2e2; --red-200: #fecaca; --red-400: #f87171; --red-500: #ef4444; --red-600: #dc2626; --red-700: #b91c1c; --red-800: #991b1b; --red-900: #7f1d1d;
+                  --green-50: #f0fdf4; --green-100: #dcfce7; --green-200: #bbf7d0; --green-400: #22c55e; --green-500: #16a34a; --green-600: #16a34a; --green-700: #15803d; --green-800: #166534;
+                  --green-emerald-500: #10b981; --green-emerald-600: #059669; --green-emerald-700: #047857;
+                  --amber-50: #fffbeb; --amber-100: #fef3c7; --amber-200: #fde68a; --amber-400: #f59e0b; --amber-500: #d97706; --amber-600: #d97706; --amber-700: #b45309; --amber-800: #92400e;
+                  --orange-50: #fff7ed; --orange-100: #ffedd5; --orange-200: #fed7aa; --orange-500: #ea580c; --orange-700: #c2410c; --orange-800: #9a3412;
+                  --blue-50: #eff6ff; --blue-100: #dbeafe; --blue-200: #bfdbfe; --blue-400: #60a5fa; --blue-500: #3b82f6; --blue-600: #2563eb; --blue-700: #1d4ed8; --blue-800: #1e40af;
+                  --purple-400: #a78bfa; --purple-500: #8b5cf6; --purple-600: #7c3aed; --purple-700: #6d28d9;
+                  --color-severity-critical-text: #b91c1c; --color-severity-high-text: #c2410c;
+              }
+
+              /* How scores are calculated is screen help, not part of the client PDF */
+              .score-rules, .score-rules-link { display: none !important; }
+
+              /* The print palette keeps --gray-800/900 dark for headings, so boxes painted with them need paper colours */
+              .sev-pill.active, .fix-example, .report-nav a .nav-label, .selection-bar, .copy-toast, .category-tooltip, .notification-toast {
+                  background: #f5f5f5 !important;
+                  color: #000 !important;
+                  border-color: #ccc !important;
               }
 
               body {
@@ -2455,7 +2478,7 @@ function getStyles() {
                   font-size: 11px !important;
               }
 
-              .section, .card, header, footer, .export-section, .table-container,
+              .section, .card, header, footer, .table-container,
               .executive-summary, .info-section, .ui-card, .stat {
                   background: #fff !important;
                   background-image: none !important;
@@ -2468,11 +2491,30 @@ function getStyles() {
 
               .container {
                   max-width: 100% !important;
+                  display: flex !important;
+                  flex-direction: column !important;
+              }
+
+              /* The PDF holds four panels, in this order whatever the screen order */
+              .report-panel:not([data-panel="executive-summary"]):not([data-panel="performance"]):not([data-panel="charts"]):not([data-panel="content-insights"]) {
+                  display: none !important;
+              }
+              .report-panel[data-panel="executive-summary"] { order: 1; }
+              .report-panel[data-panel="performance"] { order: 2; }
+              .report-panel[data-panel="charts"] { order: 3; }
+              .report-panel[data-panel="content-insights"] { order: 4; }
+              .container > footer { order: 5; }
+              /* Trailing padding past a full page would print a blank page before the next panel */
+              .report-panel { margin-bottom: 0 !important; }
+              .report-panel__body { padding-bottom: 0 !important; }
+              .report-panel__body > :last-child, .report-panel__body > :last-child > :last-child { margin-bottom: 0 !important; padding-bottom: 0 !important; }
+              .report-panel.pdf-page-break {
+                  page-break-before: always;
+                  break-before: page;
               }
 
               /* Hide all interactive / navigation elements */
               .export-btn,
-              .pdf-btn,
               .fr-btn,
               footer button,
               #issueFilterModal,
@@ -2481,7 +2523,6 @@ function getStyles() {
               .issue-toggle-btn,
               .pagination-controls,
               .table-pagination,
-              .section-toggle,
               .fab-container,
               .back-to-top,
               .report-nav,
@@ -2495,8 +2536,7 @@ function getStyles() {
               .reading-progress,
               .skip-link,
               .selection-bar,
-              th.sortable::after,
-              .export-section {
+              th.sortable::after {
                   display: none !important;
               }
 
@@ -2519,12 +2559,6 @@ function getStyles() {
                   display: none !important;
               }
 
-              /* Expand all details elements */
-              details[open] > summary ~ *,
-              details > *:not(summary) {
-                  display: block !important;
-              }
-
               /* === Header === */
               header {
                   page-break-after: avoid;
@@ -2541,7 +2575,6 @@ function getStyles() {
               .executive-summary {
                   padding: 20px !important;
                   margin: 10px 0 !important;
-                  page-break-inside: avoid;
                   border-radius: 8px !important;
                   box-shadow: none !important;
               }
@@ -2591,12 +2624,19 @@ function getStyles() {
                   box-shadow: none !important;
               }
 
+              /* Grid rows split badly across pages: lay cards out as inline blocks, three to a row */
               .charts-grid {
-                  grid-template-columns: repeat(2, 1fr) !important;
-                  gap: 15px !important;
+                  display: block !important;
+                  font-size: 0;
               }
 
               .chart-card {
+                  display: inline-block !important;
+                  vertical-align: top;
+                  width: calc(33.333% - 8px) !important;
+                  margin: 0 4px 8px !important;
+                  font-size: 11px;
+                  break-inside: avoid;
                   page-break-inside: avoid;
                   box-shadow: none !important;
                   border: 1px solid var(--color-border-default) !important;
@@ -2609,8 +2649,10 @@ function getStyles() {
               }
 
               /* Static chart images rendered from canvas */
+              .chart-card.chart-card-full-width { width: calc(100% - 8px) !important; }
+
               .pdf-chart-img {
-                  max-height: 250px !important;
+                  max-height: 200px !important;
                   width: 100% !important;
                   object-fit: contain;
               }
@@ -2699,41 +2741,6 @@ function getStyles() {
                   word-break: break-all;
               }
 
-              /* Hide non-essential columns in pages table for PDF.
-                 Keep: #(1) URL(2) Status(10) Title(11) Desc(12)
-                       LCP(15) CLS(16) PageSize(18) Requests(19)
-                       Canonical(20) H1(21) Score(45) WordCount(51) */
-              .table-container th,
-              .table-container td {
-                  display: none !important;
-              }
-              .table-container th:nth-child(1),  .table-container td:nth-child(1),
-              .table-container th:nth-child(2),  .table-container td:nth-child(2),
-              .table-container th:nth-child(10), .table-container td:nth-child(10),
-              .table-container th:nth-child(11), .table-container td:nth-child(11),
-              .table-container th:nth-child(12), .table-container td:nth-child(12),
-              .table-container th:nth-child(15), .table-container td:nth-child(15),
-              .table-container th:nth-child(16), .table-container td:nth-child(16),
-              .table-container th:nth-child(18), .table-container td:nth-child(18),
-              .table-container th:nth-child(19), .table-container td:nth-child(19),
-              .table-container th:nth-child(20), .table-container td:nth-child(20),
-              .table-container th:nth-child(21), .table-container td:nth-child(21),
-              .table-container th:nth-child(45), .table-container td:nth-child(45),
-              .table-container th:nth-child(51), .table-container td:nth-child(51) {
-                  display: table-cell !important;
-              }
-
-              .table-container table {
-                  min-width: 100% !important;
-                  table-layout: fixed !important;
-              }
-
-              .table-container th.url-col {
-                  width: 25% !important;
-                  min-width: 0 !important;
-                  max-width: none !important;
-              }
-
               /* === Info sections / Config === */
               .info-section {
                   padding: 15px !important;
@@ -2745,22 +2752,6 @@ function getStyles() {
               .info-card {
                   box-shadow: none !important;
                   border: 1px solid var(--color-border-default) !important;
-              }
-
-              /* === Page break control === */
-              .charts-section,
-              .quick-wins-section,
-              .top-issues-section {
-                  page-break-before: always;
-              }
-
-              #pages-table {
-                  page-break-before: always;
-              }
-
-              .info-section,
-              .table-container {
-                  page-break-before: auto;
               }
 
               /* === Footer === */

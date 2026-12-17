@@ -35,7 +35,9 @@ function ico(...sizes: number[]): Uint8Array {
   return b;
 }
 
-type Route = { status: number; type?: string; body?: Uint8Array | string; location?: string } | 'timeout';
+type Route =
+  | { status: number; type?: string; body?: Uint8Array | string; location?: string; headers?: Record<string, string> }
+  | 'timeout';
 
 /** Mock fetch keyed by `METHOD url` or plain `url` (any method). Unknown URLs return 404. */
 function mockFetch(routes: Record<string, Route>) {
@@ -45,7 +47,7 @@ function mockFetch(routes: Record<string, Route>) {
     calls.push(`${method} ${url}`);
     const route = routes[`${method} ${url}`] ?? routes[url] ?? { status: 404, type: 'text/html' };
     if (route === 'timeout') return Promise.reject(new DOMException('timed out', 'TimeoutError'));
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = { ...route.headers };
     if (route.type) headers['content-type'] = route.type;
     if (route.location) headers.location = route.location;
     const body = method === 'HEAD' || route.location ? null : (route.body ?? '');
@@ -327,5 +329,46 @@ void describe('favicon/manifest on resume from an older checkpoint', () => {
     const { impl } = mockFetch({ [`${ORIGIN}/`]: { status: 200, type: 'text/html', body: '<html><head></head></html>' } });
     const res = await checkFavicon(legacyPages(2), ORIGIN, { fetchImpl: impl });
     assert.deepEqual(res.issues.map((i) => i.message), ['Favicon missing']);
+  });
+});
+
+void describe('favicon/manifest answers the site refused', () => {
+  const challenge = {
+    status: 429,
+    type: 'text/html',
+    headers: { server: 'cloudflare' },
+    body: '<title>Just a moment...</title>',
+  };
+
+  void it('a Cloudflare 429 challenge on the favicon, the manifest or /favicon.ico gives no finding', async () => {
+    const { impl } = mockFetch({
+      [`${ORIGIN}/fav.png`]: challenge,
+      [`${ORIGIN}/m.json`]: challenge,
+      [`${ORIGIN}/favicon.ico`]: challenge,
+    });
+    const fav = await checkFavicon(icon(`${ORIGIN}/fav.png`).pages, ORIGIN, { fetchImpl: impl });
+    assert.deepEqual([...fav.issues, ...fav.warnings], []);
+    const man = await checkManifest(pagesWith({ manifest: `${ORIGIN}/m.json` }), ORIGIN, { fetchImpl: impl });
+    assert.deepEqual(man.issues, []);
+    const missing = await checkFavicon(pagesWith({}), ORIGIN, { fetchImpl: impl });
+    assert.deepEqual(missing.issues, []);
+  });
+
+  void it('401/403 and a challenge page with a 503 give no finding; a real 404 still does', async () => {
+    for (const route of [
+      { status: 403, type: 'text/html' },
+      { status: 401 },
+      { status: 503, type: 'text/html', body: '<html><title>Just a moment...</title>cf-browser-verification</html>' },
+    ]) {
+      const { impl } = mockFetch({ [`${ORIGIN}/fav.png`]: route });
+      const r = await checkFavicon(icon(`${ORIGIN}/fav.png`).pages, ORIGIN, { fetchImpl: impl });
+      assert.deepEqual(r.issues, [], JSON.stringify(route));
+    }
+    const { impl } = mockFetch({ [`${ORIGIN}/fav.png`]: { status: 404, type: 'text/html' } });
+    const r = await checkFavicon(icon(`${ORIGIN}/fav.png`).pages, ORIGIN, { fetchImpl: impl });
+    assert.deepEqual(
+      r.issues.map((i) => i.message),
+      ['Favicon returns error status'],
+    );
   });
 });

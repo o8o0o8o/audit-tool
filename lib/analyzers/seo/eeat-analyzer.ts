@@ -86,7 +86,7 @@ class EEATAnalyzer {
     signals.hasTermsOfService = linkAnalysis.hasTermsOfService;
 
     // 6. YMYL Detection (Your Money Your Life)
-    const isYMYL = this.detectYMYL(url, parsedPage);
+    const isYMYL = this.detectYMYL(parsedPage);
     if (isYMYL) {
       signals.isYMYL = true;
 
@@ -227,7 +227,7 @@ class EEATAnalyzer {
    * Detect if page is YMYL (Your Money Your Life), from what the main content says. The URL is not
    * used: a path word ("news", "credit", "safety") does not make a shoe shop's page a YMYL page.
    */
-  static detectYMYL(_url: string, parsedPage: ParsedPage) {
+  static detectYMYL(parsedPage: ParsedPage) {
     const bodyText = mainContentText(parsedPage).toLowerCase();
 
     // Content patterns (check density)

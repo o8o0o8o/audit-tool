@@ -329,7 +329,7 @@ void describe('YMYL page without author attribution', () => {
       `<html><body><main><h1>Wool runners</h1><p>Our softest shoe.</p></main>${legalFooter}</body></html>`,
     );
     assert.strictEqual(
-      EEATAnalyzer.detectYMYL('https://shop.com/blogs/news/launch', page as unknown as ParsedPage),
+      EEATAnalyzer.detectYMYL(page as unknown as ParsedPage),
       false,
     );
   });

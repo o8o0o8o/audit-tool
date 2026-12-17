@@ -12,6 +12,7 @@ import type { TextIntegrityData } from './analyzers/visual/text-integrity-analyz
 import type { LayoutIntegrityData } from './analyzers/visual/layout-integrity-analyzer';
 import type { InteractionProbeData } from './analyzers/visual/interaction-probe';
 import type { BrowserIssue } from './analyzers/seo/browser-issues-analyzer';
+import type { CdnCacheState } from './analyzers/performance/asset-delivery-analyzer';
 import type { AxeViolationSummary } from './analyzers/accessibility/axe-findings';
 import type { VisualShot } from './crawler/visual-shot-capture';
 import type { FINDING_KINDS } from './constants';
@@ -303,7 +304,7 @@ export interface PageInfo {
   /** Capped crawl-time facts for the post-crawl site checks (see site-checks/crawl-hints.ts). */
   siteHints?: SiteHints;
   /** CDN cache state of the HTML document (asset-delivery-analyzer). */
-  cdnCache?: 'hit' | 'miss' | 'cold' | 'none';
+  cdnCache?: CdnCacheState;
   /** What tags actually sent during load (tag-runtime-analyzer). */
   tagRuntime?: TagRuntimeInfo;
 }

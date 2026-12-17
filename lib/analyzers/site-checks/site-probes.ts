@@ -15,7 +15,7 @@ import { chromium } from 'playwright';
 import type { FindingKind, Issue, PageInfo } from '../../types';
 import { RobotsParser } from '../../parsers/robots-parser';
 import { runCrawlGraphChecks } from '../site-wide/crawl-graph-checks';
-import { cdnHtmlCacheIssues } from '../performance/asset-delivery-analyzer';
+import { cdnHtmlCacheIssues, type CdnCacheState } from '../performance/asset-delivery-analyzer';
 import { EmailDnsAnalyzer } from './email-dns-analyzer';
 import { ExposedFilesProbe, candidateDirectories } from './exposed-files-probe';
 import { NotFoundProbe } from './not-found-probe';
@@ -390,7 +390,7 @@ export async function runSiteProbes(
     }).forEach((i) => saveError(i.message ?? '', i.detail ?? '', i.severity, i.kind, i.pages, i.pagesOverlap));
     const cdnStates = Object.values(pages)
       .map((p) => p.cdnCache)
-      .filter((s): s is 'hit' | 'miss' | 'cold' | 'none' => !!s);
+      .filter((s): s is CdnCacheState => !!s);
     const cdnMissUrls = Object.entries(pages)
       .filter(([, p]) => p.cdnCache === 'miss')
       .map(([u]) => u);

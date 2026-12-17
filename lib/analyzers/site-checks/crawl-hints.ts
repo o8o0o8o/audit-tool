@@ -200,7 +200,7 @@ export async function capturePageHints(
   try {
     renderBlocking = new Set(await page.evaluate(renderBlockingUrls));
   } catch {
-    renderBlocking = undefined; // not judged on this page
+    // not judged on this page
   }
   const hints: SiteHints = buildSiteHints(url, requests, anchorsOf(parsedPage, url), { ...opts, renderBlocking });
   if (hints.replayVendors.length) hints.sensitive = await extractSensitiveFields(page);

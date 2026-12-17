@@ -8,9 +8,9 @@ import { createTestDb as create, type TestDb } from '../../web/db/test-db';
 
 export type { TestDb };
 
-/** Reads DATABASE_URL_TEST from the environment, else from web/.env.local. */
+/** Reads DATABASE_URL_TEST from the environment, else from web/.env.local. Set but empty means none. */
 export function testDatabaseUrl(): string | undefined {
-  if (process.env.DATABASE_URL_TEST) return process.env.DATABASE_URL_TEST;
+  if (process.env.DATABASE_URL_TEST !== undefined) return process.env.DATABASE_URL_TEST || undefined;
   const envFile = path.resolve(__dirname, '../../web/.env.local');
   if (!existsSync(envFile)) return undefined;
   const line = readFileSync(envFile, 'utf8')

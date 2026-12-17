@@ -874,7 +874,7 @@ function pathMatches(path: string, pattern: string) {
   regexPattern = '^' + regexPattern;
 
   try {
-    // Use timeout-safe regex matching
+    // Pattern length and runs of adjacent `*` are capped above; many separate wildcards can still backtrack.
     const regex = new RegExp(regexPattern);
     return regex.test(path);
   } catch {

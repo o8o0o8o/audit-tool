@@ -1414,3 +1414,14 @@ export {
   LOG_PREFIX,
   TRACKING_PARAMS,
 };
+
+/** Minimal HTML-entity unescape so a captured title compares to an example. */
+export function unescapeHtml(s: string): string {
+  return s
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;/g, "'")
+    .replace(/&#x27;/gi, "'");
+}

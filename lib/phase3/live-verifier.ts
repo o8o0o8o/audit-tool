@@ -37,7 +37,7 @@ import { PaginationAnalyzer } from '../analyzers/seo/pagination-analyzer';
 import { withTimeout } from '../crawler/resilience';
 import { isFetchAllowed } from '../../validators';
 import { PhaseProgress } from '../utils/phase-progress';
-import { responseHeaderMap, xRobotsDirectives } from '../utils';
+import { responseHeaderMap, unescapeHtml, xRobotsDirectives } from '../utils';
 import { isVisualFinding } from '../phase2/categorize';
 import {
   fetchTextFile,
@@ -211,7 +211,7 @@ export function parseReportFindings(md: string): ReportFinding[] {
       // closing paren/bracket and whitespace so it works in either form.
       const urls = line.match(/https?:\/\/[^\s)\]<>"']+/g);
       if (!urls) continue;
-      for (const url of urls) {
+      for (const url of urls.map(unescapeHtml)) {
         if (/[{}]/.test(url)) continue; // templated series key — not a real page
         if (!exampleUrls.includes(url)) exampleUrls.push(url);
       }

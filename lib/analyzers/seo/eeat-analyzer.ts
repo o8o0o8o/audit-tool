@@ -325,9 +325,9 @@ class EEATAnalyzer {
     let pagesWithAuthor = 0;
     let contentPages = 0;
     let ymylPages = 0;
-    const ymylNoAuthorUrls: string[] = [];
+    let ymylWithoutAuthor = 0;
 
-    for (const [url, page] of Object.entries(pages)) {
+    for (const page of Object.values(pages)) {
       if (page.eeat) {
         contentPages++;
         totalScore += page.eeat.score;
@@ -335,12 +335,10 @@ class EEATAnalyzer {
         if (page.eeat.author) pagesWithAuthor++;
         if (page.eeat.isYMYL) {
           ymylPages++;
-          if (!page.eeat.author) ymylNoAuthorUrls.push(url);
+          if (!page.eeat.author) ymylWithoutAuthor++;
         }
       }
     }
-
-    const ymylWithoutAuthor = ymylNoAuthorUrls.length;
 
     const avgScore = contentPages > 0 ? totalScore / contentPages : 0;
     const authorPercent = contentPages > 0 ? (pagesWithAuthor / contentPages) * 100 : 0;

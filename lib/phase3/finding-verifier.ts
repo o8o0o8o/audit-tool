@@ -30,7 +30,7 @@ import * as path from 'path';
 import * as zlib from 'zlib';
 import type { PageInfo } from '../types';
 import type { IssueDetail } from '../phase2/types';
-import { compareExamplesWorstFirst } from '../utils';
+import { compareExamplesWorstFirst, unescapeHtml } from '../utils';
 import { THRESHOLDS } from '../constants';
 import { isVisualFinding } from '../phase2/categorize';
 import { isNeverRefuteCheckFinding } from '../analyzers/site-checks/site-checks-types';
@@ -51,17 +51,6 @@ function stripTags(s: string): string {
     .replace(/<[^>]+>/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-}
-
-/** Minimal HTML-entity unescape so a captured title compares to an example. */
-function unescapeHtml(s: string): string {
-  return s
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#0?39;/g, "'")
-    .replace(/&#x27;/gi, "'");
 }
 
 /** Normalise a string value for equality (trim + collapse whitespace). */

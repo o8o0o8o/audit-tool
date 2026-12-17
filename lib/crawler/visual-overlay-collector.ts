@@ -146,7 +146,6 @@ export async function collectVisualOverlays(
   },
 ): Promise<VisualOverlays | null> {
   let collected: Omit<VisualOverlays, 'url' | 'capturedAt' | 'cls' | 'lcp' | 'panels'> | null;
-  let renderBlocking: RenderBlockingPanel;
   try {
     collected = await chromePage.evaluate(
       ({ contrastTargets, maxPerKind }) => {
@@ -388,11 +387,16 @@ export async function collectVisualOverlays(
       },
       { contrastTargets, maxPerKind: MAX_ITEMS_PER_KIND },
     );
-    renderBlocking = overlayRenderBlocking(await chromePage.evaluate(renderBlockingUrls));
   } catch {
     return null;
   }
   if (!collected) return null;
+  let renderBlocking: RenderBlockingPanel = [];
+  try {
+    renderBlocking = overlayRenderBlocking(await chromePage.evaluate(renderBlockingUrls));
+  } catch {
+    // Keep the overlays: the render-blocking panel is optional.
+  }
 
   // Deterministic key order for byte-identical artifacts.
   const sortedKinds: VisualOverlays['kinds'] = {};

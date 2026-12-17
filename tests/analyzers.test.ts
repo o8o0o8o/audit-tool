@@ -6521,34 +6521,49 @@ void describe('live-verifier: robotsSitemapVerdict', () => {
 
 void describe('live-verifier: robotsCssJsBlockedVerdict', () => {
   const js = ['https://ex.com/assets/app.js'];
+  const at = (body: string | null) => ({ 'https://ex.com': body });
   void it('confirms when robots.txt still blocks a cited file for Googlebot', () => {
-    assert.strictEqual(robotsCssJsBlockedVerdict('User-agent: *\nDisallow: /*.js$', js).status, 'confirmed');
-    assert.strictEqual(robotsCssJsBlockedVerdict('User-agent: Googlebot\nDisallow: /assets/', js).status, 'confirmed');
+    assert.strictEqual(robotsCssJsBlockedVerdict(at('User-agent: *\nDisallow: /*.js$'), js).status, 'confirmed');
+    assert.strictEqual(robotsCssJsBlockedVerdict(at('User-agent: Googlebot\nDisallow: /assets/'), js).status, 'confirmed');
   });
 
   void it('refutes when an Allow override re-exposes the file', () => {
     assert.strictEqual(
-      robotsCssJsBlockedVerdict('User-agent: *\nDisallow: /*.js$\nAllow: /assets/app.js', js).status,
+      robotsCssJsBlockedVerdict(at('User-agent: *\nDisallow: /*.js$\nAllow: /assets/app.js'), js).status,
       'refuted',
     );
   });
 
   void it('refutes when no rule blocks the cited files (ordinary disallows are fine)', () => {
     assert.strictEqual(
-      robotsCssJsBlockedVerdict('User-agent: *\nDisallow: /admin\nDisallow: /cart.js', js).status,
+      robotsCssJsBlockedVerdict(at('User-agent: *\nDisallow: /admin\nDisallow: /cart.js'), js).status,
       'refuted',
     );
   });
 
   void it('a block scoped to a bot other than Googlebot does not confirm', () => {
-    assert.strictEqual(robotsCssJsBlockedVerdict('User-agent: AhrefsBot\nDisallow: /*.js$', js).status, 'refuted');
+    assert.strictEqual(robotsCssJsBlockedVerdict(at('User-agent: AhrefsBot\nDisallow: /*.js$'), js).status, 'refuted');
   });
 
   void it('unfetchable robots.txt or no cited file → unverified', () => {
-    const r = robotsCssJsBlockedVerdict(null, js);
+    const r = robotsCssJsBlockedVerdict(at(null), js);
     assert.strictEqual(r.status, 'unverified');
     assert.strictEqual(r.code, 'unreachable');
-    assert.strictEqual(robotsCssJsBlockedVerdict('User-agent: *\nDisallow: /*.js$', []).status, 'unverified');
+    assert.strictEqual(robotsCssJsBlockedVerdict(at('User-agent: *\nDisallow: /*.js$'), []).status, 'unverified');
+  });
+
+  void it('judges each host by its own robots.txt', () => {
+    const www = 'https://www.ex.com/app.js';
+    const apex = 'https://ex.com/app.js';
+    const wwwBlocks = 'User-agent: *\nDisallow: /app.js';
+    const r = robotsCssJsBlockedVerdict({ 'https://www.ex.com': wwwBlocks, 'https://ex.com': '' }, [apex, www]);
+    assert.strictEqual(r.status, 'confirmed');
+    assert.match(r.reason, /www\.ex\.com/);
+    assert.strictEqual(
+      robotsCssJsBlockedVerdict({ 'https://www.ex.com': '', 'https://ex.com': '' }, [apex, www]).status,
+      'refuted',
+    );
+    assert.strictEqual(robotsCssJsBlockedVerdict({ 'https://www.ex.com': wwwBlocks }, [apex]).status, 'unverified');
   });
 });
 

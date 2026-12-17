@@ -2861,44 +2861,57 @@ async function verifyRobotsSitemap(
   return robotsSitemapVerdict(body);
 }
 
+/** At most this many hosts' robots.txt files are fetched for one finding (the site and its `www.` sibling). */
+const CSS_JS_MAX_HOSTS = 2;
+
+/** The cited files grouped by origin, for the first {@link CSS_JS_MAX_HOSTS} origins. */
+function cssJsAssetsByOrigin(assetUrls: string[]): Map<string, string[]> {
+  const byOrigin = new Map<string, string[]>();
+  for (const url of assetUrls) {
+    let origin: string;
+    try {
+      origin = new URL(url).origin;
+    } catch {
+      continue;
+    }
+    const group = byOrigin.get(origin);
+    if (group) group.push(url);
+    else if (byOrigin.size < CSS_JS_MAX_HOSTS) byOrigin.set(origin, [url]);
+  }
+  return byOrigin;
+}
+
 /**
  * Pure verdict for "CSS/JS files may be blocked": the finding names the scripts and stylesheets the
- * crawl saw blocked. Confirmed when the live robots.txt still stops Googlebot from fetching one of
- * them (same rules as `robotsBlockedAssets`), refuted when it blocks none. A null body
- * (unfetchable) or no cited file → unverified. Unit-tested.
+ * crawl saw blocked. robots.txt applies only to its own host, so each cited file is judged by the
+ * robots.txt of its exact host (`bodies`, by origin). Confirmed when one host's file still stops
+ * Googlebot from fetching one of its files, refuted when every host's file was read and blocks none.
+ * An unfetched (null or missing) body or no cited file → unverified. Unit-tested.
  */
-export function robotsCssJsBlockedVerdict(body: string | null, assetUrls: string[]): CheckResult {
-  if (body == null) return unverifiable('could not fetch robots.txt', 'unreachable');
-  if (!assetUrls.length) return unverifiable('no blocked file cited', 'no-example');
-  let origin: string;
-  try {
-    origin = new URL(assetUrls[0]).origin;
-  } catch {
-    return unverifiable('no blocked file cited', 'no-example');
+export function robotsCssJsBlockedVerdict(bodies: Record<string, string | null>, assetUrls: string[]): CheckResult {
+  const byOrigin = cssJsAssetsByOrigin(assetUrls);
+  if (!byOrigin.size) return unverifiable('no blocked file cited', 'no-example');
+  let unread = false;
+  for (const [origin, urls] of byOrigin) {
+    const body = bodies[origin];
+    if (body == null) {
+      unread = true;
+      continue;
+    }
+    const blocked = robotsBlockedAssets(RobotsParser.rulesFromText(body), origin, urls);
+    if (blocked.length)
+      return confirmed(`robots.txt still blocks ${blocked[0].url} for Googlebot (Disallow: ${blocked[0].rule})`);
   }
-  const blocked = robotsBlockedAssets(RobotsParser.rulesFromText(body), origin, assetUrls);
-  return blocked.length
-    ? confirmed(`robots.txt still blocks ${blocked[0].url} for Googlebot (Disallow: ${blocked[0].rule})`)
+  return unread
+    ? unverifiable('could not fetch robots.txt', 'unreachable')
     : refuted('robots.txt no longer blocks the cited scripts or stylesheets for Googlebot');
 }
 
-/** Fetch robots.txt for the finding's origin and apply {@link robotsCssJsBlockedVerdict}. */
-async function verifyCssJsBlocked(
-  f: ReportFinding,
-  timeoutMs: number,
-  originHint: string | null,
-): Promise<CheckResult> {
-  let origin = originHint;
-  if (f.exampleUrl) {
-    try {
-      origin = new URL(f.exampleUrl).origin;
-    } catch {
-      /* keep originHint */
-    }
-  }
-  if (!origin) return unverifiable('no site origin to fetch robots.txt', 'no-example');
-  const body = await fetchText(`${origin}/robots.txt`, timeoutMs);
-  return robotsCssJsBlockedVerdict(body, f.exampleUrls);
+/** Fetch robots.txt for each host the finding cites and apply {@link robotsCssJsBlockedVerdict}. */
+async function verifyCssJsBlocked(f: ReportFinding, timeoutMs: number): Promise<CheckResult> {
+  const origins = [...cssJsAssetsByOrigin(f.exampleUrls).keys()];
+  const bodies = await Promise.all(origins.map((origin) => fetchText(`${origin}/robots.txt`, timeoutMs)));
+  return robotsCssJsBlockedVerdict(Object.fromEntries(origins.map((o, i) => [o, bodies[i]])), f.exampleUrls);
 }
 
 /** Page cap for the homepage reachability BFS (orphan/unreachable checks). */
@@ -3885,7 +3898,7 @@ export async function verifyFindings(
         else if (checker.kind === 'broken-outbound') r = await verifyBrokenOutbound(f, browser, timeoutMs);
         else if (checker.kind === 'robots-ai') r = await verifyRobotsAi(f, timeoutMs, siteOriginForGuard);
         else if (checker.kind === 'robots-sitemap') r = await verifyRobotsSitemap(f, timeoutMs, siteOriginForGuard);
-        else if (checker.kind === 'css-js-blocked') r = await verifyCssJsBlocked(f, timeoutMs, siteOriginForGuard);
+        else if (checker.kind === 'css-js-blocked') r = await verifyCssJsBlocked(f, timeoutMs);
         else if (checker.kind === 'security-txt') r = await verifySecurityTxt(f, siteOriginForGuard);
         else if (checker.kind === 'ads-txt') r = await verifyAdsTxt(f, siteOriginForGuard);
         else if (checker.kind === 'site-graph') {

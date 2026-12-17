@@ -50,6 +50,6 @@ void describe('Phase 3 robots CSS/JS example URLs', () => {
 
   void it('query rule after & is not refuted', () => {
     assert.ok(finding);
-    assert.strictEqual(robotsCssJsBlockedVerdict(ROBOTS, finding.exampleUrls).status, 'confirmed');
+    assert.strictEqual(robotsCssJsBlockedVerdict({ [new URL(ASSET).origin]: ROBOTS }, finding.exampleUrls).status, 'confirmed');
   });
 });

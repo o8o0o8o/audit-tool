@@ -224,6 +224,25 @@ export function withSitemapMembership(
   return record;
 }
 
+/** "CSS/JS files may be blocked" over the crawled pages, or null when robots.txt was not read. */
+export function robotsCssJsSiteIssue(
+  options: {
+    robotsUserAgents?: Record<string, { allow: string[]; disallow: string[] }>;
+    robotsServedHost?: string;
+  },
+  origin: string,
+  contentPages: Parameters<typeof cssJsBlockedIssue>[2],
+) {
+  if (!options.robotsUserAgents) return null;
+  return cssJsBlockedIssue(
+    options.robotsUserAgents,
+    origin,
+    contentPages,
+    (p) => mainContentNeedsJs(p.jsRenderingData),
+    options.robotsServedHost,
+  );
+}
+
 class AuditOrchestrator {
   /**
    * Analyze all pages - main crawling orchestration
@@ -828,6 +847,8 @@ class AuditOrchestrator {
       sampledCrawl?: boolean;
       /** robots.txt rules by user agent, for "CSS/JS files may be blocked" (absent: not checked). */
       robotsUserAgents?: Record<string, { allow: string[]; disallow: string[] }>;
+      /** Host robots.txt was served from after redirects. */
+      robotsServedHost?: string;
     } = {},
   ) {
     // Load analysis config for analyzers that support configurable thresholds
@@ -1042,11 +1063,7 @@ class AuditOrchestrator {
       {
         name: 'robots.txt Blocks Scripts or Styles',
         run: () => {
-          const issue = options.robotsUserAgents
-            ? cssJsBlockedIssue(options.robotsUserAgents, origin, contentPages, (p) =>
-                mainContentNeedsJs(p.jsRenderingData),
-              )
-            : null;
+          const issue = robotsCssJsSiteIssue(options, origin, contentPages);
           return { issues: issue ? [issue] : [] };
         },
       },

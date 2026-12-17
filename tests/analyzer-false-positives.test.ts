@@ -5,6 +5,8 @@ import { categorize } from '../lib/phase2/categorize';
 import { scoredCategoryOf } from '../lib/phase2/score-impact';
 import { EXTENDED_FIX_RECOMMENDATIONS } from '../lib/scoring/fix-recommendations-extended';
 import { nextjsOverrideFor } from '../lib/scoring/nextjs-recommendations';
+import { robotsSiteWideOptions } from '../lib/seo-data';
+import { robotsCssJsSiteIssue } from '../lib/orchestrators/audit-orchestrator';
 import { buildSiteHints, renderBlockingUrls } from '../lib/analyzers/site-checks/crawl-hints';
 import { RobotsParser, blockingRule, cssJsBlockedIssue, robotsBlockedAssets } from '../lib/parsers/robots-parser';
 import { AGENTIC_HINTS_TIMEOUT_MS, SEVERITY } from '../lib/constants';
@@ -120,17 +122,41 @@ void describe('CSS/JS files may be blocked', () => {
     ]);
   });
 
-  void it('robotsBlockedAssets treats www and the apex as one host', () => {
+  void it('robotsBlockedAssets judges only the exact host', () => {
     const star = rules('User-agent: *\nDisallow: /*.js$');
-    const blocked = (url: string) => [{ url, rule: '/*.js$' }];
+    assert.deepStrictEqual(robotsBlockedAssets(star, 'https://www.ex.com', ['https://ex.com/app.js']), []);
+    assert.deepStrictEqual(robotsBlockedAssets(star, 'https://ex.com', ['https://www.ex.com/app.js']), []);
+    assert.deepStrictEqual(robotsBlockedAssets(star, 'https://www.ex.com', ['https://www.ex.com/app.js']), [
+      { url: 'https://www.ex.com/app.js', rule: '/*.js$' },
+    ]);
+  });
+
+  void it('robotsBlockedAssets follows the host robots.txt was served from', () => {
+    const star = rules('User-agent: *\nDisallow: /*.js$');
+    const asset = 'https://www.ex.com/app.js';
+    assert.deepStrictEqual(robotsBlockedAssets(star, 'https://ex.com', [asset], 'www.ex.com'), [
+      { url: asset, rule: '/*.js$' },
+    ]);
+    const pages = { 'https://ex.com/': page([asset]) };
+    assert.ok(cssJsBlockedIssue(star, 'https://ex.com', pages, undefined, 'www.ex.com'));
+    assert.strictEqual(cssJsBlockedIssue(star, 'https://ex.com', pages), null);
+  });
+
+  void it('robotsBlockedAssets ignores a servedFrom that is not the sibling', () => {
+    const star = rules('User-agent: *\nDisallow: /*.js$');
     assert.deepStrictEqual(
-      robotsBlockedAssets(star, 'https://www.ex.com', ['https://ex.com/app.js']),
-      blocked('https://ex.com/app.js'),
+      robotsBlockedAssets(star, 'https://ex.com', ['https://cdn.other.com/app.js'], 'cdn.other.com'),
+      [],
     );
-    assert.deepStrictEqual(
-      robotsBlockedAssets(star, 'https://ex.com', ['https://www.ex.com/app.js']),
-      blocked('https://www.ex.com/app.js'),
-    );
+  });
+
+  void it('post-crawl check passes the robots served host', () => {
+    const pages = { 'https://ex.com/': page(['https://www.ex.com/app.js']) };
+    const userAgents = { '*': { allow: [], disallow: ['/app.js'] } };
+    const served = robotsSiteWideOptions({ 'user-agent': userAgents, metadata: { servedHost: 'www.ex.com' } });
+    assert.strictEqual(robotsCssJsSiteIssue(served, 'https://ex.com', pages)?.pages, 1);
+    const notServed = robotsSiteWideOptions({ 'user-agent': userAgents });
+    assert.strictEqual(robotsCssJsSiteIssue(notServed, 'https://ex.com', pages), null);
   });
 
   void it('allbirds (stored run): loaded but non-blocking files under a Disallow give no finding', () => {
@@ -195,9 +221,9 @@ void describe('CSS/JS files may be blocked', () => {
     assert.strictEqual(cssJsBlockedIssue(robots, 'https://app.test', { [page]: ssr }, needsJs), null);
   });
 
-  void it('leaves out iframe-only requests, treats www. and the apex as one host, and needs recorded data', () => {
+  void it('leaves out iframe-only requests and needs recorded data', () => {
     const page = 'https://www.ex.com/';
-    const css = 'https://ex.com/assets/site.css';
+    const css = 'https://www.ex.com/assets/site.css';
     const frameJs = 'https://www.ex.com/assets/embed.js';
     const hints = buildSiteHints(
       page,

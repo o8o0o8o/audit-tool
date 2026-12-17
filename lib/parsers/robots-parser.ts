@@ -5,7 +5,7 @@
  */
 
 import { SEVERITY, SEVERITY_ORDER, THRESHOLDS } from '../constants';
-import { bareHost, escapeHtml, formatBytes, readResponseTextCapped } from '../utils';
+import { escapeHtml, formatBytes, readResponseTextCapped } from '../utils';
 import { fetchTextViaBrowser } from '../crawler/browser-fetch';
 import { describeBlockedResponse, fetchWithRetryAfter } from '../utils/blocked-fetch';
 
@@ -65,6 +65,7 @@ interface RobotsResult {
     responseTime: number;
     contentType: string | null;
     statusCode: number | null;
+    servedHost?: string;
   };
 }
 
@@ -369,6 +370,7 @@ class RobotsParser {
       }
 
       if (effectiveStatus === 200) {
+        result.metadata.servedHost = new URL(robotsResponse.url).host;
         result.metadata.size = robotsContent.length;
 
         // Check content type
@@ -766,23 +768,29 @@ export function googlebotRules(userAgents: Record<string, RobotsRules> | undefin
 }
 
 /**
- * Scripts and stylesheets on the site's own host (`www.` and the apex count as one) that robots.txt
- * stops Googlebot from fetching, with the rule that blocks each. robots.txt only governs its own
- * host, so files on other hosts (a CDN, a vendor) are not judged here.
+ * Scripts and stylesheets on the origin's exact host that robots.txt stops Googlebot from fetching,
+ * with the rule that blocks each. robots.txt applies only to its own host, so `www.` and the apex are
+ * judged separately and files on other hosts (a CDN, a vendor) are not judged here. `servedFrom` is
+ * the host the file was served from after redirects: when the origin's robots.txt redirects to its
+ * `www.` or apex sibling, Google applies that file to both hosts, so the sibling's files are judged too.
  */
 export function robotsBlockedAssets(
   userAgents: Record<string, RobotsRules> | undefined,
   origin: string,
   assetUrls: Iterable<string>,
+  servedFrom?: string,
 ): Array<{ url: string; rule: string }> {
   const rules = googlebotRules(userAgents);
   if (!rules?.disallow.length) return [];
   let host: string;
   try {
-    host = bareHost(new URL(origin).host);
+    host = new URL(origin).host.toLowerCase();
   } catch {
     return [];
   }
+  const hosts = new Set([host]);
+  const served = servedFrom?.toLowerCase();
+  if (served && (served === `www.${host}` || `www.${served}` === host)) hosts.add(served);
   const out: Array<{ url: string; rule: string }> = [];
   for (const url of new Set(assetUrls)) {
     let u: URL;
@@ -791,7 +799,7 @@ export function robotsBlockedAssets(
     } catch {
       continue;
     }
-    if (bareHost(u.host) !== host) continue;
+    if (!hosts.has(u.host.toLowerCase())) continue;
     const rule = blockingRule(u.pathname + u.search, rules);
     if (rule) out.push({ url, rule });
   }
@@ -815,12 +823,13 @@ export function cssJsBlockedIssue(
   origin: string,
   pages: Record<string, CssJsPage>,
   contentNeedsJs: (page: CssJsPage) => boolean = () => false,
+  servedFrom?: string,
 ): { message: string; detail: string; severity: string; pages: number } | null {
   const needed = (page: CssJsPage) => [
     ...(page.siteHints?.renderAssets ?? []),
     ...(contentNeedsJs(page) ? (page.siteHints?.ownScripts ?? []) : []),
   ];
-  const blocked = robotsBlockedAssets(userAgents, origin, new Set(Object.values(pages).flatMap(needed)));
+  const blocked = robotsBlockedAssets(userAgents, origin, new Set(Object.values(pages).flatMap(needed)), servedFrom);
   if (!blocked.length) return null;
   const blockedUrls = new Set(blocked.map((b) => b.url));
   const affectedPages = Object.values(pages).filter((p) => needed(p).some((u) => blockedUrls.has(u)));

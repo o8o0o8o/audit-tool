@@ -5,7 +5,7 @@
  */
 
 import { SEVERITY, SEVERITY_ORDER, THRESHOLDS } from '../constants';
-import { escapeHtml, formatBytes, readResponseTextCapped } from '../utils';
+import { bareHost, escapeHtml, formatBytes, readResponseTextCapped } from '../utils';
 import { fetchTextViaBrowser } from '../crawler/browser-fetch';
 import { describeBlockedResponse, fetchWithRetryAfter } from '../utils/blocked-fetch';
 
@@ -777,10 +777,9 @@ export function robotsBlockedAssets(
 ): Array<{ url: string; rule: string }> {
   const rules = googlebotRules(userAgents);
   if (!rules?.disallow.length) return [];
-  const bare = (h: string) => h.toLowerCase().replace(/^www\./, '');
   let host: string;
   try {
-    host = bare(new URL(origin).host);
+    host = bareHost(new URL(origin).host);
   } catch {
     return [];
   }
@@ -792,7 +791,7 @@ export function robotsBlockedAssets(
     } catch {
       continue;
     }
-    if (bare(u.host) !== host) continue;
+    if (bareHost(u.host) !== host) continue;
     const rule = blockingRule(u.pathname + u.search, rules);
     if (rule) out.push({ url, rule });
   }

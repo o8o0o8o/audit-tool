@@ -11,6 +11,9 @@ import type { UrlAnalysis } from './types';
 // Import core URL validation from validators.js for consistency
 import { validateURL as coreValidateURL } from '../validators';
 
+/** Host without a leading `www.`: robots.txt is read per host, and the apex and `www.` are one site. */
+export const bareHost = (host: string) => host.toLowerCase().replace(/^www\./, '');
+
 // Tracking parameters to always strip (marketing, analytics, session)
 const TRACKING_PARAMS = new Set([
   // Google Analytics / Ads

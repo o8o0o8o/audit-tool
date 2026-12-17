@@ -120,6 +120,19 @@ void describe('CSS/JS files may be blocked', () => {
     ]);
   });
 
+  void it('robotsBlockedAssets treats www and the apex as one host', () => {
+    const star = rules('User-agent: *\nDisallow: /*.js$');
+    const blocked = (url: string) => [{ url, rule: '/*.js$' }];
+    assert.deepStrictEqual(
+      robotsBlockedAssets(star, 'https://www.ex.com', ['https://ex.com/app.js']),
+      blocked('https://ex.com/app.js'),
+    );
+    assert.deepStrictEqual(
+      robotsBlockedAssets(star, 'https://ex.com', ['https://www.ex.com/app.js']),
+      blocked('https://www.ex.com/app.js'),
+    );
+  });
+
   void it('allbirds (stored run): loaded but non-blocking files under a Disallow give no finding', () => {
     // Rules and request URLs from audit-results/allbirds.com/2026-12-09_22-04-39 (metadata robots,
     // evidence/*/requests.json). /cdn/wpm/…js and /checkouts/internal/preloads.js are loaded async.

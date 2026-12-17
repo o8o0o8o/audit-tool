@@ -97,7 +97,7 @@ async function collectHints(chromePage: ChromePage): Promise<ComputedHints> {
     return {
       pointerSelectors: [...pointer].slice(0, 50),
       hoverOnlySelectors: [...hoverOnly].slice(0, 50),
-      unseenFields: unseenFields.slice(0, MAX_FIELDS),
+      unseenFields,
     };
   });
 }

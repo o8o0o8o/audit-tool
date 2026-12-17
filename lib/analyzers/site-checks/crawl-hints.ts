@@ -22,6 +22,7 @@ import {
   type SensitiveFields,
 } from './session-replay-sensitive';
 import { orgDomain } from './site-checks-types';
+import { bareHost } from '../../utils';
 
 export interface SiteHints {
   scripts: string[];
@@ -56,9 +57,6 @@ interface RequestLike {
   method?: string;
   subframeOnly?: boolean;
 }
-
-/** Host without a leading `www.`: robots.txt is read per host, and the apex and `www.` are one site. */
-export const bareHost = (host: string) => host.toLowerCase().replace(/^www\./, '');
 
 type PageLike = EvaluatablePage & {
   evaluate<T>(fn: () => T): Promise<T>;

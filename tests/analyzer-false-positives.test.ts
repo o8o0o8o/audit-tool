@@ -564,6 +564,24 @@ void describe('External scripts missing SRI: only pinned third-party files', () 
     }
     assert.strictEqual(isPinnedUrl('https://widget.test/bundle.min.js'), false);
   });
+
+  void it('does not treat a hex account ID before an extensionless loader path as a hash (tawk)', () => {
+    for (const src of [
+      'https://embed.tawk.to/5f1a2b3c4d5e6f7a8b9c0d1e/default',
+      'https://embed.tawk.to/5f1a2b3c4d5e6f7a8b9c0d1e/default/',
+      'https://embed.tawk.to/5f1a2b3c4d5e6f7a8b9c0d1e/default?x=1',
+    ]) {
+      assert.strictEqual(needsSri(src, page), false, src);
+    }
+  });
+
+  void it('still treats a hex hash directory before a file as pinned', () => {
+    assert.strictEqual(needsSri('https://cdn.vendor.test/a1b2c3d4e5f6a7b8/app.js', page), true);
+  });
+
+  void it('still treats a hex hash directory as the last segment as pinned', () => {
+    assert.strictEqual(needsSri('https://cdn.vendor.test/assets/a1b2c3d4e5f6a7b8c9d0', page), true);
+  });
 });
 
 void describe('Placeholder text (lorem ipsum)', () => {

@@ -23,13 +23,18 @@ const VERSION = String.raw`v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?`;
 const PINNED_VERSION = new RegExp(String.raw`(?:^|[@\-_.])${VERSION}(?=$|[\-_.])`, 'i');
 /** A version directory, as cdnjs and unpkg use: `/ajax/libs/jquery/3.6.0/`, `/x/1.0/`. */
 const VERSION_SEGMENT = /^v?\d+(?:\.\d+)+$/i;
-/** A content hash in a file name or segment: `app.3f9a1c2b.js`, `main-AB12cd34.css`, `/a1b2c3d4e5f6a7b8/`. */
+/** A content hash in a file name: `app.3f9a1c2b.js`, `main-AB12cd34.css`. */
 const HASHED_NAME = /[.\-_~]([a-zA-Z0-9]{8,})\.(?:min\.)?(?:m?js|css)$/;
+/**
+ * A hex content hash as a path segment: `/a1b2c3d4e5f6a7b8/app.js`. Only the last segment, or the
+ * one before a file name, counts: an account ID before a loader path (`/5f1a…0d1e/default`) is not.
+ */
 const HEX_SEGMENT = /^(?=[a-f0-9]*\d)(?=[a-f0-9]*[a-f])[a-f0-9]{16,}$/i;
 
 /**
  * True when the URL path names one fixed version of the file: an exact version (semver, or a version
- * directory) or a content hash. Only such a file always has the same bytes, so only it can carry an
+ * directory) or a content hash (a hashed file name, or a hex segment last or just before the file
+ * name). Only such a file always has the same bytes, so only it can carry an
  * integrity hash; a loader whose code changes behind a fixed address (gtm.js, Stripe's `/v3/`, a
  * chat widget) would break with one. The query is not read: WordPress appends its own version
  * (`?ver=6.4.2`) to every script, vendor loaders included, and IDs (`?company_id=12345678`) are not
@@ -43,9 +48,18 @@ export function isPinnedUrl(src: string): boolean {
     return false;
   }
   const segments = u.pathname.split('/').filter(Boolean);
-  if (segments.some((s) => VERSION_SEGMENT.test(s) || HEX_SEGMENT.test(s))) return true;
-  if (segments.some((s) => PINNED_VERSION.test(safeDecode(s)))) return true;
-  const hash = HASHED_NAME.exec(segments.at(-1) ?? '')?.[1];
+  return hasPinnedVersion(segments) || hasContentHash(segments);
+}
+
+function hasPinnedVersion(segments: string[]): boolean {
+  return segments.some((s) => VERSION_SEGMENT.test(s) || PINNED_VERSION.test(safeDecode(s)));
+}
+
+function hasContentHash(segments: string[]): boolean {
+  const last = segments.at(-1) ?? '';
+  if (HEX_SEGMENT.test(last)) return true;
+  if (/\.[a-z0-9]+$/i.test(last) && HEX_SEGMENT.test(segments.at(-2) ?? '')) return true;
+  const hash = HASHED_NAME.exec(last)?.[1];
   return !!hash && /\d/.test(hash) && /[a-z]/i.test(hash);
 }
 

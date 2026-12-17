@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { makeReportToken } from '../../../../../../lib/core/reports';
+import { makeReportToken, REPORT_TOKEN_TTL_SECONDS } from '../../../../../../lib/core/reports';
 import { secretFromEnv } from '../../../../../../lib/core/tokens';
 import { internalPrincipal } from '../../../../../../lib/server';
 
@@ -12,6 +12,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     return NextResponse.redirect(
       new URL(`/internal/login?next=${encodeURIComponent(new URL(request.url).pathname)}`, request.url),
     );
-  const token = makeReportToken(id, secretFromEnv('REPORT_TOKEN_SECRET'));
+  // An internal view opens the files of an audit that did not succeed too (a failed run's report), as /view does.
+  const token = makeReportToken(id, secretFromEnv('REPORT_TOKEN_SECRET'), Date.now(), REPORT_TOKEN_TTL_SECONDS, true);
   return NextResponse.redirect(new URL(`/r/${token}/a/${encodeURIComponent(artifact)}`, request.url));
 }

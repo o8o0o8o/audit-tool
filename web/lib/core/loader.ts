@@ -523,10 +523,22 @@ async function loadBuilt(db: Db, files: FileStore, audit: AuditRow, opts: LoadOp
       (r) => r.chunk,
     ),
   );
-  const locked = (fn: (tx: Tx) => Promise<void>) =>
+  const locked = <T>(fn: (tx: Tx) => Promise<T>) =>
     db.transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${'load:' + auditId}))`);
-      await fn(tx);
+      return fn(tx);
+    });
+  // Two loaders may take the same audit (the cron and the request that follows a worker's report).
+  // Under the lock each chunk is checked again: one done by the other loader is skipped, and an
+  // audit that ended meanwhile (cancelled) is left alone.
+  const loadOnce = (chunk: string, load: (tx: Tx) => Promise<void>) =>
+    locked(async (tx) => {
+      const due = await chunkDue(tx, auditId, chunk);
+      if (due === 'due') {
+        await load(tx);
+        await markChunk(tx, auditId, chunk);
+      }
+      return due;
     });
   let n = 0;
   for (const chunk of CHUNKS) {
@@ -534,11 +546,9 @@ async function loadBuilt(db: Db, files: FileStore, audit: AuditRow, opts: LoadOp
     if (opts.deadline && Date.now() > opts.deadline) return { auditId, outcome: 'partial', chunks: n };
     if (opts.failAfterChunks !== undefined && n >= opts.failAfterChunks)
       throw new SimulatedCrash('simulated loader crash');
-    await locked(async (tx) => {
-      await loadChunk(tx, audit, chunk, doc);
-      await markChunk(tx, auditId, chunk);
-    });
-    n++;
+    const step = await loadOnce(chunk, (tx) => loadChunk(tx, audit, chunk, doc));
+    if (step === 'ended') return { auditId, outcome: 'skipped', chunks: n };
+    if (step === 'due') n++;
   }
   // Row parts: the run's own data and one row per page, so the report renders from the database.
   const prefix = `audits/${auditId}/${audit.currentAttempt}/`;
@@ -546,16 +556,19 @@ async function loadBuilt(db: Db, files: FileStore, audit: AuditRow, opts: LoadOp
   for (const chunk of rows) {
     if (done.has(chunk)) continue;
     if (opts.deadline && Date.now() > opts.deadline) return { auditId, outcome: 'partial', chunks: n };
-    await locked(async (tx) => {
-      await loadRowChunk(tx, files, prefix, auditId, chunk);
-      await markChunk(tx, auditId, chunk);
-    });
-    n++;
+    const step = await loadOnce(chunk, (tx) => loadRowChunk(tx, files, prefix, auditId, chunk));
+    if (step === 'ended') return { auditId, outcome: 'skipped', chunks: n };
+    if (step === 'due') n++;
   }
-  await locked(async (tx) => {
+  const finished = await locked(async (tx) => {
+    const [still] = await tx
+      .select({ id: audits.id })
+      .from(audits)
+      .where(and(eq(audits.id, auditId), inArray(audits.status, ['built', 'loading'])));
+    if (!still) return false;
     await dropStalePages(tx, auditId, rows);
     // `scoring_version` stays empty: the scores are the run's own, not this app's scoring code's.
-    await tx
+    const set = await tx
       .update(audits)
       .set({
         status: 'succeeded',
@@ -566,10 +579,25 @@ async function loadBuilt(db: Db, files: FileStore, audit: AuditRow, opts: LoadOp
         modelVersion: doc.modelVersion,
         error: null,
       })
-      .where(and(eq(audits.id, auditId), inArray(audits.status, ['built', 'loading'])));
+      .where(and(eq(audits.id, auditId), inArray(audits.status, ['built', 'loading'])))
+      .returning({ id: audits.id });
+    return set.length > 0;
   });
+  // Only the loader that made it `succeeded` reports it: one `audit.succeeded`, never one after a cancel.
+  if (!finished) return { auditId, outcome: 'skipped', chunks: n };
   await opts.onFinished?.(auditId);
   return { auditId, outcome: 'succeeded', chunks: n };
+}
+
+/** Under the audit's load lock: is the audit still loading, and is this chunk still to be done? */
+async function chunkDue(tx: Tx, auditId: string, chunk: string): Promise<'due' | 'done' | 'ended'> {
+  const [audit] = await tx.select({ status: audits.status }).from(audits).where(eq(audits.id, auditId));
+  if (!audit || !['built', 'loading'].includes(audit.status)) return 'ended';
+  const [had] = await tx
+    .select({ chunk: loadProgress.chunk })
+    .from(loadProgress)
+    .where(and(eq(loadProgress.auditId, auditId), eq(loadProgress.chunk, chunk)));
+  return had ? 'done' : 'due';
 }
 
 /**

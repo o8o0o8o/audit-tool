@@ -13,8 +13,10 @@ export interface RunFile {
 }
 
 export interface RunStatus {
-  status: 'running' | 'succeeded' | 'failed' | 'cancelled' | string;
+  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | string;
   startedAt?: string;
+  /** Last sign of life from the run (progress, phase or status change). */
+  updatedAt?: string;
   finishedAt?: string;
   error?: string;
   ghRunUrl?: string;
@@ -98,7 +100,24 @@ export function findMainReport(files: RunFile[] | null | undefined): RunFile | n
   return files?.find((f) => MAIN_REPORT_PATTERN.test(f.name)) ?? null;
 }
 
-export type RunViewState = 'waiting' | 'running' | 'succeeded' | 'succeeded-no-report' | 'failed' | 'stalled';
+export type RunViewState =
+  | 'waiting'
+  | 'queued'
+  | 'running'
+  | 'succeeded'
+  | 'succeeded-no-report'
+  | 'failed'
+  | 'stalled';
+
+/**
+ * The page's status for a platform status: `queued` while the audit waits for a free worker (it
+ * can wait for long when others run, and is not stalled), `running` for every other state before
+ * the end.
+ */
+export function runStatusOf(platformStatus: string): RunStatus['status'] {
+  if (platformStatus === 'queued') return 'queued';
+  return ['succeeded', 'failed', 'cancelled'].includes(platformStatus) ? platformStatus : 'running';
+}
 
 /** `status` is the `/api/runs/<id>` body, or 404 when the run has not published a status yet. */
 export function runViewState(status: RunStatus | 404, dispatchedAt: number | null, now: number): RunViewState {
@@ -106,13 +125,16 @@ export function runViewState(status: RunStatus | 404, dispatchedAt: number | nul
     return dispatchedAt !== null && now - dispatchedAt > STALL_THRESHOLD_MS ? 'stalled' : 'waiting';
   }
   switch (status.status) {
+    case 'queued':
+      return 'queued';
     case 'succeeded':
       return findMainReport(status.files) ? 'succeeded' : 'succeeded-no-report';
     case 'failed':
     case 'cancelled':
       return 'failed';
     default: {
-      const last = toMs(status.progress?.updatedAt) ?? toMs(status.startedAt);
+      // The stall clock runs from the run's last sign of life, never from when the audit was queued.
+      const last = toMs(status.progress?.updatedAt) ?? toMs(status.updatedAt) ?? toMs(status.startedAt);
       return last !== null && now - last > STALL_THRESHOLD_MS ? 'stalled' : 'running';
     }
   }

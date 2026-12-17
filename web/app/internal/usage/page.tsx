@@ -1,16 +1,16 @@
 import { redirect } from 'next/navigation';
-import { usageByUser, USAGE_DEFAULT_DAYS } from '../../../lib/core/usage';
+import { lastDayOf, usageByUser, usageRangeFromDays, USAGE_DEFAULT_DAYS } from '../../../lib/core/usage';
 import { ctx, internalPrincipal } from '../../../lib/server';
 
 export const dynamic = 'force-dynamic';
-
-const day = (v: string | undefined) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? new Date(`${v}T00:00:00Z`) : undefined);
 
 export default async function UsagePage({ searchParams }: { searchParams: Promise<{ from?: string; to?: string }> }) {
   const principal = await internalPrincipal();
   if (!principal) redirect('/internal/login?next=/internal/usage');
   const q = await searchParams;
-  const usage = await usageByUser(ctx().db, principal, { from: day(q.from), to: day(q.to) });
+  // Both dates are included: the `to` day counts up to its end.
+  const usage = await usageByUser(ctx().db, principal, usageRangeFromDays(q));
+  const lastDay = lastDayOf(usage.to);
   const total = (k: 'audits' | 'pages' | 'full' | 'quick' | 'page' | 'succeeded' | 'failed') =>
     usage.rows.reduce((n, r) => n + r[k], 0);
   return (
@@ -19,13 +19,13 @@ export default async function UsagePage({ searchParams }: { searchParams: Promis
         <h1 className="section__title section__title--sm">Usage</h1>
         <form className="internal-filter" method="get">
           <input name="from" type="date" defaultValue={q.from ?? usage.from.slice(0, 10)} className="form-input" />
-          <input name="to" type="date" defaultValue={q.to ?? usage.to.slice(0, 10)} className="form-input" />
+          <input name="to" type="date" defaultValue={q.to ?? lastDay} className="form-input" />
           <button className="btn btn--outline" type="submit">
             Show
           </button>
         </form>
         <p className="muted run-details">
-          Audits created from {usage.from.slice(0, 10)} up to {usage.to.slice(0, 10)} (last {USAGE_DEFAULT_DAYS} days
+          Audits created from {usage.from.slice(0, 10)} to {lastDay}, both days included (last {USAGE_DEFAULT_DAYS} days
           when no dates are given). Websites are counted per user, so they are not added up.
         </p>
         {usage.rows.length === 0 && <p className="muted run-details">No audits in this period.</p>}

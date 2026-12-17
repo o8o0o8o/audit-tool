@@ -1,5 +1,5 @@
 {
-  "id": "79414d96-4f80-449b-b03b-e50732697b46",
+  "id": "10fe711f-dce4-4cf8-89cf-15dfd696e06f",
   "prevId": "8364066c-4098-4cee-919d-833da18aa71c",
   "version": "7",
   "dialect": "postgresql",
@@ -14,15 +14,15 @@
           "primaryKey": true,
           "notNull": true,
           "identity": {
-            "type": "always",
             "name": "action_log_id_seq",
-            "schema": "public",
             "increment": "1",
-            "startWith": "1",
             "minValue": "1",
             "maxValue": "9223372036854775807",
+            "startWith": "1",
             "cache": "1",
-            "cycle": false
+            "cycle": false,
+            "schema": "public",
+            "type": "always"
           }
         },
         "at": {
@@ -114,10 +114,10 @@
       "uniqueConstraints": {
         "admins_email_unique": {
           "name": "admins_email_unique",
-          "nullsNotDistinct": false,
           "columns": [
             "email"
-          ]
+          ],
+          "nullsNotDistinct": false
         }
       },
       "policies": {},
@@ -197,32 +197,32 @@
         "api_clients_admin_id_admins_id_fk": {
           "name": "api_clients_admin_id_admins_id_fk",
           "tableFrom": "api_clients",
-          "tableTo": "admins",
           "columnsFrom": [
             "admin_id"
           ],
+          "tableTo": "admins",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "set null"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "api_clients_name_unique": {
           "name": "api_clients_name_unique",
-          "nullsNotDistinct": false,
           "columns": [
             "name"
-          ]
+          ],
+          "nullsNotDistinct": false
         },
         "api_clients_key_hash_unique": {
           "name": "api_clients_key_hash_unique",
-          "nullsNotDistinct": false,
           "columns": [
             "key_hash"
-          ]
+          ],
+          "nullsNotDistinct": false
         }
       },
       "policies": {},
@@ -320,9 +320,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "artifacts_audit_key": {
           "name": "artifacts_audit_key",
@@ -341,9 +341,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "artifacts_expires": {
           "name": "artifacts_expires",
@@ -356,10 +356,10 @@
             }
           ],
           "isUnique": false,
-          "where": "deleted_at is null",
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "where": "deleted_at is null",
+          "concurrently": false
         },
         "artifacts_finding": {
           "name": "artifacts_finding",
@@ -372,38 +372,38 @@
             }
           ],
           "isUnique": false,
-          "where": "finding_id is not null",
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "where": "finding_id is not null",
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "artifacts_audit_id_audits_id_fk": {
           "name": "artifacts_audit_id_audits_id_fk",
           "tableFrom": "artifacts",
-          "tableTo": "audits",
           "columnsFrom": [
             "audit_id"
           ],
+          "tableTo": "audits",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         },
         "artifacts_finding_id_findings_id_fk": {
           "name": "artifacts_finding_id_findings_id_fk",
           "tableFrom": "artifacts",
-          "tableTo": "findings",
           "columnsFrom": [
             "finding_id"
           ],
+          "tableTo": "findings",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "set null"
         }
       },
       "compositePrimaryKeys": {},
@@ -412,7 +412,7 @@
       "checkConstraints": {
         "artifacts_kind": {
           "name": "artifacts_kind",
-          "value": "\"artifacts\".\"kind\" in ('report_html','report_md','report_pdf','report_print_html','report_print_pdf','report_verified_md','report_verified_pdf','content_research_md','content_research_pdf','teaser_md','teaser_pdf','screenshot','evidence','gate_evidence','raw_archive')"
+          "value": "\"artifacts\".\"kind\" in ('report_html','report_md','report_pdf','report_verified_md','report_verified_pdf','content_research_md','content_research_pdf','teaser_md','teaser_pdf','screenshot','evidence','gate_evidence','raw_archive')"
         }
       },
       "isRLSEnabled": false
@@ -488,25 +488,25 @@
             }
           ],
           "isUnique": false,
-          "where": "session_hash is not null",
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "where": "session_hash is not null",
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "audit_attempts_audit_id_audits_id_fk": {
           "name": "audit_attempts_audit_id_audits_id_fk",
           "tableFrom": "audit_attempts",
-          "tableTo": "audits",
           "columnsFrom": [
             "audit_id"
           ],
+          "tableTo": "audits",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {
@@ -521,11 +521,11 @@
       "uniqueConstraints": {
         "audit_attempts_gh_run": {
           "name": "audit_attempts_gh_run",
-          "nullsNotDistinct": false,
           "columns": [
             "gh_run_id",
             "gh_run_attempt"
-          ]
+          ],
+          "nullsNotDistinct": false
         }
       },
       "policies": {},
@@ -566,15 +566,15 @@
         "audit_documents_audit_id_audits_id_fk": {
           "name": "audit_documents_audit_id_audits_id_fk",
           "tableFrom": "audit_documents",
-          "tableTo": "audits",
           "columnsFrom": [
             "audit_id"
           ],
+          "tableTo": "audits",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {},
@@ -611,15 +611,15 @@
         "audit_run_data_audit_id_audits_id_fk": {
           "name": "audit_run_data_audit_id_audits_id_fk",
           "tableFrom": "audit_run_data",
-          "tableTo": "audits",
           "columnsFrom": [
             "audit_id"
           ],
+          "tableTo": "audits",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {
@@ -879,10 +879,10 @@
             }
           ],
           "isUnique": true,
-          "where": "status in ('queued','dispatched','running','built','loading')",
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "where": "status in ('queued','dispatched','running','built','loading')",
+          "concurrently": false
         },
         "audits_site_status": {
           "name": "audits_site_status",
@@ -907,9 +907,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "audits_site_comparable": {
           "name": "audits_site_comparable",
@@ -934,9 +934,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "audits_client_ref": {
           "name": "audits_client_ref",
@@ -955,9 +955,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "audits_queue": {
           "name": "audits_queue",
@@ -976,10 +976,10 @@
             }
           ],
           "isUnique": false,
-          "where": "status = 'queued'",
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "where": "status = 'queued'",
+          "concurrently": false
         },
         "audits_created": {
           "name": "audits_created",
@@ -992,9 +992,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "audits_admin": {
           "name": "audits_admin",
@@ -1013,10 +1013,10 @@
             }
           ],
           "isUnique": false,
-          "where": "created_by_admin_id is not null",
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "where": "created_by_admin_id is not null",
+          "concurrently": false
         },
         "audits_page_data": {
           "name": "audits_page_data",
@@ -1029,69 +1029,69 @@
             }
           ],
           "isUnique": false,
-          "where": "pages_dropped_at is null and finished_at is not null",
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "where": "pages_dropped_at is null and finished_at is not null",
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "audits_site_id_sites_id_fk": {
           "name": "audits_site_id_sites_id_fk",
           "tableFrom": "audits",
-          "tableTo": "sites",
           "columnsFrom": [
             "site_id"
           ],
+          "tableTo": "sites",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         },
         "audits_created_by_client_id_api_clients_id_fk": {
           "name": "audits_created_by_client_id_api_clients_id_fk",
           "tableFrom": "audits",
-          "tableTo": "api_clients",
           "columnsFrom": [
             "created_by_client_id"
           ],
+          "tableTo": "api_clients",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "no action"
         },
         "audits_created_by_admin_id_admins_id_fk": {
           "name": "audits_created_by_admin_id_admins_id_fk",
           "tableFrom": "audits",
-          "tableTo": "admins",
           "columnsFrom": [
             "created_by_admin_id"
           ],
+          "tableTo": "admins",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "set null"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "audits_legacy_run_id_unique": {
           "name": "audits_legacy_run_id_unique",
-          "nullsNotDistinct": false,
           "columns": [
             "legacy_run_id"
-          ]
+          ],
+          "nullsNotDistinct": false
         },
         "audits_client_idempotency": {
           "name": "audits_client_idempotency",
-          "nullsNotDistinct": false,
           "columns": [
             "created_by_client_id",
             "idempotency_key"
-          ]
+          ],
+          "nullsNotDistinct": false
         }
       },
       "policies": {},
@@ -1137,15 +1137,15 @@
         "check_type_aliases_code_check_types_code_fk": {
           "name": "check_type_aliases_code_check_types_code_fk",
           "tableFrom": "check_type_aliases",
-          "tableTo": "check_types",
           "columnsFrom": [
             "code"
           ],
+          "tableTo": "check_types",
           "columnsTo": [
             "code"
           ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -1320,10 +1320,10 @@
             }
           ],
           "isUnique": false,
-          "where": "status = 'open'",
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "where": "status = 'open'",
+          "concurrently": false
         },
         "disclosures_first_audit": {
           "name": "disclosures_first_audit",
@@ -1336,10 +1336,10 @@
             }
           ],
           "isUnique": false,
-          "where": "first_audit_id is not null",
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "where": "first_audit_id is not null",
+          "concurrently": false
         },
         "disclosures_last_seen_audit": {
           "name": "disclosures_last_seen_audit",
@@ -1352,63 +1352,63 @@
             }
           ],
           "isUnique": false,
-          "where": "last_seen_audit_id is not null",
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "where": "last_seen_audit_id is not null",
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "disclosures_site_id_sites_id_fk": {
           "name": "disclosures_site_id_sites_id_fk",
           "tableFrom": "disclosures",
-          "tableTo": "sites",
           "columnsFrom": [
             "site_id"
           ],
+          "tableTo": "sites",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         },
         "disclosures_first_audit_id_audits_id_fk": {
           "name": "disclosures_first_audit_id_audits_id_fk",
           "tableFrom": "disclosures",
-          "tableTo": "audits",
           "columnsFrom": [
             "first_audit_id"
           ],
+          "tableTo": "audits",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "set null"
         },
         "disclosures_last_seen_audit_id_audits_id_fk": {
           "name": "disclosures_last_seen_audit_id_audits_id_fk",
           "tableFrom": "disclosures",
-          "tableTo": "audits",
           "columnsFrom": [
             "last_seen_audit_id"
           ],
+          "tableTo": "audits",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "set null"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "disclosures_site_code_target": {
           "name": "disclosures_site_code_target",
-          "nullsNotDistinct": false,
           "columns": [
             "site_id",
             "code",
             "target"
-          ]
+          ],
+          "nullsNotDistinct": false
         }
       },
       "policies": {},
@@ -1430,15 +1430,15 @@
           "primaryKey": true,
           "notNull": true,
           "identity": {
-            "type": "always",
             "name": "field_metrics_id_seq",
-            "schema": "public",
             "increment": "1",
-            "startWith": "1",
             "minValue": "1",
             "maxValue": "9223372036854775807",
+            "startWith": "1",
             "cache": "1",
-            "cycle": false
+            "cycle": false,
+            "schema": "public",
+            "type": "always"
           }
         },
         "audit_id": {
@@ -1508,24 +1508,24 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "field_metrics_audit_id_audits_id_fk": {
           "name": "field_metrics_audit_id_audits_id_fk",
           "tableFrom": "field_metrics",
-          "tableTo": "audits",
           "columnsFrom": [
             "audit_id"
           ],
+          "tableTo": "audits",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {},
@@ -1623,9 +1623,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "findings_severity_idx": {
           "name": "findings_severity_idx",
@@ -1644,37 +1644,37 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "findings_audit_id_audits_id_fk": {
           "name": "findings_audit_id_audits_id_fk",
           "tableFrom": "findings",
-          "tableTo": "audits",
           "columnsFrom": [
             "audit_id"
           ],
+          "tableTo": "audits",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         },
         "findings_code_check_types_code_fk": {
           "name": "findings_code_check_types_code_fk",
           "tableFrom": "findings",
-          "tableTo": "check_types",
           "columnsFrom": [
             "code"
           ],
+          "tableTo": "check_types",
           "columnsTo": [
             "code"
           ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -1797,10 +1797,10 @@
             }
           ],
           "isUnique": false,
-          "where": "session_hash is not null",
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "where": "session_hash is not null",
+          "concurrently": false
         },
         "jobs_audit": {
           "name": "jobs_audit",
@@ -1813,9 +1813,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "jobs_active": {
           "name": "jobs_active",
@@ -1840,25 +1840,25 @@
             }
           ],
           "isUnique": true,
-          "where": "status in ('queued','dispatched','running')",
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "where": "status in ('queued','dispatched','running')",
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "jobs_audit_id_audits_id_fk": {
           "name": "jobs_audit_id_audits_id_fk",
           "tableFrom": "jobs",
-          "tableTo": "audits",
           "columnsFrom": [
             "audit_id"
           ],
+          "tableTo": "audits",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {},
@@ -1886,15 +1886,15 @@
           "primaryKey": true,
           "notNull": true,
           "identity": {
-            "type": "always",
             "name": "lead_facts_id_seq",
-            "schema": "public",
             "increment": "1",
-            "startWith": "1",
             "minValue": "1",
             "maxValue": "9223372036854775807",
+            "startWith": "1",
             "cache": "1",
-            "cycle": false
+            "cycle": false,
+            "schema": "public",
+            "type": "always"
           }
         },
         "gate_run_id": {
@@ -1965,24 +1965,24 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "lead_facts_gate_run_id_lead_gate_runs_id_fk": {
           "name": "lead_facts_gate_run_id_lead_gate_runs_id_fk",
           "tableFrom": "lead_facts",
-          "tableTo": "lead_gate_runs",
           "columnsFrom": [
             "gate_run_id"
           ],
+          "tableTo": "lead_gate_runs",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {},
@@ -2014,15 +2014,15 @@
           "primaryKey": true,
           "notNull": true,
           "identity": {
-            "type": "always",
             "name": "lead_gate_runs_id_seq",
-            "schema": "public",
             "increment": "1",
-            "startWith": "1",
             "minValue": "1",
             "maxValue": "9223372036854775807",
+            "startWith": "1",
             "cache": "1",
-            "cycle": false
+            "cycle": false,
+            "schema": "public",
+            "type": "always"
           }
         },
         "audit_id": {
@@ -2068,26 +2068,26 @@
         "lead_gate_runs_audit_id_audits_id_fk": {
           "name": "lead_gate_runs_audit_id_audits_id_fk",
           "tableFrom": "lead_gate_runs",
-          "tableTo": "audits",
           "columnsFrom": [
             "audit_id"
           ],
+          "tableTo": "audits",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "lead_gate_runs_audit_run_at": {
           "name": "lead_gate_runs_audit_run_at",
-          "nullsNotDistinct": false,
           "columns": [
             "audit_id",
             "run_at"
-          ]
+          ],
+          "nullsNotDistinct": false
         }
       },
       "policies": {},
@@ -2128,15 +2128,15 @@
         "load_progress_audit_id_audits_id_fk": {
           "name": "load_progress_audit_id_audits_id_fk",
           "tableFrom": "load_progress",
-          "tableTo": "audits",
           "columnsFrom": [
             "audit_id"
           ],
+          "tableTo": "audits",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {
@@ -2163,15 +2163,15 @@
           "primaryKey": true,
           "notNull": true,
           "identity": {
-            "type": "always",
             "name": "pages_id_seq",
-            "schema": "public",
             "increment": "1",
-            "startWith": "1",
             "minValue": "1",
             "maxValue": "9223372036854775807",
+            "startWith": "1",
             "cache": "1",
-            "cycle": false
+            "cycle": false,
+            "schema": "public",
+            "type": "always"
           }
         },
         "audit_id": {
@@ -2377,15 +2377,15 @@
             },
             {
               "expression": "md5(\"url\")",
-              "asc": true,
               "isExpression": true,
+              "asc": true,
               "nulls": "last"
             }
           ],
           "isUnique": true,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "pages_audit_chunk": {
           "name": "pages_audit_chunk",
@@ -2404,24 +2404,24 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "pages_audit_id_audits_id_fk": {
           "name": "pages_audit_id_audits_id_fk",
           "tableFrom": "pages",
-          "tableTo": "audits",
           "columnsFrom": [
             "audit_id"
           ],
+          "tableTo": "audits",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {},
@@ -2523,9 +2523,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "gin",
-          "with": {}
+          "concurrently": false
         },
         "prospects_website": {
           "name": "prospects_website",
@@ -2538,9 +2538,9 @@
             }
           ],
           "isUnique": true,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {},
@@ -2591,9 +2591,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {},
@@ -2668,15 +2668,15 @@
         "recommendations_audit_id_audits_id_fk": {
           "name": "recommendations_audit_id_audits_id_fk",
           "tableFrom": "recommendations",
-          "tableTo": "audits",
           "columnsFrom": [
             "audit_id"
           ],
+          "tableTo": "audits",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {
@@ -2784,15 +2784,15 @@
         "scan_quality_audit_id_audits_id_fk": {
           "name": "scan_quality_audit_id_audits_id_fk",
           "tableFrom": "scan_quality",
-          "tableTo": "audits",
           "columnsFrom": [
             "audit_id"
           ],
+          "tableTo": "audits",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {},
@@ -2840,15 +2840,15 @@
         "scores_audit_id_audits_id_fk": {
           "name": "scores_audit_id_audits_id_fk",
           "tableFrom": "scores",
-          "tableTo": "audits",
           "columnsFrom": [
             "audit_id"
           ],
+          "tableTo": "audits",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {
@@ -2898,15 +2898,15 @@
         "site_aliases_site_id_sites_id_fk": {
           "name": "site_aliases_site_id_sites_id_fk",
           "tableFrom": "site_aliases",
-          "tableTo": "sites",
           "columnsFrom": [
             "site_id"
           ],
+          "tableTo": "sites",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {},
@@ -2966,15 +2966,15 @@
         "site_checks_audit_id_audits_id_fk": {
           "name": "site_checks_audit_id_audits_id_fk",
           "tableFrom": "site_checks",
-          "tableTo": "audits",
           "columnsFrom": [
             "audit_id"
           ],
+          "tableTo": "audits",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {
@@ -3090,28 +3090,28 @@
         "site_profiles_audit_id_audits_id_fk": {
           "name": "site_profiles_audit_id_audits_id_fk",
           "tableFrom": "site_profiles",
-          "tableTo": "audits",
           "columnsFrom": [
             "audit_id"
           ],
+          "tableTo": "audits",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         },
         "site_profiles_homepage_screenshot_artifact_id_artifacts_id_fk": {
           "name": "site_profiles_homepage_screenshot_artifact_id_artifacts_id_fk",
           "tableFrom": "site_profiles",
-          "tableTo": "artifacts",
           "columnsFrom": [
             "homepage_screenshot_artifact_id"
           ],
+          "tableTo": "artifacts",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "set null"
         }
       },
       "compositePrimaryKeys": {},
@@ -3174,9 +3174,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {},
@@ -3184,10 +3184,10 @@
       "uniqueConstraints": {
         "sites_host_unique": {
           "name": "sites_host_unique",
-          "nullsNotDistinct": false,
           "columns": [
             "host"
-          ]
+          ],
+          "nullsNotDistinct": false
         }
       },
       "policies": {},
@@ -3241,15 +3241,15 @@
           "primaryKey": true,
           "notNull": true,
           "identity": {
-            "type": "always",
             "name": "technologies_id_seq",
-            "schema": "public",
             "increment": "1",
-            "startWith": "1",
             "minValue": "1",
             "maxValue": "9223372036854775807",
+            "startWith": "1",
             "cache": "1",
-            "cycle": false
+            "cycle": false,
+            "schema": "public",
+            "type": "always"
           }
         },
         "audit_id": {
@@ -3307,9 +3307,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "technologies_version": {
           "name": "technologies_version",
@@ -3328,9 +3328,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "technologies_kind": {
           "name": "technologies_kind",
@@ -3349,24 +3349,24 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "technologies_audit_id_audits_id_fk": {
           "name": "technologies_audit_id_audits_id_fk",
           "tableFrom": "technologies",
-          "tableTo": "audits",
           "columnsFrom": [
             "audit_id"
           ],
+          "tableTo": "audits",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {},
@@ -3428,24 +3428,24 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "tracking_ids_audit_id_audits_id_fk": {
           "name": "tracking_ids_audit_id_audits_id_fk",
           "tableFrom": "tracking_ids",
-          "tableTo": "audits",
           "columnsFrom": [
             "audit_id"
           ],
+          "tableTo": "audits",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {
@@ -3478,15 +3478,15 @@
           "primaryKey": true,
           "notNull": true,
           "identity": {
-            "type": "always",
             "name": "webhook_deliveries_id_seq",
-            "schema": "public",
             "increment": "1",
-            "startWith": "1",
             "minValue": "1",
             "maxValue": "9223372036854775807",
+            "startWith": "1",
             "cache": "1",
-            "cycle": false
+            "cycle": false,
+            "schema": "public",
+            "type": "always"
           }
         },
         "client_id": {
@@ -3557,10 +3557,10 @@
             }
           ],
           "isUnique": false,
-          "where": "delivered_at is null",
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "where": "delivered_at is null",
+          "concurrently": false
         },
         "webhook_deliveries_audit": {
           "name": "webhook_deliveries_audit",
@@ -3573,9 +3573,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "webhook_deliveries_client": {
           "name": "webhook_deliveries_client",
@@ -3588,37 +3588,37 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "webhook_deliveries_client_id_api_clients_id_fk": {
           "name": "webhook_deliveries_client_id_api_clients_id_fk",
           "tableFrom": "webhook_deliveries",
-          "tableTo": "api_clients",
           "columnsFrom": [
             "client_id"
           ],
+          "tableTo": "api_clients",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         },
         "webhook_deliveries_audit_id_audits_id_fk": {
           "name": "webhook_deliveries_audit_id_audits_id_fk",
           "tableFrom": "webhook_deliveries",
-          "tableTo": "audits",
           "columnsFrom": [
             "audit_id"
           ],
+          "tableTo": "audits",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {},
@@ -3630,10 +3630,10 @@
   },
   "enums": {},
   "schemas": {},
+  "views": {},
   "sequences": {},
   "roles": {},
   "policies": {},
-  "views": {},
   "_meta": {
     "columns": {},
     "schemas": {},

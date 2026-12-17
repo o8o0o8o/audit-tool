@@ -18,7 +18,7 @@
  */
 import { and, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import type { Db } from '../../db/client';
-import { audits, jobs, webhookDeliveries } from '../../db/schema';
+import { audits, IN_PROGRESS_AUDIT_STATUSES, jobs, webhookDeliveries } from '../../db/schema';
 import type { FileStore } from '../platform/types';
 
 export const WORK_RAISED_KEY = 'signals/work-raised';
@@ -26,7 +26,8 @@ export const IDLE_SINCE_KEY = 'signals/idle-since';
 /** Clock difference allowed between the function that raises and the cron that clears. */
 export const CLOCK_MARGIN_MS = 30_000;
 
-const OPEN_AUDIT = ['queued', 'dispatched', 'running', 'built', 'loading'];
+/** A `stalled` audit is open: the reaper's next pass requeues it, so the gate must not go idle. */
+const OPEN_AUDIT = [...IN_PROGRESS_AUDIT_STATUSES];
 const OPEN_JOB = ['queued', 'dispatched', 'running'];
 
 async function readTime(files: FileStore, key: string): Promise<number | null> {

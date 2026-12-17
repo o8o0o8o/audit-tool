@@ -7,6 +7,7 @@ import { overlayRenderBlocking } from '../lib/crawler/visual-overlay-collector';
 import { thirdPartyBlockingScripts } from '../lib/analyzers/performance/third-party-analyzer';
 import { jsonLdIdIndex, walkJsonLd } from '../lib/analyzers/seo/advanced-schema-validator';
 import { findVideoObjects } from '../lib/analyzers/seo/media-seo-analyzer';
+import { unescapeHtml } from '../lib/utils';
 import type { RenderBlockingEntry } from '../lib/analyzers/site-checks/crawl-hints';
 
 const source = (file: string) => readFileSync(path.join(__dirname, '..', file), 'utf8');
@@ -122,5 +123,22 @@ void describe('walkJsonLd', () => {
     ]);
     assert.deepStrictEqual([...index.keys()], ['#img']);
     assert.strictEqual(index.get('#img')?.url, 'a.png');
+  });
+});
+
+void describe('unescapeHtml', () => {
+  void it('unescapeHtml: decodes double-escaped text only once', () => {
+    assert.strictEqual(unescapeHtml('&amp;lt;'), '&lt;');
+    assert.strictEqual(unescapeHtml('&amp;quot;'), '&quot;');
+    assert.strictEqual(unescapeHtml('&amp;amp;'), '&amp;');
+  });
+
+  void it('unescapeHtml: decodes single-escaped entities', () => {
+    assert.strictEqual(unescapeHtml('a&amp;b &lt;i&gt; &quot;q&quot;'), 'a&b <i> "q"');
+    assert.strictEqual(unescapeHtml('&#39;&#039;&#x27;&#X27;'), "''''");
+  });
+
+  void it('unescapeHtml: leaves uppercase named entities as they are', () => {
+    assert.strictEqual(unescapeHtml('&AMP; &LT;'), '&AMP; &LT;');
   });
 });

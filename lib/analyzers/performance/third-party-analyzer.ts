@@ -5,6 +5,8 @@
 
 import { SEVERITY, THRESHOLDS } from '../../constants';
 import { isFirstPartyHost, formatBytes, getHostname } from '../../utils';
+import { isThirdPartyHost } from '../../utils/third-party-host';
+import { renderBlockingUrls, type RenderBlockingEntry } from '../site-checks/crawl-hints';
 import type { Issue, ChromePage, PageInfo, NetworkRequest, ThirdPartyScript } from '../../types';
 
 interface ThirdPartyCategoryMutable {
@@ -42,6 +44,21 @@ const ANALYTICS_PROVIDERS: [RegExp, string][] = [
   [/(^|\.)ahrefs\.com$/, 'Ahrefs Analytics'],
   [/(^|\.)cloudflareinsights\.com$/, 'Cloudflare Web Analytics'],
 ];
+
+export function thirdPartyBlockingScripts(entries: RenderBlockingEntry[], originHost: string) {
+  const blocking: BlockingScript[] = [];
+  for (const e of entries) {
+    if (e.kind !== 'script') continue;
+    let host: string;
+    try {
+      host = new URL(e.url).hostname;
+    } catch {
+      continue;
+    }
+    if (isThirdPartyHost(host, originHost)) blocking.push({ src: e.url.substring(0, 100), host });
+  }
+  return blocking;
+}
 
 /** Vendor name for an analytics hostname (the registrable domain when unknown). */
 export function analyticsProvider(host: string): string {
@@ -300,41 +317,13 @@ class ThirdPartyAnalyzer {
   }
 
   /**
-   * Find render-blocking third-party scripts
+   * Render-blocking third-party scripts. A script a tag manager or loader injects never blocks,
+   * even with `async = false`.
    * @private
    */
   static async #findBlockingScripts(chromePage: ChromePage, originHost: string) {
     try {
-      return await chromePage.evaluate((origin) => {
-        const blocking = [];
-        const scripts = document.querySelectorAll('script[src]');
-
-        for (const script of scripts) {
-          const el = script as HTMLScriptElement;
-          const src = el.src;
-          if (!src) continue;
-
-          try {
-            const scriptHost = new URL(src).hostname;
-
-            // Check if third-party and blocking
-            const isThirdParty = !scriptHost.includes(origin) && !origin.includes(scriptHost);
-            // Module scripts are deferred by default; scripts injected after parsing never block it.
-            const isBlocking = !el.async && !el.defer && el.type !== 'module' && !!el.closest('head');
-
-            if (isThirdParty && isBlocking) {
-              blocking.push({
-                src: src.substring(0, 100),
-                host: scriptHost,
-              });
-            }
-          } catch {
-            // Invalid URL
-          }
-        }
-
-        return blocking;
-      }, originHost);
+      return thirdPartyBlockingScripts(await chromePage.evaluate(renderBlockingUrls), originHost);
     } catch {
       return [];
     }

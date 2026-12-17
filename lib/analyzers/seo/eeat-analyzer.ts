@@ -4,8 +4,29 @@
  */
 
 import { SEVERITY } from '../../constants';
-import { detectImportantPageLinks, detectAuthorInfo, isNonContentPage, shortenUrl } from '../../utils';
+import { detectImportantPageLinks, detectAuthorInfo, isNonContentPage } from '../../utils';
+import { parse } from 'node-html-parser';
 import type { ParsedPage, Issue, PageInfo } from '../../types';
+
+const PAGE_CHROME =
+  'script, style, noscript, template, nav, header, footer, aside, [role="navigation"], [role="banner"], [role="contentinfo"]';
+
+/**
+ * The text of the page's main content: `<main>` / `[role="main"]` when there is one, else the first
+ * `<article>` outside header, navigation, footer and sidebars (a card in a mega-menu is not the page),
+ * else the body, without that chrome. Legal text in a footer ("attorney", "lawsuit" in the terms)
+ * says nothing about what the page is.
+ */
+export function mainContentText(parsedPage: ParsedPage): string {
+  const main =
+    parsedPage.querySelector('main, [role="main"]') ??
+    parsedPage.querySelectorAll('article').find((article) => !article.parentNode?.closest(PAGE_CHROME)) ??
+    parsedPage.querySelector('body') ??
+    parsedPage;
+  const copy = parse(main.toString());
+  for (const el of copy.querySelectorAll(PAGE_CHROME)) el.remove();
+  return copy.text.replace(/\s+/g, ' ').trim();
+}
 
 class EEATAnalyzer {
   /**
@@ -69,7 +90,7 @@ class EEATAnalyzer {
     signals.hasTermsOfService = linkAnalysis.hasTermsOfService;
 
     // 6. YMYL Detection (Your Money Your Life)
-    const isYMYL = this.detectYMYL(url, parsedPage);
+    const isYMYL = this.detectYMYL(parsedPage);
     if (isYMYL) {
       signals.isYMYL = true;
 
@@ -77,7 +98,7 @@ class EEATAnalyzer {
       if (!signals.author) {
         issues.push({
           message: 'YMYL page without author attribution',
-          detail: `This appears to be a YMYL (Your Money Your Life) page. Google requires strong E-E-A-T signals for such content.`,
+          detail: `This appears to be a YMYL (Your Money Your Life) page: its main content gives medical, financial, legal or safety advice. Google expects clear authorship on such content.`,
           severity: SEVERITY.MEDIUM,
         });
       }
@@ -207,35 +228,11 @@ class EEATAnalyzer {
   }
 
   /**
-   * Detect if page is YMYL (Your Money Your Life)
+   * Detect if page is YMYL (Your Money Your Life), from what the main content says. The URL is not
+   * used: a path word ("news", "credit", "safety") does not make a shoe shop's page a YMYL page.
    */
-  static detectYMYL(url: string, parsedPage: ParsedPage) {
-    const urlLower = url.toLowerCase();
-    const bodyText = (parsedPage.text || '').toLowerCase();
-
-    // URL patterns
-    // Whole path words only: a client slug like "quanthealth-case-study" or "marketfinance"
-    // is not a health or finance page.
-    const ymylUrlPatterns = [
-      /^(health|medical|medicine|doctor|hospital|symptoms?|disease|treatment)$/,
-      /^(finance|banking|invest(ing|ment)?|insurance|tax(es)?|credit|loans?|mortgages?)$/,
-      /^(legal|lawyers?|attorneys?|law|court)$/,
-      /^(news|government|voting|elections?|civic)$/,
-      /^(safety|emergency|disaster)$/,
-    ];
-    const pathWords = (() => {
-      try {
-        return new URL(urlLower).pathname.split(/[/\-_.]+/).filter(Boolean);
-      } catch {
-        return urlLower.split(/[/\-_.]+/).filter(Boolean);
-      }
-    })();
-
-    for (const pattern of ymylUrlPatterns) {
-      if (pathWords.some((w) => pattern.test(w))) {
-        return true;
-      }
-    }
+  static detectYMYL(parsedPage: ParsedPage) {
+    const bodyText = mainContentText(parsedPage).toLowerCase();
 
     // Content patterns (check density)
     const ymylContentPatterns = [
@@ -332,9 +329,9 @@ class EEATAnalyzer {
     let pagesWithAuthor = 0;
     let contentPages = 0;
     let ymylPages = 0;
-    const ymylNoAuthorUrls: string[] = [];
+    let ymylWithoutAuthor = 0;
 
-    for (const [url, page] of Object.entries(pages)) {
+    for (const page of Object.values(pages)) {
       if (page.eeat) {
         contentPages++;
         totalScore += page.eeat.score;
@@ -342,12 +339,10 @@ class EEATAnalyzer {
         if (page.eeat.author) pagesWithAuthor++;
         if (page.eeat.isYMYL) {
           ymylPages++;
-          if (!page.eeat.author) ymylNoAuthorUrls.push(url);
+          if (!page.eeat.author) ymylWithoutAuthor++;
         }
       }
     }
-
-    const ymylWithoutAuthor = ymylNoAuthorUrls.length;
 
     const avgScore = contentPages > 0 ? totalScore / contentPages : 0;
     const authorPercent = contentPages > 0 ? (pagesWithAuthor / contentPages) * 100 : 0;
@@ -368,13 +363,8 @@ class EEATAnalyzer {
       });
     }
 
-    for (const url of ymylNoAuthorUrls) {
-      issues.push({
-        message: 'YMYL page without author attribution',
-        detail: `<a href="${url}">${shortenUrl(url)}</a> — YMYL (Your Money Your Life) page with no author byline; Google expects strong E-E-A-T (clear authorship) here.`,
-        severity: SEVERITY.HIGH,
-      });
-    }
+    // "YMYL page without author attribution" is reported per page (one fixed severity); it is not
+    // restated here.
 
     return {
       issues,

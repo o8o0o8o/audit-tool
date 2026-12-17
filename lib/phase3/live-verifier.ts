@@ -37,7 +37,7 @@ import { PaginationAnalyzer } from '../analyzers/seo/pagination-analyzer';
 import { withTimeout } from '../crawler/resilience';
 import { isFetchAllowed } from '../../validators';
 import { PhaseProgress } from '../utils/phase-progress';
-import { readResponseTextCapped, responseHeaderMap, xRobotsDirectives } from '../utils';
+import { readResponseTextCapped, responseHeaderMap, unescapeHtml, xRobotsDirectives } from '../utils';
 import {
   blockedResponseReason,
   isChallengeBody,
@@ -58,6 +58,9 @@ import {
 import { isAgenticFinding } from '../analyzers/agentic/agentic-checks';
 import { isNeverRefuteCheckFinding } from '../analyzers/site-checks/site-checks-types';
 import { needsSri } from '../analyzers/security/sri-analyzer';
+import { RobotsParser, robotsBlockedAssets } from '../parsers/robots-parser';
+import { renderBlockingUrls } from '../analyzers/site-checks/crawl-hints';
+import { thirdPartyBlockingScripts } from '../analyzers/performance/third-party-analyzer';
 import type { FindingKind } from '../types';
 
 // SSRF guard for the standalone --verify re-fetch: the report's example URLs are
@@ -129,6 +132,8 @@ export interface ReportFinding {
   /** All real http(s) example URLs under "Affected pages", deduped, in order
    *  (templated `{N}` skipped). Cross-page checks (duplicate) need ≥2. */
   exampleUrls: string[];
+  /** The finding names more files than its "Affected pages" block lists. */
+  listCut?: boolean;
   kind?: FindingKind;
 }
 
@@ -206,6 +211,8 @@ export function parseReportFindings(md: string): ReportFinding[] {
     // external doc link, then re-check the wrong page. Collect several (deduped,
     // capped) so cross-page checks (duplicate) have a 2nd page to compare.
     const exampleUrls: string[] = [];
+    let statedFiles = 0;
+    let moreUnlisted = false;
     let inAffected = false;
     for (let k = j + 1; k < lines.length && !/^#{2,3}\s/.test(lines[k]) && exampleUrls.length < 6; k++) {
       const line = lines[k];
@@ -215,19 +222,30 @@ export function parseReportFindings(md: string): ReportFinding[] {
       }
       if (!inAffected) continue;
       if (/^\*\*/.test(line)) break; // next bold label (Fix / Resources / …) ends the block
+      statedFiles = Number(/fetching (\d+) script or stylesheet file/.exec(line)?.[1] ?? statedFiles);
+      // "…and N more affected pages" counts pages, not listed files.
+      if (/\band \d+ more\b(?! affected page)/.test(line)) moreUnlisted = true;
       // Match any http(s) URL token — covers both the markdown-link target
       // `[text](url)` and a bare `- url` bullet (inlineExample emits the latter
       // when an example is nothing but a URL). The char class stops at the
       // closing paren/bracket and whitespace so it works in either form.
       const urls = line.match(/https?:\/\/[^\s)\]<>"']+/g);
       if (!urls) continue;
-      for (const url of urls) {
+      for (const url of urls.map(unescapeHtml)) {
         if (/[{}]/.test(url)) continue; // templated series key — not a real page
         if (!exampleUrls.includes(url)) exampleUrls.push(url);
       }
     }
 
-    findings.push({ title, severity: severity as Severity, count, exampleUrl: exampleUrls[0], exampleUrls });
+    const listCut = moreUnlisted || statedFiles > exampleUrls.length;
+    findings.push({
+      title,
+      severity: severity as Severity,
+      count,
+      exampleUrl: exampleUrls[0],
+      exampleUrls,
+      ...(listCut && { listCut }),
+    });
   }
 
   return findings;
@@ -776,7 +794,7 @@ async function captureOne(
       }
 
       // Script URLs without integrity; which of them need SRI is decided in Node by the
-      // analyzer's own `needsSri` (vendor loaders and the site's own hosts are exempt).
+      // analyzer's own `needsSri` (only pinned third-party files: an exact version or content hash in the URL).
       const scriptsWithoutIntegrity: string[] = [];
       for (const s of Array.from(document.querySelectorAll('script[src]'))) {
         if (s.getAttribute('integrity')) continue;
@@ -784,36 +802,6 @@ async function captureOne(
           scriptsWithoutIntegrity.push(new URL(s.getAttribute('src') ?? '', location.href).href);
         } catch {
           /* unparseable src */
-        }
-      }
-
-      // Render-blocking head scripts (src, no async/defer) + classify third-party.
-      // Scripts added by other scripts are async by default and nomodule scripts never run
-      // in this browser, so neither blocks; the total prefers Chromium's own
-      // `renderBlockingStatus` (the analyzer's source) when the browser reports it.
-      let renderBlockingTotal = 0;
-      let renderBlockingThirdParty = 0;
-      const head = document.head;
-      if (head) {
-        for (const s of Array.from(head.querySelectorAll('script[src]'))) {
-          const script = s as HTMLScriptElement;
-          if (script.async || script.defer || script.type === 'module' || script.hasAttribute('nomodule')) continue;
-          renderBlockingTotal++;
-          try {
-            if (new URL(s.getAttribute('src') ?? '', location.href).origin !== origin) renderBlockingThirdParty++;
-          } catch {
-            /* ignore */
-          }
-        }
-        renderBlockingTotal += Array.from(head.querySelectorAll('link[rel="stylesheet"]')).filter((l) => {
-          const media = l.getAttribute('media');
-          return !media || window.matchMedia(media).matches;
-        }).length;
-        const timings = performance.getEntriesByType('resource') as (PerformanceEntry & {
-          renderBlockingStatus?: string;
-        })[];
-        if (timings.some((e) => typeof e.renderBlockingStatus === 'string')) {
-          renderBlockingTotal = timings.filter((e) => e.renderBlockingStatus === 'blocking').length;
         }
       }
 
@@ -1100,8 +1088,6 @@ async function captureOne(
         maxChildren,
         jpgPngImages,
         modernImages,
-        renderBlockingTotal,
-        renderBlockingThirdParty,
         oversizedImages,
         mainCount,
         resourceHintCount,
@@ -1140,6 +1126,7 @@ async function captureOne(
         hasNoindexMeta,
       };
     });
+    const renderBlocking = await page.evaluate(renderBlockingUrls);
 
     // Navigation-timing TTFB (responseStart) + TLS handshake, in ms. TLS is the
     // secure-handshake span (connectEnd − secureConnectionStart); 0/absent
@@ -1207,8 +1194,9 @@ async function captureOne(
       maxChildren: dom.maxChildren,
       jpgPngImages: dom.jpgPngImages,
       modernImages: dom.modernImages,
-      renderBlockingTotal: dom.renderBlockingTotal,
-      renderBlockingThirdParty: dom.renderBlockingThirdParty,
+      renderBlockingTotal: renderBlocking.length,
+      // Against the audited site's host, as the third-party analyzer judges it at crawl time.
+      renderBlockingThirdParty: thirdPartyBlockingScripts(renderBlocking, verifyOriginHost ?? new URL(url).hostname).length,
       thirdPartyOrigins: new Set(thirdParty.map((r) => r.host)).size,
       thirdPartyRequests: thirdParty.length,
       thirdPartyBytes: thirdParty.reduce((n, r) => n + r.bytes, 0),
@@ -2618,9 +2606,9 @@ const CHECKERS: LiveChecker[] = [
     check: () => unverifiable('handled by the robots.txt special verifier'),
   },
   {
-    // "CSS/JS files may be blocked" — a robots.txt wildcard Disallow (/*.js$,
-    // /*.css) that stops crawlers fetching render-critical assets. Site-wide and
-    // stable: handled by the robots.txt special verifier (fetched once), which
+    // "CSS/JS files may be blocked" — robots.txt stops Googlebot fetching scripts or
+    // stylesheets the crawled pages load. Site-wide and stable: handled by the
+    // robots.txt special verifier (fetched once), which re-checks the cited files and
     // confirms AND refutes. Exempt from the plural guard (single representative file).
     kind: 'css-js-blocked',
     match: (t) => /css\/js.*blocked|blocks css\/js|css and js.*blocked/.test(t),
@@ -2940,79 +2928,74 @@ async function verifyRobotsSitemap(
   return robots.blocked ?? robotsSitemapVerdict(robots.body);
 }
 
-/**
- * Pure verdict for "CSS/JS files may be blocked": confirmed when robots.txt has a
- * wildcard `Disallow: /*.js` / `/*.css` (± `$`) under `*` or a major search bot,
- * with NO overriding `Allow:` exposing `.css`/`.js` — mirrors
- * RobotsParser.#checkCriticalPathBlocking. Refuted when no such blocking rule
- * survives. A null body (unfetchable) → unverified. Unit-tested.
- */
-export function robotsCssJsBlockedVerdict(body: string | null): CheckResult {
-  if (body == null) return unverifiable('could not fetch robots.txt', 'unreachable');
-  const isWildcardJsCss = (p: string): boolean => p === '/*.css' || p === '/*.js' || p === '/*.css$' || p === '/*.js$';
-  const isMajor = (ua: string): boolean =>
-    ua === '*' || /googlebot|bingbot|slurp|duckduckbot|baiduspider|yandex/i.test(ua);
-  const lines = body
-    .split(/\r?\n/)
-    .map((l) => l.replace(/#.*$/, '').trim())
-    .filter(Boolean);
-  let blocked = false;
-  let groupDisallow: string[] = [];
-  let groupAllow: string[] = [];
-  let groupMajor = false;
-  let pendingAgents = true; // consecutive UA lines share the following directives
-  const flush = (): void => {
-    if (groupMajor) {
-      for (const d of groupDisallow) {
-        if (!isWildcardJsCss(d)) continue;
-        const override = groupAllow.some((a) => a.includes('.css') || a.includes('.js'));
-        if (!override) blocked = true;
-      }
-    }
-    groupDisallow = [];
-    groupAllow = [];
-    groupMajor = false;
-  };
-  for (const line of lines) {
-    const ua = line.match(/^user-agent:\s*(.+)$/i);
-    if (ua) {
-      if (!pendingAgents) flush(); // a UA line after directives starts a new group
-      if (isMajor(ua[1].trim())) groupMajor = true;
-      pendingAgents = true;
+/** At most this many hosts' robots.txt files are fetched for one finding (the site and its `www.` sibling). */
+const CSS_JS_MAX_HOSTS = 2;
+
+/** The cited files grouped by origin, for the first {@link CSS_JS_MAX_HOSTS} origins. */
+function cssJsAssetsByOrigin(assetUrls: string[]): Map<string, string[]> {
+  const byOrigin = new Map<string, string[]>();
+  for (const url of assetUrls) {
+    let origin: string;
+    try {
+      origin = new URL(url).origin;
+    } catch {
       continue;
     }
-    pendingAgents = false;
-    const dis = line.match(/^disallow:\s*(.*)$/i);
-    if (dis) {
-      groupDisallow.push(dis[1].trim());
-      continue;
-    }
-    const alw = line.match(/^allow:\s*(.*)$/i);
-    if (alw) groupAllow.push(alw[1].trim());
+    const group = byOrigin.get(origin);
+    if (group) group.push(url);
+    else if (byOrigin.size < CSS_JS_MAX_HOSTS) byOrigin.set(origin, [url]);
   }
-  flush();
-  return blocked
-    ? confirmed('robots.txt still blocks CSS/JS via a wildcard Disallow (/*.js or /*.css) with no Allow override')
-    : refuted('robots.txt has no wildcard CSS/JS Disallow blocking rendering now');
+  return byOrigin;
 }
 
-/** Fetch robots.txt for the finding's origin and apply {@link robotsCssJsBlockedVerdict}. */
-async function verifyCssJsBlocked(
-  f: ReportFinding,
-  timeoutMs: number,
-  originHint: string | null,
-): Promise<CheckResult> {
-  let origin = originHint;
-  if (f.exampleUrl) {
-    try {
-      origin = new URL(f.exampleUrl).origin;
-    } catch {
-      /* keep originHint */
+/**
+ * Pure verdict for "CSS/JS files may be blocked": the finding names the scripts and stylesheets the
+ * crawl saw blocked. robots.txt applies only to its own host, so each cited file is judged by the
+ * robots.txt of its exact host (`bodies`, by origin). Confirmed when one host's file still stops
+ * Googlebot from fetching one of its files, refuted when every host's file was read and blocks none.
+ * An unfetched (null or missing) body or no cited file → unverified. When the finding lists only
+ * some of the blocked files (`listCut`), the unlisted ones may still be blocked: unverified, not refuted.
+ * Unit-tested.
+ */
+export function robotsCssJsBlockedVerdict(
+  bodies: Record<string, string | null>,
+  assetUrls: string[],
+  listCut = false,
+): CheckResult {
+  const byOrigin = cssJsAssetsByOrigin(assetUrls);
+  if (!byOrigin.size) return unverifiable('no blocked file cited', 'no-example');
+  let unread = false;
+  for (const [origin, urls] of byOrigin) {
+    const body = bodies[origin];
+    if (body == null) {
+      unread = true;
+      continue;
     }
+    const blocked = robotsBlockedAssets(RobotsParser.rulesFromText(body), origin, urls);
+    if (blocked.length)
+      return confirmed(`robots.txt still blocks ${blocked[0].url} for Googlebot (Disallow: ${blocked[0].rule})`);
   }
-  if (!origin) return unverifiable('no site origin to fetch robots.txt', 'no-example');
-  const robots = await readRobotsTxt(origin, timeoutMs);
-  return robots.blocked ?? robotsCssJsBlockedVerdict(robots.body);
+  if (unread) return unverifiable('could not fetch robots.txt', 'unreachable');
+  return listCut
+    ? unverifiable(
+        'robots.txt no longer blocks the listed files, but only part of the blocked files are listed',
+        'plural-undersampled',
+      )
+    : refuted('robots.txt no longer blocks the cited scripts or stylesheets for Googlebot');
+}
+
+/** Fetch robots.txt for each host the finding cites and apply {@link robotsCssJsBlockedVerdict}. */
+async function verifyCssJsBlocked(f: ReportFinding, timeoutMs: number): Promise<CheckResult> {
+  const origins = [...cssJsAssetsByOrigin(f.exampleUrls).keys()];
+  const reads = await Promise.all(origins.map((origin) => readRobotsTxt(origin, timeoutMs)));
+  const verdict = robotsCssJsBlockedVerdict(
+    Object.fromEntries(origins.map((o, i) => [o, reads[i].body])),
+    f.exampleUrls,
+    f.listCut,
+  );
+  // A refused robots.txt is never evidence: unless another host's file confirms, it stays blocked.
+  if (verdict.status === 'confirmed') return verdict;
+  return reads.find((r) => r.blocked)?.blocked ?? verdict;
 }
 
 /** Page cap for the homepage reachability BFS (orphan/unreachable checks). */
@@ -4138,7 +4121,7 @@ export async function verifyFindings(
         else if (checker.kind === 'broken-outbound') r = await verifyBrokenOutbound(f, browser, timeoutMs);
         else if (checker.kind === 'robots-ai') r = await verifyRobotsAi(f, timeoutMs, siteOriginForGuard);
         else if (checker.kind === 'robots-sitemap') r = await verifyRobotsSitemap(f, timeoutMs, siteOriginForGuard);
-        else if (checker.kind === 'css-js-blocked') r = await verifyCssJsBlocked(f, timeoutMs, siteOriginForGuard);
+        else if (checker.kind === 'css-js-blocked') r = await verifyCssJsBlocked(f, timeoutMs);
         else if (checker.kind === 'security-txt') r = await verifySecurityTxt(f, siteOriginForGuard);
         else if (checker.kind === 'ads-txt') r = await verifyAdsTxt(f, siteOriginForGuard);
         else if (checker.kind === 'site-graph') {

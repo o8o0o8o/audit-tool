@@ -1,5 +1,6 @@
 import type { ChromePage, NetworkRequest } from '../../types';
 import { getHeader, truncateText } from '../../utils';
+import { orgDomain } from '../site-checks/site-checks-types';
 
 class CachingAnalyzer {
   static async analyzeCaching(
@@ -30,30 +31,49 @@ class CachingAnalyzer {
       },
     };
 
-    // Check response headers for CDN indicators
-    for (const [reqUrl, reqData] of Object.entries(requests)) {
-      const headers = (reqData as NetworkRequest).headers ?? {};
-
-      // Check CDN headers
+    // The CDN is read from the site's own responses: the HTML document first, then same-site files
+    // (a static.example.com bucket). A vendor's script served by CloudFront says nothing about the
+    // CDN in front of this site.
+    const pageHost = (() => {
+      try {
+        return orgDomain(new URL(url).hostname);
+      } catch {
+        return '';
+      }
+    })();
+    const sameSite = (reqUrl: string) => {
+      try {
+        return orgDomain(new URL(reqUrl).hostname) === pageHost;
+      } catch {
+        return false;
+      }
+    };
+    const providerFrom = (reqUrl: string, headers: Record<string, string>): string | null => {
+      let found = false;
       for (const header of cdnIndicators.headers) {
-        if (headers[header]) {
-          cachingAnalysis.hasCDN = true;
-          // Identify provider
-          for (const [indicator, provider] of Object.entries(cdnIndicators.providers)) {
-            if (header === indicator || headers[header]?.toLowerCase().includes(indicator)) {
-              cachingAnalysis.cdnProvider = provider;
-              break;
-            }
-          }
+        if (!headers[header]) continue;
+        found = true;
+        for (const [indicator, provider] of Object.entries(cdnIndicators.providers)) {
+          if (header === indicator || headers[header]?.toLowerCase().includes(indicator)) return provider;
         }
       }
-
-      // Check CDN domains in URLs
       for (const domain of cdnIndicators.domains) {
-        if (reqUrl.includes(domain)) {
-          cachingAnalysis.hasCDN = true;
-          cachingAnalysis.cdnProvider ??= domain.charAt(0).toUpperCase() + domain.slice(1);
-        }
+        if (reqUrl.includes(domain)) return domain.charAt(0).toUpperCase() + domain.slice(1);
+      }
+      return found ? '' : null;
+    };
+    const all = requests as Record<string, NetworkRequest>;
+    const ordered = [
+      ...(all[url] ? [[url, all[url]] as const] : []),
+      ...Object.entries(all).filter(([reqUrl]) => reqUrl !== url && sameSite(reqUrl)),
+    ];
+    for (const [reqUrl, reqData] of ordered) {
+      const provider = providerFrom(reqUrl, reqData.headers ?? {});
+      if (provider === null) continue;
+      cachingAnalysis.hasCDN = true;
+      if (provider) {
+        cachingAnalysis.cdnProvider = provider;
+        break;
       }
     }
 

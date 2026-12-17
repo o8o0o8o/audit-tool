@@ -10,6 +10,15 @@ interface FreshnessIssue extends Issue {
   type: string;
 }
 
+/**
+ * The year a copyright notice runs to: "© 2024" → 2024, and the last year of a range,
+ * "© 2003-2026" → 2026. Null when there is no notice with a year.
+ */
+export function copyrightYear(text: string): number | null {
+  const m = /(?:©|\(c\)|copyright)\s*(?:©\s*)?(\d{4})(?:\s*(?:-|–|—|to)\s*(\d{4}))?/i.exec(text);
+  return m ? parseInt(m[2] ?? m[1], 10) : null;
+}
+
 class FreshnessAnalyzer {
   /**
    * Analyze content freshness signals
@@ -112,10 +121,7 @@ class FreshnessAnalyzer {
       const footer = parsedPage.querySelector('footer');
       if (footer) {
         const footerText = footer.text || '';
-        const copyrightMatch = footerText.match(/©\s*(\d{4})|copyright\s*(\d{4})/i);
-        if (copyrightMatch) {
-          freshnessData.copyrightYear = parseInt(copyrightMatch[1] || copyrightMatch[2], 10);
-        }
+        freshnessData.copyrightYear = copyrightYear(footerText);
       }
 
       // Look for "last updated" or "updated on" text

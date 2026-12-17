@@ -15,7 +15,7 @@ import { chromium } from 'playwright';
 import type { FindingKind, Issue, PageInfo } from '../../types';
 import { RobotsParser } from '../../parsers/robots-parser';
 import { runCrawlGraphChecks } from '../site-wide/crawl-graph-checks';
-import { cdnHtmlCacheIssues } from '../performance/asset-delivery-analyzer';
+import { cdnHtmlCacheIssues, type CdnCacheState } from '../performance/asset-delivery-analyzer';
 import { EmailDnsAnalyzer } from './email-dns-analyzer';
 import { ExposedFilesProbe, candidateDirectories } from './exposed-files-probe';
 import { NotFoundProbe } from './not-found-probe';
@@ -25,7 +25,7 @@ import { JsLibraryScan } from './js-library-scan';
 import { OpenBucketProbe } from './open-bucket-probe';
 import { CorsProbe, selectApiUrls } from './cors-probe';
 import { AbandonedScriptDomains } from './abandoned-script-domains';
-import { WordPressPluginsAnalyzer, extractWpPlugins } from './wordpress-plugins';
+import { WordPressPluginsAnalyzer, extractWpPluginsWithPath } from './wordpress-plugins';
 import { StagingHostsAnalyzer } from './staging-hosts';
 import { BotParityProbe } from './bot-parity-probe';
 import { LocaleRedirectProbe } from './locale-redirect-probe';
@@ -311,10 +311,13 @@ export function siteProbeSteps(origin: string, pages: Record<string, PageInfo>, 
     // Passive: plugin versions come from asset URLs only; the unlinked readme files are not requested.
     [
       'WordPress plugins',
-      () =>
-        WordPressPluginsAnalyzer.analyze(origin, extractWpPlugins(allAssets), undefined, undefined, {
+      () => {
+        const { plugins, pluginPaths } = extractWpPluginsWithPath(allAssets, origin);
+        return WordPressPluginsAnalyzer.analyze(origin, plugins, undefined, undefined, {
           readReadme: !passive,
-        }),
+          pluginPaths,
+        });
+      },
     ],
     ['bot parity', () => BotParityProbe.probe(origin, { sampleUrls: samples, robotsAllows })],
     ['locale redirect', () => LocaleRedirectProbe.probe(origin)],
@@ -391,7 +394,7 @@ export async function runSiteProbes(
     }).forEach((i) => saveError(i.message ?? '', i.detail ?? '', i.severity, i.kind, i.pages, i.pagesOverlap));
     const cdnStates = Object.values(pages)
       .map((p) => p.cdnCache)
-      .filter((s): s is 'hit' | 'miss' | 'none' => !!s);
+      .filter((s): s is CdnCacheState => !!s);
     const cdnMissUrls = Object.entries(pages)
       .filter(([, p]) => p.cdnCache === 'miss')
       .map(([u]) => u);

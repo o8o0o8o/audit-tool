@@ -12,13 +12,17 @@ const PAGE_CHROME =
   'script, style, noscript, template, nav, header, footer, aside, [role="navigation"], [role="banner"], [role="contentinfo"]';
 
 /**
- * The text of the page's main content: `<main>` / `<article>` / `[role="main"]` when there is one,
- * else the body, without header, navigation, footer and sidebars. Legal text in a footer ("attorney",
- * "lawsuit" in the terms) says nothing about what the page is.
+ * The text of the page's main content: `<main>` / `[role="main"]` when there is one, else the first
+ * `<article>` outside header, navigation, footer and sidebars (a card in a mega-menu is not the page),
+ * else the body, without that chrome. Legal text in a footer ("attorney", "lawsuit" in the terms)
+ * says nothing about what the page is.
  */
 export function mainContentText(parsedPage: ParsedPage): string {
   const main =
-    parsedPage.querySelector('main, [role="main"], article') ?? parsedPage.querySelector('body') ?? parsedPage;
+    parsedPage.querySelector('main, [role="main"]') ??
+    parsedPage.querySelectorAll('article').find((article) => !article.parentNode?.closest(PAGE_CHROME)) ??
+    parsedPage.querySelector('body') ??
+    parsedPage;
   const copy = parse(main.toString());
   for (const el of copy.querySelectorAll(PAGE_CHROME)) el.remove();
   return copy.text.replace(/\s+/g, ' ').trim();

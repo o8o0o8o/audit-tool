@@ -49,6 +49,8 @@ import { isAgenticFinding } from '../analyzers/agentic/agentic-checks';
 import { isNeverRefuteCheckFinding } from '../analyzers/site-checks/site-checks-types';
 import { needsSri } from '../analyzers/security/sri-analyzer';
 import { RobotsParser, robotsBlockedAssets } from '../parsers/robots-parser';
+import { renderBlockingUrls } from '../analyzers/site-checks/crawl-hints';
+import { thirdPartyBlockingScripts } from '../analyzers/performance/third-party-analyzer';
 import type { FindingKind } from '../types';
 
 // SSRF guard for the standalone --verify re-fetch: the report's example URLs are
@@ -762,46 +764,6 @@ async function captureOne(
         }
       }
 
-      // Render-blocking head scripts (src, no async/defer) + classify third-party.
-      // Scripts added by other scripts are async by default and nomodule scripts never run
-      // in this browser, so neither blocks; both counts prefer Chromium's own
-      // `renderBlockingStatus` (the analyzers' source) when the browser reports it.
-      let renderBlockingTotal = 0;
-      let renderBlockingThirdParty = 0;
-      const head = document.head;
-      if (head) {
-        for (const s of Array.from(head.querySelectorAll('script[src]'))) {
-          const script = s as HTMLScriptElement;
-          if (script.async || script.defer || script.type === 'module' || script.hasAttribute('nomodule')) continue;
-          renderBlockingTotal++;
-          try {
-            if (new URL(s.getAttribute('src') ?? '', location.href).origin !== origin) renderBlockingThirdParty++;
-          } catch {
-            /* ignore */
-          }
-        }
-        renderBlockingTotal += Array.from(head.querySelectorAll('link[rel="stylesheet"]')).filter((l) => {
-          const media = l.getAttribute('media');
-          return !media || window.matchMedia(media).matches;
-        }).length;
-        const timings = performance.getEntriesByType('resource') as (PerformanceEntry & {
-          renderBlockingStatus?: string;
-        })[];
-        if (timings.some((e) => typeof e.renderBlockingStatus === 'string')) {
-          const blocking = timings.filter((e) => e.renderBlockingStatus === 'blocking');
-          renderBlockingTotal = blocking.length;
-          // Same source as the third-party analyzer: a script a loader injects never blocks.
-          renderBlockingThirdParty = blocking.filter((e) => {
-            if ((e as PerformanceEntry & { initiatorType?: string }).initiatorType !== 'script') return false;
-            try {
-              return new URL(e.name).origin !== origin;
-            } catch {
-              return false;
-            }
-          }).length;
-        }
-      }
-
       let maxChildren = 0;
       for (const el of Array.from(document.querySelectorAll('*'))) {
         if (el.children.length > maxChildren) maxChildren = el.children.length;
@@ -1085,8 +1047,6 @@ async function captureOne(
         maxChildren,
         jpgPngImages,
         modernImages,
-        renderBlockingTotal,
-        renderBlockingThirdParty,
         oversizedImages,
         mainCount,
         resourceHintCount,
@@ -1125,6 +1085,7 @@ async function captureOne(
         hasNoindexMeta,
       };
     });
+    const renderBlocking = await page.evaluate(renderBlockingUrls);
 
     // Navigation-timing TTFB (responseStart) + TLS handshake, in ms. TLS is the
     // secure-handshake span (connectEnd − secureConnectionStart); 0/absent
@@ -1191,8 +1152,9 @@ async function captureOne(
       maxChildren: dom.maxChildren,
       jpgPngImages: dom.jpgPngImages,
       modernImages: dom.modernImages,
-      renderBlockingTotal: dom.renderBlockingTotal,
-      renderBlockingThirdParty: dom.renderBlockingThirdParty,
+      renderBlockingTotal: renderBlocking.length,
+      // Against the audited site's host, as the third-party analyzer judges it at crawl time.
+      renderBlockingThirdParty: thirdPartyBlockingScripts(renderBlocking, verifyOriginHost ?? new URL(url).hostname).length,
       thirdPartyOrigins: new Set(thirdParty.map((r) => r.host)).size,
       thirdPartyRequests: thirdParty.length,
       thirdPartyBytes: thirdParty.reduce((n, r) => n + r.bytes, 0),

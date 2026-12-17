@@ -6,6 +6,7 @@
 import { SEVERITY } from '../../constants';
 import type { ChromePage, ParsedPage, Issue, PageInfo } from '../../types';
 import { parseJsonLdSchemas } from '../../utils';
+import { walkJsonLd } from './advanced-schema-validator';
 
 interface NativeVideoInfo {
   type: 'native';
@@ -43,19 +44,10 @@ type JsonLdNode = Record<string, unknown>;
 /** Every VideoObject in the JSON-LD, at the top level, in `@graph` or nested (`video` of an Article). */
 export function findVideoObjects(schemas: unknown[]): JsonLdNode[] {
   const found: JsonLdNode[] = [];
-  const seen = new Set<unknown>();
-  const visit = (node: unknown, depth: number) => {
-    if (!node || typeof node !== 'object' || depth > 12 || seen.has(node)) return;
-    seen.add(node);
-    if (Array.isArray(node)) {
-      for (const item of node) visit(item, depth + 1);
-      return;
-    }
-    const type = (node as JsonLdNode)['@type'];
-    if (type === 'VideoObject' || (Array.isArray(type) && type.includes('VideoObject'))) found.push(node as JsonLdNode);
-    for (const value of Object.values(node)) visit(value, depth + 1);
-  };
-  for (const schema of schemas) visit(schema, 0);
+  walkJsonLd(schemas, (node) => {
+    const type = node['@type'];
+    if (type === 'VideoObject' || (Array.isArray(type) && type.includes('VideoObject'))) found.push(node);
+  });
   return found;
 }
 

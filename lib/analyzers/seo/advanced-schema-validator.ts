@@ -21,23 +21,29 @@ interface SchemaObject {
 type SchemaValue = string | number | boolean | null | undefined | SchemaObject | SchemaValue[];
 type SchemaValidator = (schema: SchemaObject, url: string) => SchemaValidationResult;
 
-/** Every JSON-LD node on the page that has an `@id` and describes the thing (more than the `@id`). */
-export function jsonLdIdIndex(roots: unknown[]): Map<string, SchemaObject> {
-  const index = new Map<string, SchemaObject>();
+/** Calls `visit` on every object in the JSON-LD trees once, arrays and nested values included, down to depth 12. */
+export function walkJsonLd(roots: unknown[], visit: (obj: Record<string, unknown>) => void): void {
   const seen = new Set<unknown>();
-  const visit = (node: unknown, depth: number) => {
+  const walk = (node: unknown, depth: number) => {
     if (!node || typeof node !== 'object' || depth > 12 || seen.has(node)) return;
     seen.add(node);
     if (Array.isArray(node)) {
-      for (const item of node) visit(item, depth + 1);
+      for (const item of node) walk(item, depth + 1);
       return;
     }
-    const obj = node as SchemaObject;
-    const id = obj['@id'];
-    if (typeof id === 'string' && Object.keys(obj).length > 1 && !index.has(id)) index.set(id, obj);
-    for (const value of Object.values(obj)) visit(value, depth + 1);
+    visit(node as Record<string, unknown>);
+    for (const value of Object.values(node)) walk(value, depth + 1);
   };
-  for (const root of roots) visit(root, 0);
+  for (const root of roots) walk(root, 0);
+}
+
+/** Every JSON-LD node on the page that has an `@id` and describes the thing (more than the `@id`). */
+export function jsonLdIdIndex(roots: unknown[]): Map<string, SchemaObject> {
+  const index = new Map<string, SchemaObject>();
+  walkJsonLd(roots, (obj) => {
+    const id = obj['@id'];
+    if (typeof id === 'string' && Object.keys(obj).length > 1 && !index.has(id)) index.set(id, obj as SchemaObject);
+  });
   return index;
 }
 

@@ -5,6 +5,8 @@
 
 import { SEVERITY, THRESHOLDS } from '../../constants';
 import { isFirstPartyHost, formatBytes, getHostname } from '../../utils';
+import { isThirdPartyHost } from '../../utils/third-party-host';
+import { renderBlockingUrls, type RenderBlockingEntry } from '../site-checks/crawl-hints';
 import type { Issue, ChromePage, PageInfo, NetworkRequest, ThirdPartyScript } from '../../types';
 
 interface ThirdPartyCategoryMutable {
@@ -42,6 +44,21 @@ const ANALYTICS_PROVIDERS: [RegExp, string][] = [
   [/(^|\.)ahrefs\.com$/, 'Ahrefs Analytics'],
   [/(^|\.)cloudflareinsights\.com$/, 'Cloudflare Web Analytics'],
 ];
+
+export function thirdPartyBlockingScripts(entries: RenderBlockingEntry[], originHost: string) {
+  const blocking: BlockingScript[] = [];
+  for (const e of entries) {
+    if (e.kind !== 'script') continue;
+    let host: string;
+    try {
+      host = new URL(e.url).hostname;
+    } catch {
+      continue;
+    }
+    if (isThirdPartyHost(host, originHost)) blocking.push({ src: e.url.substring(0, 100), host });
+  }
+  return blocking;
+}
 
 /** Vendor name for an analytics hostname (the registrable domain when unknown). */
 export function analyticsProvider(host: string): string {
@@ -300,45 +317,13 @@ class ThirdPartyAnalyzer {
   }
 
   /**
-   * Find render-blocking third-party scripts. Chromium marks every resource that held up the first
-   * render (`renderBlockingStatus: 'blocking'`, as resource-optimization-analyzer.ts reads it); a
-   * script a tag manager or loader injects never blocks, even with `async = false`. Without that
-   * field, parser-inserted classic scripts in the <head> without async/defer count (`async` is true
-   * on a script built by createElement, so most injected scripts drop out).
+   * Render-blocking third-party scripts. A script a tag manager or loader injects never blocks,
+   * even with `async = false`.
    * @private
    */
   static async #findBlockingScripts(chromePage: ChromePage, originHost: string) {
     try {
-      return await chromePage.evaluate((origin) => {
-        const blocking: { src: string; host: string }[] = [];
-        const isThirdParty = (host: string) => !host.includes(origin) && !origin.includes(host);
-        const add = (src: string) => {
-          try {
-            const host = new URL(src).hostname;
-            if (isThirdParty(host)) blocking.push({ src: src.substring(0, 100), host });
-          } catch {
-            // Invalid URL
-          }
-        };
-
-        const timings = performance.getEntriesByType('resource') as (PerformanceResourceTiming & {
-          renderBlockingStatus?: string;
-        })[];
-        if (timings.some((e) => typeof e.renderBlockingStatus === 'string')) {
-          for (const e of timings) {
-            if (e.renderBlockingStatus === 'blocking' && e.initiatorType === 'script') add(e.name);
-          }
-          return blocking;
-        }
-
-        for (const script of document.querySelectorAll('head script[src]')) {
-          const el = script as HTMLScriptElement;
-          // Module scripts are deferred by default; scripts injected after parsing never block it.
-          if (!el.src || el.async || el.defer || el.type === 'module' || el.noModule) continue;
-          add(el.src);
-        }
-        return blocking;
-      }, originHost);
+      return thirdPartyBlockingScripts(await chromePage.evaluate(renderBlockingUrls), originHost);
     } catch {
       return [];
     }

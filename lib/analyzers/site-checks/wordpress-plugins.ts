@@ -66,8 +66,7 @@ export function extractWpPluginsWithPath(
     const standard = /\/wp-content\/$/i.test(prefix);
     if (!standard && !(own && themePrefixes.has(prefix.toLowerCase()))) continue;
     const slug = m[2].toLowerCase();
-    let ver = u.searchParams.get('ver');
-    if (ver && !/^\d+(?:\.\d+)*[\w.-]*$/.test(ver)) ver = null;
+    const ver = u.searchParams.get('ver')?.match(/^\d+(?:\.\d+)*[\w.-]*$/)?.[0] ?? null;
     if (!plugins.has(slug)) {
       if (plugins.size >= limit) continue;
       plugins.set(slug, ver);

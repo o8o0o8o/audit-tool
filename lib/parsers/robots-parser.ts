@@ -852,29 +852,33 @@ export function cssJsBlockedIssue(
  */
 function pathMatches(path: string, pattern: string) {
   if (!pattern) return false;
+  const anchored = pattern.endsWith('$');
+  const glob = anchored ? pattern.slice(0, -1) : pattern;
 
-  // Limit pattern length to prevent ReDoS attacks
-  const MAX_PATTERN_LENGTH = 500;
-  if (pattern.length > MAX_PATTERN_LENGTH) {
-    // For overly long patterns, fall back to simple matching
-    return pattern === path || path.startsWith(pattern.replace(/\*.*$/, ''));
+  // Glob match with backtracking only to the last `*`: O(path × pattern) at worst.
+  let p = 0;
+  let g = 0;
+  let star = -1;
+  let starP = 0;
+  while (p < path.length) {
+    // Past the end `glob[g]` is undefined, so neither branch matches there.
+    if (glob[g] === '*') {
+      star = g++;
+      starP = p;
+    } else if (glob[g] === path[p]) {
+      g++;
+      p++;
+    } else if (g === glob.length && !anchored) {
+      return true;
+    } else if (star >= 0) {
+      g = star + 1;
+      p = ++starP;
+    } else {
+      return false;
+    }
   }
-
-  // Limit consecutive wildcards to prevent catastrophic backtracking
-  const normalizedPattern = pattern.replace(/\*{2,}/g, '*');
-
-  // Convert robots.txt pattern to regex. A trailing $ anchors the end; it is taken off before the
-  // escaping, which would otherwise turn it into a literal "$".
-  const anchored = normalizedPattern.endsWith('$');
-  let regexPattern = (anchored ? normalizedPattern.slice(0, -1) : normalizedPattern)
-    .replace(/[.+?^${}()|[\]\\]/g, '\\$&') // Escape regex special chars
-    .replace(/\*/g, '.*?'); // * becomes .*? (non-greedy to prevent backtracking)
-  regexPattern += anchored ? '$' : '.*'; // Without $ the pattern matches a prefix
-
-  regexPattern = '^' + regexPattern;
-
-  // Pattern length and runs of adjacent `*` are capped above; many separate wildcards can still backtrack.
-  return new RegExp(regexPattern).test(path);
+  for (; g < glob.length; g++) if (glob[g] !== '*') return false;
+  return true;
 }
 
 export { RobotsParser };

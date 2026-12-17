@@ -70,23 +70,38 @@ function hostOf(u: string): string | null {
   }
 }
 
+export interface RenderBlockingEntry {
+  url: string;
+  kind: 'script' | 'style' | 'other';
+}
+
 /**
  * Runs in the page: the scripts and stylesheets that held up the first render. Chromium's
  * `renderBlockingStatus` when it is there; else parser-inserted classic head scripts without
  * async/defer and head stylesheets (not `media="print"`).
  */
-export function renderBlockingUrls(): string[] {
+export function renderBlockingUrls(): RenderBlockingEntry[] {
   const timings = performance.getEntriesByType('resource') as (PerformanceResourceTiming & {
     renderBlockingStatus?: string;
   })[];
   if (timings.some((e) => typeof e.renderBlockingStatus === 'string'))
-    return timings.filter((e) => e.renderBlockingStatus === 'blocking').map((e) => e.name);
+    return timings
+      .filter((e) => e.renderBlockingStatus === 'blocking')
+      .map((e) => ({
+        url: e.name,
+        kind:
+          e.initiatorType === 'script'
+            ? 'script'
+            : e.initiatorType === 'link' || e.initiatorType === 'css'
+              ? 'style'
+              : 'other',
+      }));
   const scripts = (Array.from(document.querySelectorAll('head script[src]')) as HTMLScriptElement[])
     .filter((s) => !s.async && !s.defer && s.type !== 'module' && !s.noModule)
-    .map((s) => s.src);
+    .map((s): RenderBlockingEntry => ({ url: s.src, kind: 'script' }));
   const styles = (Array.from(document.querySelectorAll('head link[rel~="stylesheet" i]')) as HTMLLinkElement[])
     .filter((l) => l.media !== 'print')
-    .map((l) => l.href);
+    .map((l): RenderBlockingEntry => ({ url: l.href, kind: 'style' }));
   return [...scripts, ...styles];
 }
 
@@ -198,7 +213,7 @@ export async function capturePageHints(
 ): Promise<Issue[]> {
   let renderBlocking: Set<string> | undefined;
   try {
-    renderBlocking = new Set(await page.evaluate(renderBlockingUrls));
+    renderBlocking = new Set((await page.evaluate(renderBlockingUrls)).map((e) => e.url));
   } catch {
     // not judged on this page
   }

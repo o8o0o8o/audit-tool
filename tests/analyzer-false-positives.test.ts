@@ -391,8 +391,8 @@ void describe('Render-blocking third-party scripts', () => {
     </head><body><p>Hi</p></body></html>`;
 
   void it('renderBlockingUrls lists only the files that held up the first render', async () => {
-    const urls = await withRoutedPage('https://site.test/', html, (page) => page.evaluate(renderBlockingUrls));
-    assert.deepStrictEqual(urls, ['https://blocking.vendor.test/app.js']);
+    const entries = await withRoutedPage('https://site.test/', html, (page) => page.evaluate(renderBlockingUrls));
+    assert.deepStrictEqual(entries, [{ url: 'https://blocking.vendor.test/app.js', kind: 'script' }]);
   });
 
   void it('counts only scripts that held up the first render, not injected ones', async () => {

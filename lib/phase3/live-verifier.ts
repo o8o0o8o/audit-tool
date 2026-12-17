@@ -119,6 +119,8 @@ export interface ReportFinding {
   /** All real http(s) example URLs under "Affected pages", deduped, in order
    *  (templated `{N}` skipped). Cross-page checks (duplicate) need ≥2. */
   exampleUrls: string[];
+  /** The finding names more files than its "Affected pages" block lists. */
+  listCut?: boolean;
   kind?: FindingKind;
 }
 
@@ -196,6 +198,8 @@ export function parseReportFindings(md: string): ReportFinding[] {
     // external doc link, then re-check the wrong page. Collect several (deduped,
     // capped) so cross-page checks (duplicate) have a 2nd page to compare.
     const exampleUrls: string[] = [];
+    let statedFiles = 0;
+    let moreUnlisted = false;
     let inAffected = false;
     for (let k = j + 1; k < lines.length && !/^#{2,3}\s/.test(lines[k]) && exampleUrls.length < 6; k++) {
       const line = lines[k];
@@ -205,6 +209,9 @@ export function parseReportFindings(md: string): ReportFinding[] {
       }
       if (!inAffected) continue;
       if (/^\*\*/.test(line)) break; // next bold label (Fix / Resources / …) ends the block
+      statedFiles = Number(/fetching (\d+) script or stylesheet file/.exec(line)?.[1] ?? statedFiles);
+      // "…and N more affected pages" counts pages, not listed files.
+      if (/\band \d+ more\b(?! affected page)/.test(line)) moreUnlisted = true;
       // Match any http(s) URL token — covers both the markdown-link target
       // `[text](url)` and a bare `- url` bullet (inlineExample emits the latter
       // when an example is nothing but a URL). The char class stops at the
@@ -217,7 +224,15 @@ export function parseReportFindings(md: string): ReportFinding[] {
       }
     }
 
-    findings.push({ title, severity: severity as Severity, count, exampleUrl: exampleUrls[0], exampleUrls });
+    const listCut = moreUnlisted || statedFiles > exampleUrls.length;
+    findings.push({
+      title,
+      severity: severity as Severity,
+      count,
+      exampleUrl: exampleUrls[0],
+      exampleUrls,
+      ...(listCut && { listCut }),
+    });
   }
 
   return findings;
@@ -2886,9 +2901,15 @@ function cssJsAssetsByOrigin(assetUrls: string[]): Map<string, string[]> {
  * crawl saw blocked. robots.txt applies only to its own host, so each cited file is judged by the
  * robots.txt of its exact host (`bodies`, by origin). Confirmed when one host's file still stops
  * Googlebot from fetching one of its files, refuted when every host's file was read and blocks none.
- * An unfetched (null or missing) body or no cited file → unverified. Unit-tested.
+ * An unfetched (null or missing) body or no cited file → unverified. When the finding lists only
+ * some of the blocked files (`listCut`), the unlisted ones may still be blocked: unverified, not refuted.
+ * Unit-tested.
  */
-export function robotsCssJsBlockedVerdict(bodies: Record<string, string | null>, assetUrls: string[]): CheckResult {
+export function robotsCssJsBlockedVerdict(
+  bodies: Record<string, string | null>,
+  assetUrls: string[],
+  listCut = false,
+): CheckResult {
   const byOrigin = cssJsAssetsByOrigin(assetUrls);
   if (!byOrigin.size) return unverifiable('no blocked file cited', 'no-example');
   let unread = false;
@@ -2902,8 +2923,12 @@ export function robotsCssJsBlockedVerdict(bodies: Record<string, string | null>,
     if (blocked.length)
       return confirmed(`robots.txt still blocks ${blocked[0].url} for Googlebot (Disallow: ${blocked[0].rule})`);
   }
-  return unread
-    ? unverifiable('could not fetch robots.txt', 'unreachable')
+  if (unread) return unverifiable('could not fetch robots.txt', 'unreachable');
+  return listCut
+    ? unverifiable(
+        'robots.txt no longer blocks the listed files, but only part of the blocked files are listed',
+        'plural-undersampled',
+      )
     : refuted('robots.txt no longer blocks the cited scripts or stylesheets for Googlebot');
 }
 
@@ -2911,7 +2936,11 @@ export function robotsCssJsBlockedVerdict(bodies: Record<string, string | null>,
 async function verifyCssJsBlocked(f: ReportFinding, timeoutMs: number): Promise<CheckResult> {
   const origins = [...cssJsAssetsByOrigin(f.exampleUrls).keys()];
   const bodies = await Promise.all(origins.map((origin) => fetchText(`${origin}/robots.txt`, timeoutMs)));
-  return robotsCssJsBlockedVerdict(Object.fromEntries(origins.map((o, i) => [o, bodies[i]])), f.exampleUrls);
+  return robotsCssJsBlockedVerdict(
+    Object.fromEntries(origins.map((o, i) => [o, bodies[i]])),
+    f.exampleUrls,
+    f.listCut,
+  );
 }
 
 /** Page cap for the homepage reachability BFS (orphan/unreachable checks). */

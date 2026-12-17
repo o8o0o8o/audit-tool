@@ -87,7 +87,6 @@ function maxAge(cacheControl: string | undefined): number | null {
   return m ? Number(m[1]) : null;
 }
 
-/** Pure per-page checks (a)-(c). `pageUrl` is excluded from asset checks. */
 function insideTemplate(el: { parentNode?: unknown }): boolean {
   for (let n = el.parentNode as { tagName?: string; parentNode?: unknown } | null; n; n = n.parentNode as typeof n) {
     if (n.tagName?.toLowerCase() === 'template') return true;
@@ -97,8 +96,8 @@ function insideTemplate(el: { parentNode?: unknown }): boolean {
 
 /**
  * The `src` of every classic `<script>` element in the page's own document (not a module, not a
- * data block, not inside a `<template>`), resolved against the page URL. A module runs once however often it is listed; a
- * classic script runs once per element.
+ * data block, not inside a `<template>`), resolved against the page URL. A module runs once
+ * however often it is listed; a classic script runs once per element.
  */
 export function classicScriptSrcs(parsedPage: ParsedPage, pageUrl: string): string[] {
   const out: string[] = [];
@@ -115,7 +114,10 @@ export function classicScriptSrcs(parsedPage: ParsedPage, pageUrl: string): stri
   return out;
 }
 
-/** `scriptSrcs`: {@link classicScriptSrcs} of the page, for the same file included twice. */
+/**
+ * Pure per-page checks (a)-(c). `pageUrl` is excluded from asset checks.
+ * `scriptSrcs`: {@link classicScriptSrcs} of the page, for the same file included twice.
+ */
 export function assetDeliveryIssues(
   requests: Record<string, AssetRequestInfo>,
   pageUrl?: string,

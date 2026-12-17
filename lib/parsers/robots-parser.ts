@@ -873,13 +873,8 @@ function pathMatches(path: string, pattern: string) {
 
   regexPattern = '^' + regexPattern;
 
-  try {
-    // Pattern length and runs of adjacent `*` are capped above; many separate wildcards can still backtrack.
-    const regex = new RegExp(regexPattern);
-    return regex.test(path);
-  } catch {
-    return pattern === path || path.startsWith(pattern);
-  }
+  // Pattern length and runs of adjacent `*` are capped above; many separate wildcards can still backtrack.
+  return new RegExp(regexPattern).test(path);
 }
 
 export { RobotsParser };

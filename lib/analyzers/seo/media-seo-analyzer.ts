@@ -74,7 +74,6 @@ export function checkVideoSchema(parsedPage: ParsedPage, pageData?: PageInfo) {
   if (!schema) return result;
   result.hasSchema = true;
 
-  // Validate required fields
   const requiredFields = ['name', 'description', 'thumbnailUrl', 'uploadDate'];
   const recommendedFields = ['duration', 'contentUrl', 'embedUrl'];
   for (const field of requiredFields) {

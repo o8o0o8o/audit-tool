@@ -243,7 +243,7 @@ Before 3.1, two pieces of design work that the design doc leaves open:
 ## 6. Tests
 
 - Runner: the repo's existing `tsx --test 'tests/**/*.test.ts'`. Platform tests go in `tests/platform/` and import from `web/` by relative path, as `tests/web-*.test.ts` already do.
-- Database: tests need Docker's Postgres. Each test file creates a schema with a random name in `DATABASE_URL_TEST`, runs the migrations into it, and drops it at the end, so files can run in parallel and never see each other's rows. When `DATABASE_URL_TEST` is not set the platform tests are skipped with a message, so `yarn test` still works without Docker.
+- Database: tests need Docker's Postgres. Each test file creates a schema with a random name in `DATABASE_URL_TEST`, runs the migrations into it, and drops it at the end, so files can run in parallel and never see each other's rows. When `DATABASE_URL_TEST` is not set the platform tests are skipped with a message, so `yarn test` still works without Docker. The exception is `tests/platform/prospect-domain-lock.test.ts`: without `DATABASE_URL_TEST` it starts a throwaway local Postgres with `initdb` / `pg_ctl` and runs.
 - Time: `core` functions that depend on time take a `now` argument, as `newRunId` does today, so the reaper and expiry tests need no waiting.
 - Workers: most tests use a fake `Dispatcher` that records requests. Three tests start a real worker against a local fixture site (served from `tests/fixtures/`): one clean quick scan, one killed and resumed, one redirecting to a guarded domain. They are slow and carry a `slow` tag.
 - No test reaches the internet.

@@ -47,7 +47,11 @@ type SaveErrorFn = (
 ) => void;
 
 export interface SiteProbeContext {
-  /** `public`: the platform's public scans skip the JS-secrets scan and the takeover check (design §8.1). Defaults to `SEO_AUDIT_PROFILE`. */
+  /**
+   * `public`: the platform's public scans skip the JS-secrets scan and the takeover check (design
+   * §8.1). SEOData always sets it from the run's resolved settings; `SEO_AUDIT_PROFILE` is only
+   * the fallback for direct callers that pass none.
+   */
   profile?: 'public' | 'standard';
   /** Parsed robots.txt rules by user agent (`results.robots['user-agent']`). */
   robotsUserAgents?: Record<string, unknown>;

@@ -2,6 +2,7 @@ import { notFound, redirect } from 'next/navigation';
 import { McpHint } from '../../../components/McpHint';
 import { getAudit } from '../../../../lib/core/audits';
 import { CoreError } from '../../../../lib/core/errors';
+import { kindServedByReportLink } from '../../../../lib/core/reports';
 import { ctx, internalPrincipal } from '../../../../lib/server';
 import { RunActions } from './run-actions';
 
@@ -10,15 +11,15 @@ export const dynamic = 'force-dynamic';
 const LABELS: Record<string, string> = {
   report_html: 'HTML report',
   report_md: 'Report (Markdown)',
-  report_pdf: 'Report (PDF)',
+  report_pdf: 'Curated report (PDF)',
+  report_print_html: 'Report for print (HTML)',
+  report_print_pdf: 'Report (PDF)',
   report_verified_md: 'Verified report (Markdown)',
   report_verified_pdf: 'Verified report (PDF)',
   content_research_md: 'Content research (Markdown)',
   content_research_pdf: 'Content research (PDF)',
   teaser_md: 'Teaser (Markdown)',
   teaser_pdf: 'Teaser (PDF)',
-  raw_archive: 'Raw run archive',
-  gate_evidence: 'Gate evidence',
 };
 
 export default async function AuditPage({ params }: { params: Promise<{ id: string }> }) {
@@ -34,7 +35,8 @@ export default async function AuditPage({ params }: { params: Promise<{ id: stri
   }
   const active = !['succeeded', 'failed', 'cancelled'].includes(a.status);
   // The HTML report has its own button below (rendered on view), so it is not listed as a file.
-  const reports = a.artifacts.filter((f) => f.kind !== 'gate_evidence' && f.kind !== 'report_html');
+  // Files a report link never serves (the raw run archive, gate evidence) are not listed either.
+  const reports = a.artifacts.filter((f) => f.kind !== 'report_html' && kindServedByReportLink(f.kind));
   return (
     <section className="section">
       <div className="container">
@@ -112,6 +114,7 @@ export default async function AuditPage({ params }: { params: Promise<{ id: stri
             succeeded={a.status === 'succeeded'}
             hasReportMd={a.artifacts.some((f) => f.kind === 'report_md')}
             hasPdf={a.artifacts.some((f) => f.kind === 'report_pdf')}
+            hasPrintHtml={a.artifacts.some((f) => f.kind === 'report_print_html' || f.kind === 'raw_archive')}
             pageCap={a.mode === 'full' ? (a.page_cap?.cap ?? null) : null}
           />
           {a.status === 'succeeded' && a.artifacts.some((f) => f.kind === 'report_html') && (

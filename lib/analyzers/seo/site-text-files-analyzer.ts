@@ -3,17 +3,23 @@
  * Each file is fetched once per audit, before the crawl.
  */
 
-import { SEVERITY } from '../../constants';
-import type { Issue, SiteTextFileInfo } from '../../types';
+import { DEFAULT_USER_AGENT, SEVERITY } from '../../constants';
+import { blockedResponseReason } from '../../utils/blocked-fetch';
+import { followRedirects } from '../../crawler/home-redirect';
+import type { SiteCheckResult } from '../site-checks/site-checks-types';
+import type { Issue, PageInfo, SiteTextFileInfo, SiteTextFilesData } from '../../types';
 
 const FETCH_TIMEOUT_MS = 10000;
 const ONE_YEAR_MS = 365 * 24 * 60 * 60 * 1000;
 
 export interface TextFileFetch {
-  /** true = served, false = absent (non-2xx, HTML soft-404, cross-host redirect), undefined = network error */
+  /** true = served, false = absent (4xx, HTML soft-404, cross-host redirect), undefined = not
+   *  checked: network error, 5xx, a redirect hop the SSRF guard refused, or a blocked request */
   found: boolean | undefined;
   body: string;
   contentType: string;
+  /** Why the request was blocked (refusal or bot challenge), when that is why `found` is undefined. */
+  blocked?: string;
 }
 
 export function looksLikeHtml(body: string, contentType = ''): boolean {
@@ -27,32 +33,117 @@ export function sameSiteHost(a: string, b: string): boolean {
   return norm(a) === norm(b);
 }
 
+/**
+ * Fetch a site text file. Redirects are followed by hand so every hop passes the SSRF guard, with
+ * a browser user agent (many firewalls refuse Node's). A refusal or bot challenge says nothing
+ * about the file: it is not checked (`blocked`), never "missing"; so is a server error.
+ */
 export async function fetchTextFile(url: string): Promise<TextFileFetch> {
-  let response: Response;
+  const notChecked = (contentType = '', blocked?: string): TextFileFetch => ({
+    found: undefined,
+    body: '',
+    contentType,
+    ...(blocked ? { blocked } : {}),
+  });
+  let final: Awaited<ReturnType<typeof followRedirects>>;
+  let requested: URL;
   try {
-    response = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS), redirect: 'follow' });
+    requested = new URL(url);
+    final = await followRedirects(requested, requested.hostname, fetch, {
+      headers: { 'User-Agent': DEFAULT_USER_AGENT, Accept: 'text/plain,*/*;q=0.8' },
+      timeoutMs: FETCH_TIMEOUT_MS,
+    });
   } catch {
-    return { found: undefined, body: '', contentType: '' };
+    return notChecked();
   }
+  if (!final) return notChecked();
+  const { response } = final;
   const contentType = response.headers.get('content-type') ?? '';
-  if (!response.ok) return { found: false, body: '', contentType };
-  if (response.url) {
-    try {
-      if (!sameSiteHost(new URL(response.url).hostname, new URL(url).hostname)) {
-        return { found: false, body: '', contentType };
-      }
-    } catch {
-      // unparseable final URL: keep the response
-    }
+  const blocked = blockedResponseReason(response.status, response.headers);
+  if (blocked || response.status >= 500) {
+    await response.body?.cancel().catch(() => undefined);
+    return notChecked(contentType, blocked ?? undefined);
+  }
+  if (!response.ok || !sameSiteHost(final.url.hostname, requested.hostname)) {
+    await response.body?.cancel().catch(() => undefined);
+    return { found: false, body: '', contentType };
   }
   let body: string;
   try {
     body = await response.text();
   } catch {
-    return { found: undefined, body: '', contentType };
+    return notChecked(contentType);
   }
-  if (looksLikeHtml(body, contentType)) return { found: false, body: '', contentType };
+  if (looksLikeHtml(body, contentType)) {
+    // Only an HTML answer can be a challenge page; a text file naming a bot-protection vendor is not.
+    const challenge = blockedResponseReason(response.status, response.headers, body);
+    return challenge ? notChecked(contentType, challenge) : { found: false, body: '', contentType };
+  }
   return { found: true, body, contentType };
+}
+
+/**
+ * security.txt at `/.well-known/`, else at the legacy `/security.txt` — tried also when
+ * `/.well-known/` was blocked or failed, since the legacy file may still be served. `legacyOnly`
+ * needs `/.well-known/` to be known missing, not just unread. Shared with Phase 3's re-check.
+ */
+export async function fetchSecurityTxt(
+  origin: string,
+  fetchFile: (url: string) => Promise<TextFileFetch> = fetchTextFile,
+): Promise<{ file: TextFileFetch; url: string; legacyOnly: boolean }> {
+  const wellKnownUrl = `${origin}/.well-known/security.txt`;
+  const wellKnown = await fetchFile(wellKnownUrl);
+  if (wellKnown.found === true) return { file: wellKnown, url: wellKnownUrl, legacyOnly: false };
+  const legacyUrl = `${origin}/security.txt`;
+  const legacy = await fetchFile(legacyUrl);
+  if (legacy.found === true) return { file: legacy, url: legacyUrl, legacyOnly: wellKnown.found === false };
+  // Neither served: missing only when /.well-known/ is known missing; otherwise its state decides.
+  return wellKnown.found === false
+    ? { file: legacy, url: legacyUrl, legacyOnly: false }
+    : { file: wellKnown, url: wellKnownUrl, legacyOnly: false };
+}
+
+/** Where a site text file is looked for, and the label of its row in the Domain & Exposure table. */
+const TEXT_FILE_ROWS: Array<[keyof SiteTextFilesData, string, string]> = [
+  ['securityTxt', 'security-txt', 'security.txt'],
+  ['adsTxt', 'ads-txt', 'ads.txt'],
+  ['appAdsTxt', 'app-ads-txt', 'app-ads.txt'],
+];
+
+/**
+ * The first crawled page with a detected ad network, or undefined. ads.txt matters only then:
+ * the same rule decides the "ads.txt missing" finding and whether its row is shown.
+ * `totalAds` alone is ignored: its generic selectors match ad-free markup.
+ */
+export function firstAdNetworkPage(pages: Record<string, PageInfo>): [string, PageInfo] | undefined {
+  return Object.entries(pages).find(([, p]) => (p.adDensityData?.adNetworks?.length ?? 0) > 0);
+}
+
+/**
+ * "Not checked" rows for the site text files whose fetch gave no answer, so a blocked or failed
+ * fetch is shown rather than read as "no finding, so fine". Files that were read add no row, and
+ * ads.txt / app-ads.txt get one only on a site with a detected ad network. These rows never make
+ * the scan partial (see `countRefusedProbes`): a static host that answers 403 for every missing
+ * file is not refusing the audit.
+ */
+export function siteTextFileChecks(
+  files: SiteTextFilesData | null | undefined,
+  pages: Record<string, PageInfo>,
+): SiteCheckResult[] {
+  const rows: SiteCheckResult[] = [];
+  const showsAds = firstAdNetworkPage(pages) !== undefined;
+  for (const [key, id, label] of TEXT_FILE_ROWS) {
+    const info = files?.[key];
+    if (!info || info.found !== undefined) continue;
+    if (key !== 'securityTxt' && !showsAds) continue;
+    rows.push({
+      id,
+      label,
+      status: 'skipped',
+      note: info.blocked ? `Not checked (blocked): ${info.blocked}` : 'Not checked: the file could not be fetched',
+    });
+  }
+  return rows;
 }
 
 /** Strip an OpenPGP cleartext-signature wrapper (RFC 4880 §7); the signature is not verified. */
@@ -164,18 +255,10 @@ export class SiteTextFilesAnalyzer {
     const warnings: Issue[] = [];
     const info: SiteTextFileInfo = { found: undefined };
 
-    const wellKnownUrl = `${origin}/.well-known/security.txt`;
-    const wellKnown = await fetchTextFile(wellKnownUrl);
-    let file = wellKnown;
-    let url = wellKnownUrl;
-    let legacyOnly = false;
-    if (wellKnown.found === false) {
-      url = `${origin}/security.txt`;
-      file = await fetchTextFile(url);
-      legacyOnly = file.found === true;
-    }
+    const { file, url, legacyOnly } = await fetchSecurityTxt(origin);
     info.found = file.found;
     if (file.found === true) info.url = url;
+    if (file.blocked) info.blocked = file.blocked;
 
     if (file.found === false) {
       issues.push({
@@ -196,8 +279,11 @@ export class SiteTextFilesAnalyzer {
       fetchTextFile(`${origin}/ads.txt`),
       fetchTextFile(`${origin}/app-ads.txt`),
     ]);
-    const adsTxt: SiteTextFileInfo = { found: ads.found };
-    const appAdsTxt: SiteTextFileInfo = { found: appAds.found };
+    const adsTxt: SiteTextFileInfo = { found: ads.found, ...(ads.blocked ? { blocked: ads.blocked } : {}) };
+    const appAdsTxt: SiteTextFileInfo = {
+      found: appAds.found,
+      ...(appAds.blocked ? { blocked: appAds.blocked } : {}),
+    };
     if (ads.found) {
       const invalid = validateAdsTxtLines(ads.body);
       adsTxt.invalidLines = invalid.length;

@@ -3,13 +3,17 @@ import {
   findArtifactByKind,
   findArtifactByPath,
   findAuditArtifact,
+  linkPrintReport,
   REPORT_HEADERS,
   reportTokenTarget,
   servedByReportLink,
 } from '../../../../lib/core/reports';
-import { renderReportHtml } from '../../../../lib/core/render-report';
+import { PDF_SOURCES } from '../../../../lib/core/jobs';
+import { hasPrintReport, renderPrintReportHtml, renderReportHtml } from '../../../../lib/core/render-report';
 import { secretFromEnv } from '../../../../lib/core/tokens';
 import { ctx } from '../../../../lib/server';
+
+const PRINT_REPORT_FILE = PDF_SOURCES.report_print_pdf.file;
 
 export const dynamic = 'force-dynamic';
 
@@ -41,6 +45,14 @@ export async function GET(_request: Request, { params }: { params: Promise<{ tok
         headers: { ...REPORT_HEADERS, 'Content-Type': 'text/html; charset=utf-8', 'Content-Disposition': 'inline' },
       });
   }
+  if (path.length === 1 && path[0] === PRINT_REPORT_FILE && (await hasPrintReport(db, auditId))) {
+    // From the same render as report.html, so its scores match the dashboard's.
+    const fresh = await renderPrintReportHtml(db, platform.files, auditId);
+    if (fresh)
+      return new Response(fresh.html, {
+        headers: { ...REPORT_HEADERS, 'Content-Type': 'text/html; charset=utf-8', 'Content-Disposition': 'inline' },
+      });
+  }
   const art =
     path.length === 1 && path[0] === 'report.html'
       ? await findArtifactByKind(db, auditId, 'report_html')
@@ -50,6 +62,12 @@ export async function GET(_request: Request, { params }: { params: Promise<{ tok
   if (!art || !servedByReportLink(art)) return deny(404, 'not found');
   const file = await platform.files.get(art.blobKey);
   if (!file) return deny(404, 'file no longer stored');
+  if (art.kind === 'report_html' && (await hasPrintReport(db, auditId))) {
+    const html = linkPrintReport(await new Response(file.body).text(), true);
+    return new Response(html, {
+      headers: { ...REPORT_HEADERS, 'Content-Type': 'text/html; charset=utf-8', 'Content-Disposition': 'inline' },
+    });
+  }
   return new Response(file.body, {
     headers: {
       ...REPORT_HEADERS,

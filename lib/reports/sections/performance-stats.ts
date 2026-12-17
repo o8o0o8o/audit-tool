@@ -7,19 +7,14 @@ import { METRIC_INFO, THRESHOLDS } from '../metrics-metadata';
 import { escapeHtml, getMetricColor } from '../html-utils';
 import { extractComparisonLabels, formatPercentDelta } from '../comparison-helpers';
 import { statAvg, statPercentile, shortenUrl, calcPercent } from '../../utils';
+import { isLoadedHtmlPage, loadedPageMetric } from '../../utils/page-counts';
 import type { PageInfo, ReportSectionData, MetricInfoEntry, ComparisonData } from '../../types';
 
-/**
- * Extract, filter, and sort numeric metric values from pages.
- * @param pages - Array of page data objects
- * @param getter - Function to extract the metric value from a page
- * @param minValue - Minimum value to include (default: > 0, use 0 for >= 0 metrics like CLS)
- */
-function extractMetricValues(pages: PageInfo[], getter: (p: PageInfo) => number, minValue = 0): number[] {
-  return pages
-    .map(getter)
-    .filter((v) => (minValue === 0 ? v >= 0 : v > 0))
-    .sort((a, b) => a - b);
+/** Loaded HTML pages with at least one measured Core Web Vital. */
+function pagesWithVitals(pages: PageInfo[]): PageInfo[] {
+  return pages.filter(
+    (p) => isLoadedHtmlPage(p) && [p.TTFB, p.LCP, p.CLS, p.INP].some((v) => typeof v === 'number' && Number.isFinite(v)),
+  );
 }
 
 /**
@@ -39,20 +34,19 @@ function getPerformanceStats(data: ReportSectionData) {
   const pagesArray: PageInfo[] = Object.values(pages);
   const cruxData = (jsonData.cruxData ?? null) as Record<string, unknown> | null;
   // Check for pages with Core Web Vitals (stored at top level as TTFB, LCP, CLS, INP)
-  const pagesWithPerf = pagesArray.filter((p) => p.TTFB ?? p.LCP ?? p.CLS ?? p.INP);
+  const pagesWithPerf = pagesWithVitals(pagesArray);
 
   if (pagesWithPerf.length === 0 && !cruxData) return '';
 
-  // Calculate statistics - metrics are stored at top level (TTFB, LCP, CLS)
-  const ttfbValues = extractMetricValues(pagesWithPerf, (p) => p.TTFB ?? 0);
-  const lcpValues = extractMetricValues(pagesWithPerf, (p) => p.LCP ?? 0);
-  const clsValues = extractMetricValues(pagesWithPerf, (p) => p.CLS ?? 0, 0);
-  const fcpValues = extractMetricValues(pagesWithPerf, (p) => p.FCP ?? 0);
+  // Statistics of loaded HTML pages only; a page without the metric is left out, never a 0.
+  const ttfbValues = loadedPageMetric(pagesWithPerf, (p) => p.TTFB);
+  const lcpValues = loadedPageMetric(pagesWithPerf, (p) => p.LCP);
+  const clsValues = loadedPageMetric(pagesWithPerf, (p) => p.CLS, true);
+  const fcpValues = loadedPageMetric(pagesWithPerf, (p) => p.FCP);
   // INP of exactly 0 means no real interaction fired during the crawl (lab collection never
-  // dispatches synthetic clicks/keypresses), not a genuinely instant response — exclude it like
-  // the comparison view already does, so the stat card doesn't render fake all-zero percentiles.
-  const inpValues = extractMetricValues(pagesWithPerf, (p) => p.INP ?? 0, 1);
-  const pageSizes = extractMetricValues(pagesArray, (p) => p.totalResponseSize ?? 0);
+  // dispatches synthetic clicks/keypresses), not a genuinely instant response — left out.
+  const inpValues = loadedPageMetric(pagesWithPerf, (p) => p.INP);
+  const pageSizes = loadedPageMetric(pagesArray, (p) => p.totalResponseSize);
 
   const avg = (arr: number[]): string | number => (arr.length > 0 ? statAvg(arr).toFixed(0) : 0);
   const p50 = (arr: number[]) => statPercentile(arr, 0.5);
@@ -449,21 +443,16 @@ function extractPerfValues(jsonData: Record<string, unknown>) {
   const pageData = jsonData.pageData as Record<string, unknown> | undefined;
   const pages = (pageData?.pages ?? {}) as Record<string, PageInfo>;
   const pagesArray: PageInfo[] = Object.values(pages);
-  const pagesWithPerf = pagesArray.filter((p) => p.TTFB ?? p.LCP ?? p.CLS ?? p.INP);
-
-  const extract = (arr: PageInfo[], fn: (p: PageInfo) => number | undefined, filterZero = true) => {
-    const vals = arr.map(fn).filter((v): v is number => v !== undefined && v !== null);
-    return filterZero ? vals.filter((v) => v > 0).sort((a, b) => a - b) : vals.sort((a, b) => a - b);
-  };
+  const pagesWithPerf = pagesWithVitals(pagesArray);
 
   return {
     pagesWithPerf,
-    ttfb: extract(pagesWithPerf, (p) => p.TTFB),
-    lcp: extract(pagesWithPerf, (p) => p.LCP),
-    cls: extract(pagesWithPerf, (p) => p.CLS, false).filter((v) => v >= 0),
-    fcp: extract(pagesWithPerf, (p) => p.FCP),
-    inp: extract(pagesWithPerf, (p) => p.INP),
-    pageSize: extract(pagesArray, (p) => p.totalResponseSize as number | undefined),
+    ttfb: loadedPageMetric(pagesWithPerf, (p) => p.TTFB),
+    lcp: loadedPageMetric(pagesWithPerf, (p) => p.LCP),
+    cls: loadedPageMetric(pagesWithPerf, (p) => p.CLS, true),
+    fcp: loadedPageMetric(pagesWithPerf, (p) => p.FCP),
+    inp: loadedPageMetric(pagesWithPerf, (p) => p.INP),
+    pageSize: loadedPageMetric(pagesArray, (p) => p.totalResponseSize),
   };
 }
 
@@ -531,13 +520,15 @@ function getComparisonPerformanceStats(jsonData: Record<string, unknown>, compar
       const oP75 = p75(m.oVals);
       const cP75 = p75(m.cVals);
 
-      const formatVal = (v: number) => {
+      // A side that measured nothing shows "n/a", not 0, and the card shows no delta.
+      const formatVal = (v: number, values: number[]) => {
+        if (values.length === 0) return 'n/a';
         if (m.isCls) return v.toFixed(3);
         if (m.isSize) return (v / (1024 * 1024)).toFixed(2) + 'MB';
         return v + m.unit;
       };
 
-      const delta = formatPercentDelta(oAvg, cAvg, true);
+      const delta = m.oVals.length > 0 && m.cVals.length > 0 ? formatPercentDelta(oAvg, cAvg, true) : '';
 
       const info = METRIC_INFO[m.key] ?? ({} as MetricInfoEntry);
       const fullName = info.fullName ?? m.label;
@@ -548,14 +539,14 @@ function getComparisonPerformanceStats(jsonData: Record<string, unknown>, compar
           <div class="dual-stat-card">
             <div class="dual-stat-side">
               <div style="grid-column: 1 / -1; font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; opacity: 0.8; margin-bottom: 4px; color: #93c5fd;">${originLabel}</div>
-              <div><strong>Avg:</strong> ${formatVal(oAvg)}</div>
-              <div><strong>P75:</strong> ${formatVal(oP75)}</div>
+              <div><strong>Avg:</strong> ${formatVal(oAvg, m.oVals)}</div>
+              <div><strong>P75:</strong> ${formatVal(oP75, m.oVals)}</div>
             </div>
             <div class="dual-stat-divider"></div>
             <div class="dual-stat-side">
               <div style="grid-column: 1 / -1; font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; opacity: 0.8; margin-bottom: 4px; color: #c4b5fd;">${compareLabel}</div>
-              <div><strong>Avg:</strong> ${formatVal(cAvg)}</div>
-              <div><strong>P75:</strong> ${formatVal(cP75)}</div>
+              <div><strong>Avg:</strong> ${formatVal(cAvg, m.cVals)}</div>
+              <div><strong>P75:</strong> ${formatVal(cP75, m.cVals)}</div>
             </div>
           </div>
           <div style="text-align: center; margin-top: 10px; font-size: var(--font-size-xs);">${delta}</div>

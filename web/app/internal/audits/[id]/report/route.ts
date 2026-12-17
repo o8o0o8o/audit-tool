@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { makeReportToken } from '../../../../../lib/core/reports';
+import { makeReportToken, REPORT_TOKEN_TTL_SECONDS } from '../../../../../lib/core/reports';
 import { secretFromEnv } from '../../../../../lib/core/tokens';
 import { internalPrincipal } from '../../../../../lib/server';
 
@@ -10,6 +10,9 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   const { id } = await params;
   if (!(await internalPrincipal())) return NextResponse.redirect(new URL('/internal/login', request.url));
   return NextResponse.redirect(
-    new URL(`/r/${makeReportToken(id, secretFromEnv('REPORT_TOKEN_SECRET'))}/report.html`, request.url),
+    new URL(
+      `/r/${makeReportToken(id, secretFromEnv('REPORT_TOKEN_SECRET'), Date.now(), REPORT_TOKEN_TTL_SECONDS, true)}/report.html`,
+      request.url,
+    ),
   );
 }

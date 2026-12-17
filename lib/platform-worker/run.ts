@@ -116,6 +116,27 @@ async function finalHost(url: string): Promise<string | null> {
   return new URL(current).hostname.toLowerCase();
 }
 
+/** Report state files of a run: rendered from the run, never read by the crawl. */
+const REPORT_STATE_FILES = new Set(['phase2-state.json', 'content-research-state.json']);
+
+/**
+ * Takes out of a run folder the reports rendered from it (Markdown, HTML, PDF, CSV, SVG badges)
+ * and their state files, so a continued audit uploads only reports it rendered itself: when its
+ * Phase 2, verification or content research fails, no report of the first audit goes up as its own.
+ * The crawl's checkpoint files and optional inputs (`content-research-data.json`) stay.
+ */
+export function dropReportOutputs(runDir: string): string[] {
+  const dropped: string[] = [];
+  for (const name of readdirSync(runDir)) {
+    if (!/\.(md|html|pdf|csv|svg)$/i.test(name) && !REPORT_STATE_FILES.has(name)) continue;
+    const file = path.join(runDir, name);
+    if (!statSync(file).isFile()) continue;
+    rmSync(file, { force: true });
+    dropped.push(name);
+  }
+  return dropped;
+}
+
 /**
  * Puts the stored run of the audit being continued into a new run folder: the raw archive unpacked,
  * and its screenshots and evidence files. Returns the number of files fetched; 0 when the archive
@@ -148,6 +169,7 @@ export async function restoreContinued(
     rmSync(runDir, { recursive: true, force: true });
     return 0;
   }
+  dropReportOutputs(runDir);
   let n = 1;
   for (const f of source.files) {
     if (f === archive || f.path.startsWith('model/')) continue;

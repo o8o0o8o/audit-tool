@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, notInArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, ne, notInArray, sql } from 'drizzle-orm';
 import type { Db } from '../../db/client';
 import { auditAttempts, audits, sites } from '../../db/schema';
 import { DispatchUnavailable, type Platform } from '../platform/types';
@@ -32,7 +32,7 @@ interface Hooks {
  * Dispatches queued audits oldest first while their source has capacity. Serialised by one
  * transaction-level advisory lock, so two cron loops (or a cron and a request) never dispatch the
  * same row or overfill a cap. The guard is checked again here: a domain guarded while its audit
- * waited ends `cancelled` (`scan_guard`).
+ * waited ends `cancelled` (`scan_guard`). Pipeline imports are never dispatched.
  */
 export async function dispatchNext(
   db: Db,
@@ -62,7 +62,14 @@ export async function dispatchNext(
         })
         .from(audits)
         .innerJoin(sites, eq(sites.id, audits.siteId))
-        .where(and(eq(audits.status, 'queued'), full.length ? notInArray(audits.source, full) : undefined))
+        .where(
+          and(
+            eq(audits.status, 'queued'),
+            // A pipeline import is uploaded, never run by a worker (it has no options of its own).
+            ne(audits.source, 'pipeline'),
+            full.length ? notInArray(audits.source, full) : undefined,
+          ),
+        )
         .orderBy(asc(audits.createdAt))
         .limit(1)
         .for('update', { of: audits, skipLocked: true });

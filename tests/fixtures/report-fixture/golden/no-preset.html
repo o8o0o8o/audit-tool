@@ -3387,6 +3387,29 @@
                   --color-border-default: #ccc;
                   --color-border-subtle: #e5e5e5;
                   --color-link: #000;
+                  /* The screen theme is dark: its scales run dark-to-light. Paper gets a light palette. */
+                  --fr-black: #fff; --fr-dark: #fff; --fr-grey-100: #f5f5f5; --fr-grey-120: #f0f0f0; --fr-grey-200: #ddd;
+                  --fr-text-soft: #555; --fr-white: #111;
+                  --gray-50: #fafafa; --gray-100: #f5f5f5; --gray-200: #e5e5e5; --gray-300: #d4d4d4; --gray-400: #737373;
+                  --gray-500: #737373; --gray-600: #525252; --gray-700: #404040; --gray-800: #262626; --gray-900: #111;
+                  --red-50: #fef2f2; --red-100: #fee2e2; --red-200: #fecaca; --red-400: #f87171; --red-500: #ef4444; --red-600: #dc2626; --red-700: #b91c1c; --red-800: #991b1b; --red-900: #7f1d1d;
+                  --green-50: #f0fdf4; --green-100: #dcfce7; --green-200: #bbf7d0; --green-400: #22c55e; --green-500: #16a34a; --green-600: #16a34a; --green-700: #15803d; --green-800: #166534;
+                  --green-emerald-500: #10b981; --green-emerald-600: #059669; --green-emerald-700: #047857;
+                  --amber-50: #fffbeb; --amber-100: #fef3c7; --amber-200: #fde68a; --amber-400: #f59e0b; --amber-500: #d97706; --amber-600: #d97706; --amber-700: #b45309; --amber-800: #92400e;
+                  --orange-50: #fff7ed; --orange-100: #ffedd5; --orange-200: #fed7aa; --orange-500: #ea580c; --orange-700: #c2410c; --orange-800: #9a3412;
+                  --blue-50: #eff6ff; --blue-100: #dbeafe; --blue-200: #bfdbfe; --blue-400: #60a5fa; --blue-500: #3b82f6; --blue-600: #2563eb; --blue-700: #1d4ed8; --blue-800: #1e40af;
+                  --purple-400: #a78bfa; --purple-500: #8b5cf6; --purple-600: #7c3aed; --purple-700: #6d28d9;
+                  --color-severity-critical-text: #b91c1c; --color-severity-high-text: #c2410c;
+              }
+
+              /* How scores are calculated is screen help, not part of the client PDF */
+              .score-rules, .score-rules-link { display: none !important; }
+
+              /* The print palette keeps --gray-800/900 dark for headings, so boxes painted with them need paper colours */
+              .sev-pill.active, .fix-example, .report-nav a .nav-label, .selection-bar, .copy-toast, .category-tooltip, .notification-toast {
+                  background: #f5f5f5 !important;
+                  color: #000 !important;
+                  border-color: #ccc !important;
               }
 
               body {
@@ -3396,7 +3419,7 @@
                   font-size: 11px !important;
               }
 
-              .section, .card, header, footer, .export-section, .table-container,
+              .section, .card, header, footer, .table-container,
               .executive-summary, .info-section, .ui-card, .stat {
                   background: #fff !important;
                   background-image: none !important;
@@ -3409,11 +3432,30 @@
 
               .container {
                   max-width: 100% !important;
+                  display: flex !important;
+                  flex-direction: column !important;
+              }
+
+              /* The PDF holds four panels, in this order whatever the screen order */
+              .report-panel:not([data-panel="executive-summary"]):not([data-panel="performance"]):not([data-panel="charts"]):not([data-panel="content-insights"]) {
+                  display: none !important;
+              }
+              .report-panel[data-panel="executive-summary"] { order: 1; }
+              .report-panel[data-panel="performance"] { order: 2; }
+              .report-panel[data-panel="charts"] { order: 3; }
+              .report-panel[data-panel="content-insights"] { order: 4; }
+              .container > footer { order: 5; }
+              /* Trailing padding past a full page would print a blank page before the next panel */
+              .report-panel { margin-bottom: 0 !important; }
+              .report-panel__body { padding-bottom: 0 !important; }
+              .report-panel__body > :last-child, .report-panel__body > :last-child > :last-child { margin-bottom: 0 !important; padding-bottom: 0 !important; }
+              .report-panel.pdf-page-break {
+                  page-break-before: always;
+                  break-before: page;
               }
 
               /* Hide all interactive / navigation elements */
               .export-btn,
-              .pdf-btn,
               .fr-btn,
               footer button,
               #issueFilterModal,
@@ -3422,7 +3464,6 @@
               .issue-toggle-btn,
               .pagination-controls,
               .table-pagination,
-              .section-toggle,
               .fab-container,
               .back-to-top,
               .report-nav,
@@ -3436,8 +3477,7 @@
               .reading-progress,
               .skip-link,
               .selection-bar,
-              th.sortable::after,
-              .export-section {
+              th.sortable::after {
                   display: none !important;
               }
 
@@ -3460,12 +3500,6 @@
                   display: none !important;
               }
 
-              /* Expand all details elements */
-              details[open] > summary ~ *,
-              details > *:not(summary) {
-                  display: block !important;
-              }
-
               /* === Header === */
               header {
                   page-break-after: avoid;
@@ -3482,7 +3516,6 @@
               .executive-summary {
                   padding: 20px !important;
                   margin: 10px 0 !important;
-                  page-break-inside: avoid;
                   border-radius: 8px !important;
                   box-shadow: none !important;
               }
@@ -3532,12 +3565,19 @@
                   box-shadow: none !important;
               }
 
+              /* Grid rows split badly across pages: lay cards out as inline blocks, three to a row */
               .charts-grid {
-                  grid-template-columns: repeat(2, 1fr) !important;
-                  gap: 15px !important;
+                  display: block !important;
+                  font-size: 0;
               }
 
               .chart-card {
+                  display: inline-block !important;
+                  vertical-align: top;
+                  width: calc(33.333% - 8px) !important;
+                  margin: 0 4px 8px !important;
+                  font-size: 11px;
+                  break-inside: avoid;
                   page-break-inside: avoid;
                   box-shadow: none !important;
                   border: 1px solid var(--color-border-default) !important;
@@ -3550,8 +3590,10 @@
               }
 
               /* Static chart images rendered from canvas */
+              .chart-card.chart-card-full-width { width: calc(100% - 8px) !important; }
+
               .pdf-chart-img {
-                  max-height: 250px !important;
+                  max-height: 200px !important;
                   width: 100% !important;
                   object-fit: contain;
               }
@@ -3640,41 +3682,6 @@
                   word-break: break-all;
               }
 
-              /* Hide non-essential columns in pages table for PDF.
-                 Keep: #(1) URL(2) Status(10) Title(11) Desc(12)
-                       LCP(15) CLS(16) PageSize(18) Requests(19)
-                       Canonical(20) H1(21) Score(45) WordCount(51) */
-              .table-container th,
-              .table-container td {
-                  display: none !important;
-              }
-              .table-container th:nth-child(1),  .table-container td:nth-child(1),
-              .table-container th:nth-child(2),  .table-container td:nth-child(2),
-              .table-container th:nth-child(10), .table-container td:nth-child(10),
-              .table-container th:nth-child(11), .table-container td:nth-child(11),
-              .table-container th:nth-child(12), .table-container td:nth-child(12),
-              .table-container th:nth-child(15), .table-container td:nth-child(15),
-              .table-container th:nth-child(16), .table-container td:nth-child(16),
-              .table-container th:nth-child(18), .table-container td:nth-child(18),
-              .table-container th:nth-child(19), .table-container td:nth-child(19),
-              .table-container th:nth-child(20), .table-container td:nth-child(20),
-              .table-container th:nth-child(21), .table-container td:nth-child(21),
-              .table-container th:nth-child(45), .table-container td:nth-child(45),
-              .table-container th:nth-child(51), .table-container td:nth-child(51) {
-                  display: table-cell !important;
-              }
-
-              .table-container table {
-                  min-width: 100% !important;
-                  table-layout: fixed !important;
-              }
-
-              .table-container th.url-col {
-                  width: 25% !important;
-                  min-width: 0 !important;
-                  max-width: none !important;
-              }
-
               /* === Info sections / Config === */
               .info-section {
                   padding: 15px !important;
@@ -3686,22 +3693,6 @@
               .info-card {
                   box-shadow: none !important;
                   border: 1px solid var(--color-border-default) !important;
-              }
-
-              /* === Page break control === */
-              .charts-section,
-              .quick-wins-section,
-              .top-issues-section {
-                  page-break-before: always;
-              }
-
-              #pages-table {
-                  page-break-before: always;
-              }
-
-              .info-section,
-              .table-container {
-                  page-break-before: auto;
               }
 
               /* === Footer === */
@@ -4043,6 +4034,7 @@
           }
           @media print {
               .report-toolbar, .export-menu { display: none !important; }
+              #ageBadge { display: none !important; }
               header .stat { border: 1px solid #ccc !important; background: #fff !important; }
           }
   
@@ -4326,7 +4318,7 @@
                               <span>Report</span><span class="export-menu__format">PDF</span>
                           </button>
                           <button type="button" class="export-menu__item" onclick="exportAll(); this.closest('details').open = false;">
-                              <span>Everything</span><span class="export-menu__format">ZIP</span>
+                              <span>Everything</span><span class="export-menu__format">5 files</span>
                           </button>
                       </div>
                   </details>
@@ -4422,10 +4414,10 @@
         <div class="summary-hero__score">
           <div class="summary-score">
             <div class="score-circle" style="position: relative;">
-              <div class="score-ring" style="--score: 0; --color: var(--color-score-bad);"></div>
-              <div class="score-number bad">0</div>
-              <div class="score-label">Site Health (F)</div>
-            </div>
+            <div class="score-ring" style="--score: 0; --color: var(--color-text-muted);"></div>
+            <div class="score-number">n/a</div>
+            <div class="score-label">Site Health: not measured</div>
+          </div>
           </div>
           
         </div>
@@ -4470,10 +4462,10 @@
     <details class="score-rules" id="score-rules">
       <summary>How is this score calculated?</summary>
       <div class="score-rules-body">
-        <p>Overall = 55% × weighted category mean + 45% × worst category score, so one failing category can&#039;t be averaged away.</p>
+        <p>Overall = 55% × weighted category mean + 45% × worst category score, so one failing category can&#039;t be averaged away. Categories without a score are left out; when no page loaded (every response an error) there is no score at all.</p>
         <table class="score-rules-table">
           <thead><tr><th>Category</th><th>Weight</th><th>How it is scored</th></tr></thead>
-          <tbody><tr><td><strong>SEO</strong></td><td>30%</td><td>Each Error-tier SEO issue lowers the score by half its reach, and issues compound: 100 × Π (1 − 0.5 × share of crawled pages it affects). One issue on every page gives 50; on 1 page in 25, 98. Crawled pages are the pages the crawl loaded, including those that returned an error; redirects and non-HTML files (images, PDFs) are not counted. An issue reported with a count reaches that many pages; one reported for the site as a whole (no pages, no count) counts as every page. Warnings and notices are reported but not scored.</td></tr><tr><td><strong>Performance</strong></td><td>25%</td><td>Per page, each Core Web Vital is scored 0–100 on a Lighthouse log-normal curve (top-decile value → 90, median → 50) and the metrics are blended by weight: LCP 25%, TBT 30%, CLS 25%, FCP 10%, TTFB 10%. The category is the mean across pages; without lab metrics it uses real-user (CrUX) p75 values; with neither it has no score and is left out of the overall.</td></tr><tr><td><strong>Technical</strong></td><td>20%</td><td>Like SEO: 100 × Π (1 − 0.5 × share of crawled pages it affects) over Error-tier technical issues.</td></tr><tr><td><strong>Accessibility</strong></td><td>15%</td><td>Mean of the per-page accessibility scores (axe-style deductions per violation; 100 − 10 per violation when only a count is known).</td></tr><tr><td><strong>Security</strong></td><td>10%</td><td>Mean of the per-page security scores (Mozilla Observatory-style deductions for missing headers, HTTPS, cookie flags).</td></tr><tr><td><strong>Agentic Browsing</strong></td><td>0%</td><td>Shown beside the other categories but not part of the overall score. 80% × mean share of passed page checks (accessible names, unlabeled click targets, form labels, hover-only content) over pages that ran them + 20% × llms.txt (valid 100, invalid 50, missing 0). Absent when the agentic checks did not run (--no-agentic).</td></tr></tbody>
+          <tbody><tr><td><strong>SEO</strong></td><td>30%</td><td>Each Error-tier SEO issue lowers the score by half its reach, and issues compound: 100 × Π (1 − 0.5 × share of crawled pages it affects). One issue on every page gives 50; on 1 page in 25, 98. Crawled pages are the pages that answered 200; error responses, redirects and non-HTML files (images, PDFs) are not counted. An issue reported with a count reaches that many pages; one reported for the site as a whole (no pages, no count) counts as every page. Warnings and notices are reported but not scored, and neither are agentic browsing and visual (UI) findings.</td></tr><tr><td><strong>Performance</strong></td><td>25%</td><td>Per page, each Core Web Vital is scored 0–100 on a Lighthouse log-normal curve (top-decile value → 90, median → 50) and the metrics are blended by weight: LCP 25%, TBT 30%, CLS 25%, FCP 10%, TTFB 10%. The category is the mean across pages; without lab metrics it uses real-user (CrUX) p75 values; with neither it has no score and is left out of the overall.</td></tr><tr><td><strong>Technical</strong></td><td>20%</td><td>Like SEO: 100 × Π (1 − 0.5 × share of crawled pages it affects) over Error-tier technical issues.</td></tr><tr><td><strong>Accessibility</strong></td><td>15%</td><td>Mean of the per-page accessibility scores (axe-style deductions per violation; 100 − 10 per violation when only a count is known). With no page measured it has no score and is left out of the overall.</td></tr><tr><td><strong>Security</strong></td><td>10%</td><td>Mean of the per-page security scores (Mozilla Observatory-style deductions for missing headers, HTTPS, cookie flags). With no page measured it has no score and is left out of the overall.</td></tr><tr><td><strong>Agentic Browsing</strong></td><td>0%</td><td>Shown beside the other categories but not part of the overall score. 80% × mean share of passed page checks (accessible names, unlabeled click targets, form labels, hover-only content) over pages that ran them + 20% × llms.txt (valid 100, invalid 50, missing 0). Absent when the agentic checks did not run (--no-agentic).</td></tr></tbody>
         </table>
         <p><strong>Grades:</strong> A+ 95–100 · A 90–94 · B 80–89 · C 70–79 · D 60–69 · F 0–59</p>
         <p>Pass Rate = pages loaded without an error ÷ pages crawled. Issue counts are distinct kinds of issue, not affected pages.</p>
@@ -6127,6 +6119,7 @@
           </div>
       </div>
 
+      <script>window.PRINT_REPORT = "audit-report.print.html";</script>
       
       <script>
       if (typeof Chart !== 'undefined') {
@@ -6227,7 +6220,7 @@
       const incomingLinksData = {};
 
       // Issue details for modal popups
-      const details = {"Missing meta description":{"severity":"CRITICAL","examples":["https://fixture.example/blog","https://fixture.example/contact"]},"Multiple H1 tags":{"severity":"HIGH","examples":["https://fixture.example/blog"]},"Title too long":{"severity":"MEDIUM","examples":["https://fixture.example/","https://fixture.example/about","https://fixture.example/blog/post-1"]},"Images without alt text":{"severity":"LOW","examples":["https://fixture.example/about"]}};
+      const details = {"Missing meta description":{"severity":"CRITICAL","count":2,"examples":["https://fixture.example/blog","https://fixture.example/contact"]},"Multiple H1 tags":{"severity":"HIGH","count":1,"examples":["https://fixture.example/blog"]},"Title too long":{"severity":"MEDIUM","count":3,"examples":["https://fixture.example/","https://fixture.example/about","https://fixture.example/blog/post-1"]},"Images without alt text":{"severity":"LOW","count":4,"examples":["https://fixture.example/about"]}};
 
       // Metric information with thresholds and sources
       const metricInfo = {
@@ -6714,8 +6707,10 @@
 
       // Initialize Charts
       (function initCharts() {
+          // Chart.js comes from a CDN; when it does not load, the rest of the script (print, filters) must still run.
+          if (typeof Chart === 'undefined') return;
           // Use pre-calculated chart data instead of full jsonData
-          const chartData = {"summary":{"criticalCount":0,"highCount":0,"mediumCount":0,"lowCount":0,"overallScore":0,"totalIssues":10,"passRate":0,"categoryScores":{},"quickWins":[]},"topIssues":[{"issue":"Images without alt text","count":4,"severity":"LOW"},{"issue":"Title too long","count":3,"severity":"MEDIUM"},{"issue":"Missing meta description","count":2,"severity":"CRITICAL"},{"issue":"Multiple H1 tags","count":1,"severity":"HIGH"}],"performance":{"avgTTFB":0,"avgLCP":0,"avgCLS":0,"hasData":false},"statusCodes":{"200xx (Success)":5},"wordCountBuckets":{"Thin (0-100)":5,"Short (100-300)":0,"Medium (300-600)":0,"Long (600-1000)":0,"Comprehensive (1000+)":0},"indexability":{"Indexable":5,"Noindex":0,"Redirects (3xx)":0,"Client Errors (4xx)":0,"Server Errors (5xx)":0},"coverageData":{"labels":[],"jsUnused":[],"cssUnused":[]},"languageDist":{},"pageRankBuckets":null,"ctaBuckets":null};
+          const chartData = {"summary":{"criticalCount":0,"highCount":0,"mediumCount":0,"lowCount":0,"overallScore":null,"totalIssues":10,"passRate":0,"categoryScores":{},"quickWins":[]},"topIssues":[{"issue":"Images without alt text","count":4,"severity":"LOW"},{"issue":"Title too long","count":3,"severity":"MEDIUM"},{"issue":"Missing meta description","count":2,"severity":"CRITICAL"},{"issue":"Multiple H1 tags","count":1,"severity":"HIGH"}],"performance":{"avgTTFB":null,"avgLCP":null,"avgCLS":null,"hasData":false},"statusCodes":{"200xx (Success)":5},"wordCountBuckets":{"Thin (0-100)":0,"Short (100-300)":0,"Medium (300-600)":0,"Long (600-1000)":0,"Comprehensive (1000+)":0},"indexability":{"Indexable":5,"Noindex":0,"Redirects (3xx)":0,"Client Errors (4xx)":0,"Server Errors (5xx)":0},"coverageData":{"labels":[],"jsUnused":[],"cssUnused":[]},"languageDist":{},"pageRankBuckets":null,"ctaBuckets":null};
           const summary = chartData.summary;
           const trendData = null;
 
@@ -7043,7 +7038,7 @@
           if (performanceCtx && chartData.performance.hasData) {
               const perfDatasets = [{
                   label: isComparison ? originLabel : 'Average Value',
-                  data: [chartData.performance.avgTTFB, chartData.performance.avgLCP, (chartData.performance.avgCLS * 100).toFixed(1)],
+                  data: [chartData.performance.avgTTFB, chartData.performance.avgLCP, chartData.performance.avgCLS === null ? null : (chartData.performance.avgCLS * 100).toFixed(1)],
                   backgroundColor: isComparison ? 'rgba(59, 130, 246, 0.7)' : ['#8b5cf6', '#ec4899', '#14b8a6'],
                   borderColor: isComparison ? '#2563eb' : ['#7c3aed', '#db2777', '#0d9488'],
                   borderWidth: 2
@@ -7051,7 +7046,7 @@
               if (isComparison && compareChartData && compareChartData.performance.hasData) {
                   perfDatasets.push({
                       label: compareLabel,
-                      data: [compareChartData.performance.avgTTFB, compareChartData.performance.avgLCP, (compareChartData.performance.avgCLS * 100).toFixed(1)],
+                      data: [compareChartData.performance.avgTTFB, compareChartData.performance.avgLCP, compareChartData.performance.avgCLS === null ? null : (compareChartData.performance.avgCLS * 100).toFixed(1)],
                       backgroundColor: 'rgba(249, 115, 22, 0.7)',
                       borderColor: '#ea580c',
                       borderWidth: 2
@@ -7416,14 +7411,20 @@
           });
       })();
 
-      // CSV Export Functionality
+      // CSV Export Functionality: the same cell rules as generateCSV.ts (lib/utils/csv.ts)
+      <CSV_CELL_SOURCE>
       function escapeCSV(value) {
-          if (value === null || value === undefined) return '';
-          const str = String(value);
-          if (str.includes(',') || str.includes('"') || str.includes('\n')) {
-              return '"' + str.replace(/"/g, '""') + '"';
-          }
-          return str;
+          return csvCell(value);
+      }
+
+      // Second minus first, as on screen; empty when either side has no number.
+      function csvDelta(first, second) {
+          return typeof first === 'number' && typeof second === 'number' && isFinite(first) && isFinite(second) ? second - first : '';
+      }
+
+      // A score the run did not measure is absent: "not measured", and no delta, never 0.
+      function scoreCell(value) {
+          return typeof value === 'number' ? value : 'not measured';
       }
 
       function downloadCSV(filename, content) {
@@ -7442,7 +7443,7 @@
           // Use pre-calculated minimal data instead of full jsonData
           const pagesExportData = [{"url":"https://fixture.example/","status":200,"title":"Fixture page 0 — example title text","description":"A fixture description used to render the brand preview report with enough characters to look real.","h1Count":0,"canonical":"https://fixture.example/","TTFB":"","LCP":"","CLS":"","pageSize":"","requests":"","hasErrors":"No","loadTime":""},{"url":"https://fixture.example/about","status":200,"title":"Fixture page 1 — example title text","description":"A fixture description used to render the brand preview report with enough characters to look real.","h1Count":0,"canonical":"https://fixture.example/about","TTFB":"","LCP":"","CLS":"","pageSize":"","requests":"","hasErrors":"No","loadTime":""},{"url":"https://fixture.example/blog","status":200,"title":"Fixture page 2 — example title text","description":"A fixture description used to render the brand preview report with enough characters to look real.","h1Count":0,"canonical":"https://fixture.example/blog","TTFB":"","LCP":"","CLS":"","pageSize":"","requests":"","hasErrors":"No","loadTime":""},{"url":"https://fixture.example/blog/post-1","status":200,"title":"Fixture page 3 — example title text","description":"A fixture description used to render the brand preview report with enough characters to look real.","h1Count":0,"canonical":"https://fixture.example/blog/post-1","TTFB":"","LCP":"","CLS":"","pageSize":"","requests":"","hasErrors":"No","loadTime":""},{"url":"https://fixture.example/contact","status":200,"title":"Fixture page 4 — example title text","description":"A fixture description used to render the brand preview report with enough characters to look real.","h1Count":0,"canonical":"https://fixture.example/contact","TTFB":"","LCP":"","CLS":"","pageSize":"","requests":"","hasErrors":"No","loadTime":""}];
           const comparePagesExportData = null;
-          const summaryData = {"criticalCount":0,"highCount":0,"mediumCount":0,"lowCount":0,"overallScore":0,"totalIssues":10,"passRate":0,"categoryScores":{},"quickWins":[]};
+          const summaryData = {"criticalCount":0,"highCount":0,"mediumCount":0,"lowCount":0,"overallScore":null,"totalIssues":10,"passRate":0,"categoryScores":{},"quickWins":[]};
           const compareSummaryData = null;
           let content = '';
           let filename = '';
@@ -7473,11 +7474,11 @@
               const rows = [['Issue', 'Severity', 'Affected Pages', 'Example URLs']];
 
               Object.entries(details).forEach(([issue, data]) => {
-                  const examples = (data.examples || []).slice(0, 5).join('; ');
+                  const examples = (data.examples || []).slice(0, 5).map(csvText).join('; ');
                   rows.push([
                       issue,
                       data.severity || '',
-                      data.examples?.length || 0,
+                      data.count ?? data.examples?.length ?? 0,
                       examples
                   ].map(escapeCSV));
               });
@@ -7516,7 +7517,7 @@
               const quickWins = summaryData.quickWins || [];
 
               quickWins.forEach((win, index) => {
-                  const examples = (win.examples || []).slice(0, 3).join('; ');
+                  const examples = (win.examples || []).slice(0, 3).map(csvText).join('; ');
                   rows.push([
                       index + 1,
                       win.issue || '',
@@ -7533,30 +7534,36 @@
           else if (type === 'summary') {
               filename = 'fixture.example_summary.csv';
               if (isComparison && compareSummaryData) {
+                  // Delta = compare minus origin, the direction the report shows on screen; a value
+                  // missing on either side gives an empty cell and no delta.
+                  const pair = (label, a, b) => [label, a ?? '', b ?? '', csvDelta(a, b)];
+                  // A score not measured on a side reads "not measured", never 0.
+                  const scorePair = (label, a, b) => [label, scoreCell(a), scoreCell(b), csvDelta(a, b)];
                   const rows = [
-                      ['Metric', originLabel, compareLabel, 'Delta'],
-                      ['Overall SEO Score', summaryData.overallScore || 0, compareSummaryData.overallScore || 0, (summaryData.overallScore || 0) - (compareSummaryData.overallScore || 0)],
-                      ['Total Issues', summaryData.totalIssues || 0, compareSummaryData.totalIssues || 0, (summaryData.totalIssues || 0) - (compareSummaryData.totalIssues || 0)],
-                      ['Critical Issues', summaryData.criticalCount || 0, compareSummaryData.criticalCount || 0, (summaryData.criticalCount || 0) - (compareSummaryData.criticalCount || 0)],
-                      ['High Issues', summaryData.highCount || 0, compareSummaryData.highCount || 0, (summaryData.highCount || 0) - (compareSummaryData.highCount || 0)],
-                      ['Medium Issues', summaryData.mediumCount || 0, compareSummaryData.mediumCount || 0, (summaryData.mediumCount || 0) - (compareSummaryData.mediumCount || 0)],
-                      ['Low Issues', summaryData.lowCount || 0, compareSummaryData.lowCount || 0, (summaryData.lowCount || 0) - (compareSummaryData.lowCount || 0)],
-                      ['Pass Rate (%)', summaryData.passRate || 0, compareSummaryData.passRate || 0, (summaryData.passRate || 0) - (compareSummaryData.passRate || 0)],
-                      ['Total Pages', pagesExportData.length, comparePagesExportData ? comparePagesExportData.length : 0, '']
+                      ['Metric', originLabel, compareLabel, 'Delta (' + compareLabel + ' minus ' + originLabel + ')'],
+                      scorePair('Overall score', summaryData.overallScore, compareSummaryData.overallScore),
+                      pair('Total Issues', summaryData.totalIssues, compareSummaryData.totalIssues),
+                      pair('Critical Issues', summaryData.criticalCount, compareSummaryData.criticalCount),
+                      pair('High Issues', summaryData.highCount, compareSummaryData.highCount),
+                      pair('Medium Issues', summaryData.mediumCount, compareSummaryData.mediumCount),
+                      pair('Low Issues', summaryData.lowCount, compareSummaryData.lowCount),
+                      pair('Pass Rate (%)', summaryData.passRate, compareSummaryData.passRate),
+                      ['Total Pages', pagesExportData.length, comparePagesExportData ? comparePagesExportData.length : '', '']
                   ];
                   if (summaryData.categoryScores) {
+                      const os = summaryData.categoryScores;
                       const cs = compareSummaryData.categoryScores || {};
-                      rows.push(['SEO Score', summaryData.categoryScores.seo || 0, cs.seo || 0, (summaryData.categoryScores.seo || 0) - (cs.seo || 0)]);
-                      rows.push(['Performance Score', summaryData.categoryScores.performance ?? 'not measured', cs.performance ?? 'not measured', summaryData.categoryScores.performance != null && cs.performance != null ? summaryData.categoryScores.performance - cs.performance : '']);
-                      rows.push(['Accessibility Score', summaryData.categoryScores.accessibility || 0, cs.accessibility || 0, (summaryData.categoryScores.accessibility || 0) - (cs.accessibility || 0)]);
-                      rows.push(['Security Score', summaryData.categoryScores.security || 0, cs.security || 0, (summaryData.categoryScores.security || 0) - (cs.security || 0)]);
-                      rows.push(['Technical Score', summaryData.categoryScores.technical || 0, cs.technical || 0, (summaryData.categoryScores.technical || 0) - (cs.technical || 0)]);
+                      rows.push(scorePair('SEO Score', os.seo, cs.seo));
+                      rows.push(scorePair('Performance Score', os.performance, cs.performance));
+                      rows.push(scorePair('Accessibility Score', os.accessibility, cs.accessibility));
+                      rows.push(scorePair('Security Score', os.security, cs.security));
+                      rows.push(scorePair('Technical Score', os.technical, cs.technical));
                   }
                   content = rows.map(row => row.map(escapeCSV).join(',')).join('\n');
               } else {
                   const rows = [
                       ['Metric', 'Value'],
-                      ['Overall SEO Score', summaryData.overallScore || 0],
+                      ['Overall score', scoreCell(summaryData.overallScore)],
                       ['Total Issues', summaryData.totalIssues || 0],
                       ['Critical Issues', summaryData.criticalCount || 0],
                       ['High Issues', summaryData.highCount || 0],
@@ -7566,11 +7573,9 @@
                       ['Total Pages', pagesExportData.length]
                   ];
                   if (summaryData.categoryScores) {
-                      rows.push(['SEO Score', summaryData.categoryScores.seo || 0]);
-                      rows.push(['Performance Score', summaryData.categoryScores.performance ?? 'not measured']);
-                      rows.push(['Accessibility Score', summaryData.categoryScores.accessibility || 0]);
-                      rows.push(['Security Score', summaryData.categoryScores.security || 0]);
-                      rows.push(['Technical Score', summaryData.categoryScores.technical || 0]);
+                      [['SEO Score', 'seo'], ['Performance Score', 'performance'], ['Accessibility Score', 'accessibility'], ['Security Score', 'security'], ['Technical Score', 'technical']].forEach(function(c) {
+                          rows.push([c[0], scoreCell(summaryData.categoryScores[c[1]])]);
+                      });
                   }
                   content = rows.map(row => row.map(escapeCSV).join(',')).join('\n');
               }
@@ -7592,9 +7597,9 @@
 
       // Copy score summary to clipboard
       function copyScoreSummary() {
-          var summary = {"criticalCount":0,"highCount":0,"mediumCount":0,"lowCount":0,"overallScore":0,"totalIssues":10,"passRate":0,"categoryScores":{},"quickWins":[]};
+          var summary = {"criticalCount":0,"highCount":0,"mediumCount":0,"lowCount":0,"overallScore":null,"totalIssues":10,"passRate":0,"categoryScores":{},"quickWins":[]};
           var text = 'Audit report: fixture.example\n' +
-              'Score: ' + (summary.overallScore || 0) + '/100\n' +
+              'Score: ' + (typeof summary.overallScore === 'number' ? summary.overallScore + '/100' : 'not measured') + '\n' +
               'Issues: ' + (summary.totalIssues || 0) + ' (' +
               (summary.criticalCount || 0) + ' critical, ' +
               (summary.highCount || 0) + ' high)\n' +
@@ -7614,15 +7619,15 @@
 
       // Export as Markdown
       function exportMarkdown() {
-          var summary = {"criticalCount":0,"highCount":0,"mediumCount":0,"lowCount":0,"overallScore":0,"totalIssues":10,"passRate":0,"categoryScores":{},"quickWins":[]};
+          var summary = {"criticalCount":0,"highCount":0,"mediumCount":0,"lowCount":0,"overallScore":null,"totalIssues":10,"passRate":0,"categoryScores":{},"quickWins":[]};
           var lines = [];
           lines.push('# Audit report - fixture.example');
           lines.push('');
           lines.push('Generated: ' + new Date().toLocaleString());
           lines.push('');
-          lines.push('## Score: ' + (summary.overallScore || 0) + '/100');
+          lines.push('## Score: ' + (typeof summary.overallScore === 'number' ? summary.overallScore + '/100' : 'not measured'));
           lines.push('');
-          if (summary.categoryScores) {
+          if (summary.categoryScores && Object.keys(summary.categoryScores).length > 0) {
               lines.push('### Category Scores');
               lines.push('| Category | Score |');
               lines.push('|----------|-------|');
@@ -7691,13 +7696,13 @@
 
           Object.entries(details).forEach(([issue, data]) => {
               const severity = data.severity || 'medium';
-              const affectedCount = data.examples?.length || 0;
+              const affectedCount = data.count ?? data.examples?.length ?? 0;
 
               // Apply filters
               if (!selectedSeverities.includes(severity)) return;
               if (affectedCount < minPages) return;
 
-              const examples = (data.examples || []).slice(0, 5).join('; ');
+              const examples = (data.examples || []).slice(0, 5).map(csvText).join('; ');
               rows.push([
                   issue,
                   severity,
@@ -7914,74 +7919,95 @@
           if (tableManager) tableManager.render();
       }
 
-      // Save to PDF function — expand all content and convert charts before printing
+      // The PDF holds these panels only, in this order (print CSS sets the order and hides the rest).
+      const PDF_PANELS = ['executive-summary', 'performance', 'charts', 'content-insights'];
       let _printState = null;
 
       function _prepareForPrint() {
           if (_printState) return; // prevent double-preparation
-          _printState = { collapsed: [], hiddenExamples: [], tableRows: [], paginationEls: [], canvasImages: [], details: [] };
+          _printState = { collapsed: [], hiddenExamples: [], tableRows: [], paginationEls: [], canvasImages: [], details: [], breaks: [] };
 
-          // Add PDF mode class for dedicated styling
           document.body.classList.add('pdf-mode');
 
-          // 0. Unfold every section first: charts in a folded section have no size until shown.
-          document.querySelectorAll('details:not([open])').forEach(el => {
-              _printState.details.push(el);
-              el.setAttribute('open', '');
+          var keptPanels = Array.from(document.querySelectorAll('.report-panel'))
+              .filter(function(panel) { return PDF_PANELS.indexOf(panel.dataset.panel) !== -1; })
+              .sort(function(a, b) { return PDF_PANELS.indexOf(a.dataset.panel) - PDF_PANELS.indexOf(b.dataset.panel); });
+
+          // Break before every kept panel but the first, so page 1 is never empty.
+          keptPanels.slice(1).forEach(function(panel) {
+              panel.classList.add('pdf-page-break');
+              _printState.breaks.push(panel);
           });
-          if (window.Chart && Chart.instances) {
-              Object.values(Chart.instances).forEach(function(c) {
-                  try { c.resize(); c.update('none'); } catch (e) { /* ignore */ }
+
+          // Unfold kept panels first: charts in a folded section have no size until shown.
+          keptPanels.forEach(function(panel) {
+              [panel].concat(Array.from(panel.querySelectorAll('details'))).forEach(function(el) {
+                  if (el.tagName !== 'DETAILS' || el.open) return;
+                  _printState.details.push(el);
+                  el.setAttribute('open', '');
               });
+          });
+
+          // Charts are drawn for the dark screen theme: redraw their text and grid dark-on-white for paper.
+          if (typeof Chart !== 'undefined' && Chart.defaults) {
+              _printState.chartDefaults = { color: Chart.defaults.color, borderColor: Chart.defaults.borderColor };
+              Chart.defaults.color = '#333333';
+              Chart.defaults.borderColor = '#DDDDDD';
           }
 
-          // 1. Convert all canvas charts to static images (canvas is blank in PDF)
-          document.querySelectorAll('.chart-container canvas, .chart-card canvas').forEach(canvas => {
-              try {
-                  var img = document.createElement('img');
-                  img.src = canvas.toDataURL('image/png', 1.0);
-                  img.style.width = '100%';
-                  img.style.height = 'auto';
-                  img.style.maxHeight = canvas.style.height || '300px';
-                  img.className = 'pdf-chart-img';
-                  canvas.style.display = 'none';
-                  canvas.parentNode.insertBefore(img, canvas.nextSibling);
-                  _printState.canvasImages.push({ canvas: canvas, img: img });
-              } catch (e) {
-                  // Canvas tainted or unavailable — skip silently
-              }
+          // Canvas is blank in a PDF: print each chart as an image; a canvas Chart.js never drew on is left out.
+          keptPanels.forEach(function(panel) {
+              panel.querySelectorAll('canvas').forEach(function(canvas) {
+                  var chart = typeof Chart !== 'undefined' ? Chart.getChart(canvas) : null;
+                  if (!chart) return;
+                  try { chart.resize(); chart.update('none'); } catch (e) { /* ignore */ }
+                  if (!canvas.width || !canvas.height) return;
+                  try {
+                      var img = document.createElement('img');
+                      img.src = chart.toBase64Image('image/png', 1.0);
+                      img.style.width = '100%';
+                      img.style.height = 'auto';
+                      img.style.maxHeight = canvas.style.height || '300px';
+                      img.className = 'pdf-chart-img';
+                      canvas.style.display = 'none';
+                      canvas.parentNode.insertBefore(img, canvas.nextSibling);
+                      _printState.canvasImages.push({ canvas: canvas, img: img });
+                  } catch (e) {
+                      // Canvas tainted or unavailable — skip silently
+                  }
+              });
           });
 
           // 2. Expand all collapsed sections
-          document.querySelectorAll('.section-content.collapsed').forEach(el => {
+          keptPanels.forEach(p => p.querySelectorAll('.section-content.collapsed').forEach(el => {
               _printState.collapsed.push({ el: el, type: 'content' });
               el.classList.remove('collapsed');
               el.style.maxHeight = 'none';
-          });
-          document.querySelectorAll('.section-toggle.collapsed').forEach(el => {
+          }));
+          keptPanels.forEach(p => p.querySelectorAll('.section-toggle.collapsed').forEach(el => {
               el.classList.remove('collapsed');
               _printState.collapsed.push({ el: el, type: 'toggle' });
-          });
+          }));
 
           // 3. Show all hidden issue examples
-          document.querySelectorAll('[id^="issue-more-"]').forEach(el => {
+          keptPanels.forEach(p => p.querySelectorAll('[id^="issue-more-"]').forEach(el => {
               if (el.style.display === 'none' || !el.style.display) {
                   _printState.hiddenExamples.push({ el: el, prev: el.style.display });
                   el.style.display = 'block';
               }
-          });
+          }));
 
           // 4. Show all table rows (remove pagination)
-          document.querySelectorAll('tr[style*="display: none"], tr[style*="display:none"]').forEach(el => {
+          keptPanels.forEach(p => p.querySelectorAll('tr[style*="display: none"], tr[style*="display:none"]').forEach(el => {
               _printState.tableRows.push({ el: el, prev: el.style.display });
               el.style.display = '';
-          });
+          }));
 
           // 5. Hide pagination controls, "show more" buttons, and interactive elements
-          document.querySelectorAll('.issue-toggle-btn, .pagination-controls, .table-pagination, .show-more-btn').forEach(el => {
+          keptPanels.forEach(p => p.querySelectorAll('.issue-toggle-btn, .pagination-controls, .table-pagination, .show-more-btn').forEach(el => {
               _printState.paginationEls.push({ el: el, prev: el.style.display });
               el.style.display = 'none';
-          });
+          }));
 
           // 7. Set print date
           var footer = document.querySelector('footer');
@@ -7995,6 +8021,15 @@
 
           // Remove PDF mode class
           document.body.classList.remove('pdf-mode');
+
+          if (_printState.chartDefaults && typeof Chart !== 'undefined') {
+              Chart.defaults.color = _printState.chartDefaults.color;
+              Chart.defaults.borderColor = _printState.chartDefaults.borderColor;
+              _printState.canvasImages.forEach(function(item) {
+                  var chart = Chart.getChart(item.canvas);
+                  if (chart) { try { chart.update('none'); } catch (e) { /* ignore */ } }
+              });
+          }
 
           // Restore canvas charts and remove static images
           _printState.canvasImages.forEach(function(item) {
@@ -8032,13 +8067,23 @@
               el.removeAttribute('open');
           });
 
+          _printState.breaks.forEach(function(panel) {
+              panel.classList.remove('pdf-page-break');
+          });
+
           _printState = null;
       }
 
       window.addEventListener('beforeprint', _prepareForPrint);
       window.addEventListener('afterprint', _restoreAfterPrint);
 
+      // Report PDF: the print report next to this file (summary, performance, charts, insights on
+      // A4), opened in a new tab with its print dialog. Without one (a comparison), this page prints.
       function saveToPDF() {
+          if (window.PRINT_REPORT) {
+              window.open(window.PRINT_REPORT + '#print', '_blank', 'noopener');
+              return;
+          }
           _prepareForPrint();
           // Wait for chart images to render before triggering print
           setTimeout(function() {
@@ -8254,9 +8299,9 @@
                       }
                       break;
                   case 'p':
-                      // Toggle print view
+                      // Report PDF (the print report)
                       if (!e.ctrlKey && !e.metaKey) {
-                          window.print();
+                          saveToPDF();
                       }
                       break;
                   case '1': case '2': case '3': case '4': case '5': case '6': case '7': case '8': case '9':

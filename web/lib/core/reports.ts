@@ -12,6 +12,8 @@ export const REPORT_KINDS = {
   html: 'report_html',
   md: 'report_md',
   pdf: 'report_pdf',
+  print_html: 'report_print_html',
+  print_pdf: 'report_print_pdf',
   verified_md: 'report_verified_md',
   verified_pdf: 'report_verified_pdf',
   content_research_md: 'content_research_md',
@@ -57,9 +59,14 @@ export async function reportTokenTarget(
 /** Kinds a report link never serves: raw run data and gate evidence stay behind the API. */
 const NOT_SERVED = new Set(['raw_archive', 'gate_evidence', 'model', 'other']);
 
+/** Is this kind of file ever served by a report link? Raw run data and gate evidence never are. */
+export function kindServedByReportLink(kind: string): boolean {
+  return !NOT_SERVED.has(kind);
+}
+
 /** May a report link serve this file now? Not a hidden kind, not past its expiry. */
 export function servedByReportLink(art: { kind: string; expiresAt: Date | null }, nowMs = Date.now()): boolean {
-  return !NOT_SERVED.has(art.kind) && (!art.expiresAt || art.expiresAt.getTime() > nowMs);
+  return kindServedByReportLink(art.kind) && (!art.expiresAt || art.expiresAt.getTime() > nowMs);
 }
 
 /** Report tokens are made only after checking the caller (§7). */
@@ -147,11 +154,32 @@ const TYPES: Record<string, string> = {
 export const contentTypeFor = (key: string) =>
   TYPES[key.split('.').pop()?.toLowerCase() ?? ''] ?? 'application/octet-stream';
 
-/** Headers every report/file response carries (§7): sandbox, no referrer, no sniffing. */
+/**
+ * Headers every report/file response carries (§7): sandbox, no referrer, no sniffing.
+ * The sandbox allows downloads and modals so the report's exports and print-to-PDF work; never `allow-same-origin`.
+ */
 export const REPORT_HEADERS = {
-  'Content-Security-Policy': 'sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox',
+  'Content-Security-Policy':
+    'sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals',
   'Referrer-Policy': 'no-referrer',
   'X-Content-Type-Options': 'nosniff',
   'X-Robots-Tag': 'noindex',
   'Cache-Control': 'private, max-age=300',
 } as const;
+
+/**
+ * The HTML a run stored before the print report shipped prints the dashboard: its Report PDF button
+ * calls a global `saveToPDF()` that prints the page, and its `p` key calls `window.print()`; neither
+ * reads `window.PRINT_REPORT`. Once a print report was rebuilt for the audit, the stored HTML served
+ * is given a script that points both at it, as a current report's Report PDF does (opens it with its
+ * print dialog). Browser printing (Ctrl+P) still prints the page. Appended at the end: a script
+ * before the doctype would put the page in quirks mode, and it must run after the page's own script.
+ */
+export function linkPrintReport(html: string, hasPrintReport: boolean): string {
+  if (!hasPrintReport || html.includes('window.PRINT_REPORT')) return html;
+  return `${html}\n${PRINT_REPORT_LINK}\n`;
+}
+
+const PRINT_REPORT_LINK =
+  '<script>(function(){var f="audit-report.print.html";window.PRINT_REPORT=f;' +
+  'function o(){window.open(f+"#print","_blank","noopener")}window.saveToPDF=o;window.print=o;})();</script>';

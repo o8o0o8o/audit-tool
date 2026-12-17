@@ -5,9 +5,19 @@
 
 import { parse, type HTMLElement } from 'node-html-parser';
 import { SEVERITY, THRESHOLDS } from '../constants';
-import { fetchWithTimeout, readResponseTextCapped } from '../utils';
-import { fetchTextViaBrowser } from '../crawler/browser-fetch';
-import { describeBlockedResponse, fetchWithRetryAfter } from '../utils/blocked-fetch';
+import { readResponseTextCapped } from '../utils';
+import { fetchTextViaBrowser, type BrowserFetchResult } from '../crawler/browser-fetch';
+import {
+  describeBlockedResponse,
+  fetchWithRetryAfter,
+  isBlockedResponse,
+  mentionsChallenge,
+} from '../utils/blocked-fetch';
+import {
+  isSiteSideSitemapFailure,
+  type SitemapReadFailure,
+  type SitemapReadFailureReason,
+} from '../utils/sitemap-facts';
 import { isFetchAllowed } from '../../validators';
 import type { SitemapImage, SitemapMediaTargets, SitemapNews, SitemapVideo } from '../types';
 
@@ -55,30 +65,159 @@ function resolveSitemapUrl(raw: string, referencedFrom: string): ResolvedSitemap
   }
 }
 
+/** How a sitemap fetch went: the text when it was read, else why not (see `SitemapReadFailureReason`). */
+export interface SitemapFetchOutcome {
+  status: number | null;
+  text: string;
+  /** Set when the sitemap could not be read for a reason that is not a fault of the file itself. */
+  failure?: { reason: SitemapReadFailureReason; status?: number };
+}
+
+/** Injected in tests; the defaults are the network fetch and the real-browser fallback. */
+export interface SitemapFetchDeps {
+  /** One request; `signal` aborts it, its body included, after `timeoutMs`. */
+  fetchPlain?: (url: string, init: { signal: AbortSignal; timeoutMs: number }) => Promise<Response>;
+  fetchBrowser?: (url: string, maxBytes: number) => Promise<BrowserFetchResult>;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+  /** First and longer retry timeouts; default `FETCH_TIMEOUT`, `SITEMAP_RETRY_TIMEOUT`. */
+  timeoutsMs?: [number, number];
+}
+
 /**
- * Fetch a sitemap document, transparently falling back to a real browser when the
- * plain fetch is blocked by bot protection (a non-2xx status or an HTML challenge
- * body in place of XML). Returns the best text obtained; the caller validates it.
+ * Limits on reading one run's sitemaps, shared by every fetch of `parseSitemaps`: a total time
+ * budget (sitemaps not started before it runs out are counted as not read), and per host the
+ * sitemaps whose plain fetch timed out — after two, that host gets one short plain try and no
+ * long retry — and those whose browser load timed out — after two, no browser either (a
+ * bot-protected site still gets the browser while only plain fetches time out).
  */
-async function fetchSitemapText(url: string): Promise<{ status: number; text: string }> {
-  const response = await fetchWithRetryAfter(() => fetchWithTimeout(url, THRESHOLDS.FETCH_TIMEOUT), {
-    onRetry: (attempt, waitMs) =>
-      console.warn(`Sitemap ${url} returned HTTP 429 — retry ${attempt} in ${Math.round(waitMs / 1000)}s`),
-  });
-  const text = await readResponseTextCapped(response, THRESHOLDS.MAX_SITEMAP_FETCH);
-  if (!response.ok) {
-    console.warn(`Sitemap fetch: ${describeBlockedResponse(response.status, response.headers, text, url)}`);
+export interface SitemapReadBudget {
+  deadline: number;
+  timeoutsByHost: Map<string, number>;
+  browserTimeoutsByHost?: Map<string, number>;
+}
+
+/** Sitemaps of a host that timed out before its further sitemaps get only one short try. */
+const HOST_TIMEOUTS_BEFORE_SHORT_TRY = 2;
+
+/** Gateway errors a CDN gives while the origin is still building a large sitemap: worth one longer try. */
+const RETRYABLE_STATUSES = new Set([502, 503, 504]);
+
+/** An aborted fetch (our timeout) as opposed to a network failure. */
+function isTimeoutError(error: unknown): boolean {
+  const name = (error as { name?: string } | null)?.name;
+  return name === 'AbortError' || name === 'TimeoutError';
+}
+
+const defaultFetchPlain: NonNullable<SitemapFetchDeps['fetchPlain']> = (url, { signal }) => fetch(url, { signal });
+
+/** One request whose timeout covers the body too (`fetchWithTimeout` stops timing at the headers). */
+async function fetchTimed(
+  fetchPlain: NonNullable<SitemapFetchDeps['fetchPlain']>,
+  url: string,
+  timeoutMs: number,
+): Promise<{ status: number; headers: Headers; text: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetchPlain(url, { signal: controller.signal, timeoutMs });
+    const text = await readResponseTextCapped(response, THRESHOLDS.MAX_SITEMAP_FETCH);
+    if (controller.signal.aborted) throw Object.assign(new Error('This operation was aborted'), { name: 'AbortError' });
+    return { status: response.status, headers: response.headers, text };
+  } finally {
+    clearTimeout(timer);
   }
-  if (response.ok && looksLikeSitemap(text)) {
-    return { status: response.status, text };
+}
+
+function hostOfUrl(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
   }
-  // Plain fetch blocked or returned a non-sitemap body — a real browser can clear
-  // a JS bot-protection challenge and reach the actual XML.
-  const viaBrowser = await fetchTextViaBrowser(url, THRESHOLDS.MAX_SITEMAP_FETCH).catch(() => null);
-  if (viaBrowser && looksLikeSitemap(viaBrowser.text)) {
-    return viaBrowser;
+}
+
+/**
+ * Fetch a sitemap document. A fetch that times out, fails on the network or gets a gateway error
+ * (502/503/504, not a bot challenge) is tried once more with a longer timeout; when the plain
+ * fetch is still not sitemap XML (bot protection, a challenge page, no answer) a real browser
+ * tries it. Returns the best text obtained and, when it is not sitemap XML, why: our timeout, a
+ * network error, a refused request (never evidence against the site) or a 5xx. Any other answer
+ * (404, an HTML page) is the file's own problem and has no `failure`.
+ */
+export async function fetchSitemapText(
+  url: string,
+  deps: SitemapFetchDeps = {},
+  budget?: SitemapReadBudget,
+): Promise<SitemapFetchOutcome> {
+  const fetchPlain = deps.fetchPlain ?? defaultFetchPlain;
+  const fetchBrowser = deps.fetchBrowser ?? fetchTextViaBrowser;
+  const host = hostOfUrl(url);
+  // A host whose sitemaps keep timing out gets one short plain try, and no browser once the
+  // browser timed out there too.
+  const shortTry = (budget?.timeoutsByHost.get(host) ?? 0) >= HOST_TIMEOUTS_BEFORE_SHORT_TRY;
+  const skipBrowser = (budget?.browserTimeoutsByHost?.get(host) ?? 0) >= HOST_TIMEOUTS_BEFORE_SHORT_TRY;
+  let status: number | null = null;
+  let headers: Headers | null = null;
+  let text = '';
+  let thrown: unknown;
+  const [first, longer] = deps.timeoutsMs ?? [THRESHOLDS.FETCH_TIMEOUT, THRESHOLDS.SITEMAP_RETRY_TIMEOUT];
+  const timeouts = shortTry ? [first] : [first, longer];
+  for (const [attempt, timeout] of timeouts.entries()) {
+    const next = attempt + 1 < timeouts.length ? ' — trying again' : '';
+    try {
+      const response = await fetchWithRetryAfter(() => fetchTimed(fetchPlain, url, timeout), {
+        sleep: deps.sleep,
+        onRetry: (n, waitMs) =>
+          console.warn(`Sitemap ${url} returned HTTP 429 — retry ${n} in ${Math.round(waitMs / 1000)}s`),
+      });
+      status = response.status;
+      headers = response.headers;
+      text = response.text;
+      thrown = undefined;
+      const gatewayError = RETRYABLE_STATUSES.has(status) && !isBlockedResponse(status, headers, text);
+      if (!gatewayError) break;
+      console.warn(`Sitemap fetch ${url} got HTTP ${status}${next}`);
+    } catch (error: unknown) {
+      thrown = error;
+      const what = isTimeoutError(error) ? `timed out after ${timeout / 1000}s` : `failed: ${(error as Error).message}`;
+      console.warn(`Sitemap fetch ${url} ${what}${next}`);
+    }
   }
-  return { status: response.status, text };
+  const ok = status !== null && status >= 200 && status < 300;
+  if (ok && looksLikeSitemap(text)) return { status, text };
+  if (status !== null && !ok) {
+    console.warn(`Sitemap fetch: ${describeBlockedResponse(status, headers, text, url)}`);
+  }
+  // Plain fetch blocked, unanswered or not a sitemap — a real browser can clear a JS
+  // bot-protection challenge and reach the actual XML.
+  const viaBrowser = skipBrowser
+    ? null
+    : await fetchBrowser(url, THRESHOLDS.MAX_SITEMAP_FETCH).catch((error: unknown) => {
+        if (budget && isTimeoutError(error)) {
+          budget.browserTimeoutsByHost ??= new Map();
+          budget.browserTimeoutsByHost.set(host, (budget.browserTimeoutsByHost.get(host) ?? 0) + 1);
+        }
+        return null;
+      });
+  if (viaBrowser && looksLikeSitemap(viaBrowser.text)) return viaBrowser;
+  if (status === null && viaBrowser) {
+    // The plain fetch never got an answer; judge by the browser's.
+    status = viaBrowser.status;
+    headers = null;
+    text = viaBrowser.text;
+  }
+  if (isTimeoutError(thrown) && budget) budget.timeoutsByHost.set(host, (budget.timeoutsByHost.get(host) ?? 0) + 1);
+  if (status === null) {
+    const timedOut = isTimeoutError(thrown);
+    return { status, text, failure: { reason: timedOut ? 'timeout' : 'network' } };
+  }
+  // A challenge page in place of the XML is a refusal whatever its status.
+  if (isBlockedResponse(status, headers, text) || mentionsChallenge(text)) {
+    return { status, text, failure: { reason: 'blocked', status } };
+  }
+  if (status >= 500) return { status, text, failure: { reason: 'server-error', status } };
+  return { status, text };
 }
 
 /** Direct children of `el` whose tag name is `name` (case-insensitive). CSS
@@ -249,6 +388,56 @@ class SitemapExtensionCollector {
   }
 }
 
+/** The path of a sitemap URL, or null when it is not a URL. */
+function pathOf(url: string): string | null {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Pages whose path can end either way: not the homepage (its path is always "/") and not a file
+ * (`/feed.xml`, `/guide.pdf` never take a slash).
+ */
+function slashMatters(url: string): boolean {
+  const path = pathOf(url);
+  return path !== null && path !== '/' && !/\.[a-z0-9]{1,5}$/i.test(path);
+}
+
+const TRAILING_SLASH_EXAMPLES = 5;
+
+/**
+ * One LOW finding when a sitemap lists pages both with and without a trailing slash. It names the
+ * URLs of the less common form, which are the ones to change.
+ */
+export function trailingSlashFinding(
+  withSlash: string[],
+  withoutSlash: string[],
+  sitemapUrl: string,
+): { message: string; detail: string; severity: string } | null {
+  const slash = withSlash.filter(slashMatters);
+  const noSlash = withoutSlash.filter(slashMatters);
+  if (slash.length === 0 || noSlash.length === 0) return null;
+  const [odd, oddForm, usualForm, usualCount] =
+    slash.length <= noSlash.length
+      ? [slash, 'with', 'without', noSlash.length]
+      : [noSlash, 'without', 'with', slash.length];
+  const shown = odd
+    .slice(0, TRAILING_SLASH_EXAMPLES)
+    .map((u) => `<li><a href="${escapeExample(u)}">${escapeExample(u)}</a></li>`)
+    .join('');
+  const more = odd.length > TRAILING_SLASH_EXAMPLES ? ` (showing ${TRAILING_SLASH_EXAMPLES} of ${odd.length})` : '';
+  return {
+    message: 'Trailing slash inconsistencies in sitemap',
+    detail:
+      `${sitemapUrl} lists ${usualCount} page(s) ${usualForm} a trailing slash and ${odd.length} ${oddForm} one${more}. ` +
+      `Use one form for every page:<ul>${shown}</ul>`,
+    severity: SEVERITY.LOW,
+  };
+}
+
 interface SitemapEntry {
   total: number;
   totalUnique: number;
@@ -274,6 +463,8 @@ interface SitemapParserResult {
   urls: Record<string, SitemapParsedUrl>;
   total: number;
   errors: Array<{ message: string; detail: string; severity: string }>;
+  /** Sitemaps that could not be read (timeout, network, refused, 5xx): the URL list is incomplete. */
+  unread: SitemapReadFailure[];
   /** Media URLs per page for the main-audit load probe; never persisted. */
   media?: Record<string, SitemapMediaTargets>;
 }
@@ -285,17 +476,36 @@ class SitemapParser {
    * @param {string[]} sitemapUrls - Array of sitemap URLs from robots.txt
    * @returns {Promise<object>} Parsed sitemap data and any errors found
    */
-  static async parseSitemaps(origin: string, sitemapUrls: string[]) {
+  static async parseSitemaps(origin: string, sitemapUrls: string[], deps: SitemapFetchDeps = {}) {
     const result: SitemapParserResult = {
       sitemaps: {}, // Per-sitemap data
       urls: {}, // All URLs combined
       total: 0, // Total URL count
       errors: [], // Array of { message, detail, severity }
+      unread: [],
       media: {},
+    };
+    // A sitemap we could not read: recorded so the run knows its URL list is incomplete. Only a
+    // 5xx is the site's fault and also becomes a finding (by the caller's own wording).
+    const markUnread = (url: string, failure: NonNullable<SitemapFetchOutcome['failure']>) => {
+      result.unread.push({ url, reason: failure.reason, ...(failure.status ? { status: failure.status } : {}) });
+      console.log(`  Sitemap not read: ${url} (${failure.reason}${failure.status ? ` HTTP ${failure.status}` : ''})`);
     };
 
     console.log('Analyzing sitemaps...');
     const originHost = hostOf(origin);
+    const now = deps.now ?? Date.now;
+    const budget: SitemapReadBudget = {
+      deadline: now() + THRESHOLDS.SITEMAP_READ_BUDGET_MS,
+      timeoutsByHost: new Map(),
+      browserTimeoutsByHost: new Map(),
+    };
+    // Past the time budget the remaining sitemaps are not fetched, only counted as not read.
+    const outOfTime = (url: string) => {
+      if (now() < budget.deadline) return false;
+      markUnread(url, { reason: 'time-budget' });
+      return true;
+    };
 
     for (const sitemapUrl of sitemapUrls) {
       try {
@@ -310,17 +520,20 @@ class SitemapParser {
           });
           continue;
         }
+        if (outOfTime(sitemapUrl)) continue;
         console.log(`Fetching sitemap: ${sitemapUrl}`);
 
-        const { status: sitemapStatus, text: sitemap } = await fetchSitemapText(sitemapUrl);
+        const fetched = await fetchSitemapText(sitemapUrl, deps, budget);
+        const { status: sitemapStatus, text: sitemap } = fetched;
 
-        // If the response is neither valid sitemap XML after the browser fallback,
-        // surface a clear error instead of silently reporting "0 nested sitemaps".
+        // Not sitemap XML even after the retry and the browser fallback. A timeout, a network
+        // error or a refused request is ours, not the site's: recorded, no finding. A 404, an
+        // HTML page or a 5xx is a real problem with the file.
         if (!looksLikeSitemap(sitemap)) {
+          if (fetched.failure) markUnread(sitemapUrl, fetched.failure);
+          if (fetched.failure && !isSiteSideSitemapFailure(fetched.failure.reason)) continue;
           const message = `Failed to fetch a valid sitemap from ${sitemapUrl}`;
-          const detail =
-            `Server returned HTTP ${sitemapStatus} and the body is not sitemap XML ` +
-            `(likely a bot-protection challenge page or a non-XML response); the browser fallback also could not reach it.`;
+          const detail = `Server returned HTTP ${sitemapStatus} and the body is not sitemap XML.`;
           console.log(`${message}: ${detail}`);
           result.errors.push({ message, detail, severity: SEVERITY.HIGH });
           continue;
@@ -396,15 +609,19 @@ class SitemapParser {
                 continue;
               }
 
+              if (outOfTime(sitemapPage)) continue;
               console.log(`  Fetching nested sitemap: ${sitemapPage}`);
 
-              const { status: nestedStatus, text: sitemapPageText } = await fetchSitemapText(sitemapPage);
+              const nestedFetch = await fetchSitemapText(sitemapPage, deps, budget);
+              const { status: nestedStatus, text: sitemapPageText } = nestedFetch;
 
               if (!looksLikeSitemap(sitemapPageText)) {
+                if (nestedFetch.failure) markUnread(sitemapPage, nestedFetch.failure);
+                if (nestedFetch.failure && !isSiteSideSitemapFailure(nestedFetch.failure.reason)) continue;
                 console.log(`  Error: HTTP ${nestedStatus} / non-sitemap body for nested sitemap ${sitemapPage}`);
                 result.errors.push({
                   message: `Failed to fetch nested sitemap`,
-                  detail: `HTTP ${nestedStatus} for ${sitemapPage} and the body is not sitemap XML (bot-protection challenge or non-XML response; browser fallback also failed)`,
+                  detail: `HTTP ${nestedStatus} for ${sitemapPage} and the body is not sitemap XML`,
                   severity: SEVERITY.MEDIUM,
                 });
                 continue;
@@ -416,28 +633,21 @@ class SitemapParser {
               console.log(`  Processing ${nestedUrls.length} URLs from nested sitemap`);
               this.processSitemap(nestedUrls, origin, sitemapPage, result);
             } catch (nestedError: unknown) {
+              // An exception in the audit's own processing says nothing about the site: recorded
+              // as not read, no finding. Continue with the remaining sitemaps.
               const nestedSitemapUrl = sitemap.querySelector('loc')?.innerText?.trim() ?? 'unknown';
               const nestedErr = nestedError as Error;
-              const errorMessage = `Error processing nested sitemap ${nestedSitemapUrl}: ${nestedErr.name} ${nestedErr.message}`;
-              console.log(`  ${errorMessage}`);
-              result.errors.push({
-                message: `Failed to process nested sitemap`,
-                detail: errorMessage,
-                severity: SEVERITY.MEDIUM,
-              });
-              // Continue processing remaining sitemaps
+              console.log(
+                `  Error processing nested sitemap ${nestedSitemapUrl}: ${nestedErr.name} ${nestedErr.message}`,
+              );
+              markUnread(nestedSitemapUrl, { reason: isTimeoutError(nestedError) ? 'timeout' : 'error' });
             }
           }
         }
       } catch (error: unknown) {
         const err = error as Error;
-        const message = `Error during processing sitemap ${sitemapUrl} ${err.name} ${err.message} ${err.cause ?? ''}`;
-        result.errors.push({
-          message,
-          detail: '',
-          severity: SEVERITY.HIGH,
-        });
-        console.log(message);
+        console.log(`Error during processing sitemap ${sitemapUrl} ${err.name} ${err.message} ${err.cause ?? ''}`);
+        markUnread(sitemapUrl, { reason: isTimeoutError(error) ? 'timeout' : 'error' });
       }
     }
 
@@ -627,13 +837,8 @@ class SitemapParser {
       }
     }
 
-    if (withTrailingSlash.length && withoutTrailingSlash.length) {
-      result.errors.push({
-        message: `Trailing slash inconsistencies in sitemap ${currentSitemap}: withTrailingSlash = ${withTrailingSlash.length}, withoutTrailingLSlash = ${withoutTrailingSlash.length}`,
-        detail: '',
-        severity: SEVERITY.MEDIUM,
-      });
-    }
+    const finding = trailingSlashFinding(withTrailingSlash, withoutTrailingSlash, currentSitemap);
+    if (finding) result.errors.push(finding);
 
     // Check for trailing-slash duplicate pairs (e.g. /foo and /foo/ both present)
     const slashPairs: Array<{ withSlash: string; withoutSlash: string }> = [];

@@ -9,6 +9,10 @@ import { cssJsBlockedIssue } from '../parsers/robots-parser';
 import { promises as fsPromises } from 'fs';
 import * as path from 'path';
 import { SEVERITY, CRAWL_SETTINGS } from '../constants';
+import { isNoindex } from '../analyzers/site-wide/crawl-graph-checks';
+import { isSitemapIncomplete } from '../utils/sitemap-facts';
+import { isBlockedResponse } from '../utils/blocked-fetch';
+import { isBlockedErrorKey } from '../model/scan-quality';
 import { escapeHtml } from '../reports/html-utils';
 import { loadConfig } from '../config-loader';
 import { populateIncomingLinksCount } from '../crawler/page-data-builder';
@@ -22,7 +26,7 @@ import type {
   SiteTextFilesData,
   FindingKind,
 } from '../types';
-import { SiteTextFilesAnalyzer } from '../analyzers/seo/site-text-files-analyzer';
+import { SiteTextFilesAnalyzer, firstAdNetworkPage } from '../analyzers/seo/site-text-files-analyzer';
 import { evenSample, selectLeadPages, type HomeLink } from '../leads/page-selector';
 import type { LeadScanInfo } from '../leads/types';
 import { keepSinglePageSitemapEntries, MULTI_PAGE_VALIDATORS, type SinglePageInfo } from './single-page';
@@ -46,6 +50,8 @@ interface AnalyzeContext {
       isMultiLang?: boolean;
       incomingLinks?: Record<string, string[]>;
       urlsLeftUnloaded?: number;
+      /** URLs found through links (`collectedURLs`); a checkpoint keeps those not loaded yet. */
+      linkFrontier?: Set<string> | string[];
       crawlFinished?: boolean;
       crawlAborted?: { reason: string };
     };
@@ -58,6 +64,8 @@ interface AnalyzeContext {
     }>;
     capturePSIForSampled?: () => Promise<{ attempted: number; succeeded: number }>;
     getSampledUrls?: () => string[];
+    /** Lead scans: page loads started so far, and how many the budget still allows. */
+    readonly navigations?: { crawl: number; remaining: number };
     finalizeIncomingLinks: (results: unknown, incomingLinksTracking: Map<string, Set<string>>) => void;
   };
   incomingLinksTracking: Map<string, Set<string>>;
@@ -99,6 +107,8 @@ interface PageDataForValidation {
   dnsData?: unknown;
   externalLinkVerification?: unknown;
   truncatedPaginationSeries?: Record<string, number>;
+  /** Crawl errors by status key (`429`, `challenge-503`, …) → URLs. */
+  byError?: Record<string, unknown>;
 }
 
 type SaveErrorFn = (
@@ -173,7 +183,7 @@ import { ContentGapAnalyzer } from '../analyzers/site-wide/content-gap-analyzer'
 import { LinkingOpportunityAnalyzer } from '../analyzers/site-wide/linking-opportunity-analyzer';
 import { DNSIPv6Analyzer } from '../analyzers/performance/dns-ipv6-analyzer';
 import { normalizeUrlForComparison } from '../utils';
-import { discoveryPassUrls, recordUrlsLeft } from '../crawler/page-cap';
+import { discoveryPassUrls, recordUrlsLeft, seedLinkFrontier } from '../crawler/page-cap';
 import { isMaskedUrl } from '../crawler/crawler-engine';
 import { pageStatus } from '../utils/page-status';
 
@@ -208,6 +218,82 @@ export function localeSwitcherLanguages(urls: string[]): string[] {
     }
   }
   return [...langs];
+}
+
+/**
+ * Sitemap URLs by crawl outcome: 3xx, 4xx, 5xx, not crawled, and `blocked` — refused by the site
+ * (401/403/429/999 or a bot challenge, `isBlockedStatus` / `isBlockedErrorKey`). A refused
+ * request says nothing about the page, so `blocked` is never reported as broken.
+ */
+export function bucketSitemapStatuses(
+  pages: Record<string, PageInfo>,
+  sitemapUrls: string[],
+  byError: Record<string, unknown> = {},
+) {
+  const refused = new Set<string>();
+  for (const [key, urls] of Object.entries(byError)) {
+    if (isBlockedErrorKey(key) && Array.isArray(urls)) for (const u of urls) refused.add(String(u));
+  }
+  const buckets = {
+    redirect: [] as string[], // 3xx
+    notFound: [] as string[], // 4xx the site meant (404, 410, …)
+    serverError: [] as string[], // 5xx
+    notCrawled: [] as string[], // never made it into pageData.pages or no status
+    blocked: [] as string[], // refused by the site: could not be checked
+  };
+  for (const url of sitemapUrls) {
+    const status = pageStatus(pages[url]);
+    if (refused.has(url) || isBlockedResponse(typeof status === 'number' ? status : null)) {
+      buckets.blocked.push(url);
+      continue;
+    }
+    if (!status || typeof status !== 'number') {
+      buckets.notCrawled.push(url);
+      continue;
+    }
+    if (status >= 200 && status < 300) continue;
+    if (status >= 300 && status < 400) buckets.redirect.push(url);
+    else if (status >= 400 && status < 500) buckets.notFound.push(url);
+    else if (status >= 500) buckets.serverError.push(url);
+  }
+  return buckets;
+}
+
+/**
+ * The "not in sitemap" and orphan claims an unread sitemap held back, for the run notice. Orphans
+ * count only when the crawl is not partial for another reason (page cap, quick scan, lost
+ * frontier): those would have been held back anyway.
+ */
+export function countHeldBackClaims(
+  pages: Record<string, PageInfo>,
+  sitemapMembership: Record<string, unknown>,
+  orphansFound: number,
+  options: { singlePage?: boolean; partialOtherwise?: boolean },
+): { notInSitemap: number; orphans: number } {
+  return {
+    notInSitemap: options.singlePage ? 0 : pagesMissingFromSitemap(pages, sitemapMembership).length,
+    orphans: options.partialOtherwise ? 0 : orphansFound,
+  };
+}
+
+/**
+ * Discovered 200 HTML pages the sitemap does not list. A noindex page is meant to stay out of the
+ * sitemap, and with no sitemap nothing can be missing from it. The caller skips the check when a
+ * sitemap could not be read (`isSitemapIncomplete`): it may list these pages.
+ */
+export function pagesMissingFromSitemap(
+  pages: Record<string, PageInfo>,
+  sitemapUrls: Record<string, unknown>,
+): string[] {
+  if (Object.keys(sitemapUrls).length === 0) return [];
+  const inSitemap = new Set(Object.keys(sitemapUrls).map((u) => normalizeUrlForComparison(u)));
+  const missing: string[] = [];
+  for (const [url, page] of Object.entries(pages)) {
+    if (page.foundIn !== 'discovered' || page.status !== 200 || page.redirectOnly || page.nonHtml || isNoindex(page))
+      continue;
+    if (!inSitemap.has(normalizeUrlForComparison(url))) missing.push(url);
+  }
+  return missing;
 }
 
 /**
@@ -301,6 +387,18 @@ class AuditOrchestrator {
       crawlFrontierKeys.add(normalizeUrlForComparison(home));
       pagesToCrawl.push(home);
     }
+
+    // A resumed run (a restart, `--proceed --max-pages=<more>`) gets back the links found by the
+    // run before it that were not loaded yet: the pages it already loaded are skipped, so their
+    // links would not be found again. With the frontier back, what this run leaves unloaded is
+    // counted afresh; a checkpoint without one (older runs) keeps its count.
+    const restoredFrontier = results.pageData.linkFrontier;
+    if (restoredFrontier) {
+      results.pageData.urlsLeftUnloaded = 0;
+      const seeded = seedLinkFrontier(restoredFrontier, collectedURLs, crawlFrontierKeys);
+      if (seeded > 0) console.log(`Resuming with ${seeded} link(s) found earlier and not loaded yet.`);
+    }
+    results.pageData.linkFrontier = collectedURLs;
 
     // Detect multilanguage site
     let isMultiLang = AuditOrchestrator.#detectMultilanguage(results);
@@ -421,26 +519,37 @@ class AuditOrchestrator {
       const done = results.pageData.processedPages;
       return Array.isArray(done) ? done.length : done.size;
     };
+    // A resumed scan keeps the selection it made before (its checkpoint has it, and its sitemap
+    // list may already be narrowed to it). A new selection counts the loads already used.
+    const previous = results.leadScan?.selected?.length ? results.leadScan : undefined;
     const loaded = processedCount();
-    const selection = selectLeadPages({
-      home: landed,
-      homeLinks,
-      sitemapUrls: sitemapList,
-      cap: Math.max(1, lead.cap - Math.max(0, loaded - 1)),
-      isAllowed: lead.isAllowed,
-    });
+    const selection = previous
+      ? { selected: previous.selected, disallowed: previous.disallowedByRobots, languages: previous.languages }
+      : selectLeadPages({
+          home: landed,
+          homeLinks,
+          sitemapUrls: sitemapList,
+          // Failed loads and retries of the homepage used part of the budget too.
+          cap: Math.max(
+            1,
+            Math.min(lead.cap - Math.max(0, loaded - 1), (crawlerEngine.navigations?.remaining ?? Infinity) + 1),
+          ),
+          isAllowed: lead.isAllowed,
+        });
     const toCrawl = selection.selected.slice(1).map((p) => p.url);
     for (const url of toCrawl) crawlFrontierKeys.add(normalizeUrlForComparison(url));
 
-    results.leadScan = {
-      cap: lead.cap,
-      home: landed,
-      selected: selection.selected,
-      disallowedByRobots: selection.disallowed.slice(0, 50),
-      languages: selection.languages,
-      sitemapTotal: sitemapList.length,
-      sitemapSample: evenSample(sitemapList, 200),
-    } satisfies LeadScanInfo;
+    results.leadScan =
+      previous ??
+      ({
+        cap: lead.cap,
+        home: landed,
+        selected: selection.selected,
+        disallowedByRobots: selection.disallowed.slice(0, 50),
+        languages: selection.languages,
+        sitemapTotal: sitemapList.length,
+        sitemapSample: evenSample(sitemapList, 200),
+      } satisfies LeadScanInfo);
 
     const byReason = new Map<string, number>();
     for (const p of selection.selected) byReason.set(p.reason, (byReason.get(p.reason) ?? 0) + 1);
@@ -474,6 +583,8 @@ class AuditOrchestrator {
     results.sitemaps.urls = kept;
     results.sitemaps.total = Object.keys(kept).length;
     results.leadScan.pagesLoaded = processedCount();
+    const loads = crawlerEngine.navigations;
+    if (loads) results.leadScan.pageLoads = { crawl: loads.crawl, probes: 0, total: loads.crawl };
 
     return { alternatesErrors, isMultiLang, failedPages };
   }
@@ -515,7 +626,11 @@ class AuditOrchestrator {
       page = results.pageData.pages[landed];
     }
 
-    const { kept, inSitemap } = keepSinglePageSitemapEntries(results.sitemaps.urls, [start, landed]);
+    const membership = keepSinglePageSitemapEntries(results.sitemaps.urls, [start, landed]);
+    const { kept } = membership;
+    // A sitemap that could not be read may list the page: not known, never "not listed".
+    const inSitemap =
+      membership.inSitemap === false && isSitemapIncomplete(results.sitemaps) ? null : membership.inSitemap;
     results.sitemaps.urls = kept;
     results.sitemaps.total = Object.keys(kept).length;
     results.singlePage = {
@@ -524,7 +639,7 @@ class AuditOrchestrator {
       inSitemap,
     };
 
-    if (inSitemap === false && page && page.status === 200 && !page.nonHtml && !page.noindex) {
+    if (inSitemap === false && page && page.status === 200 && !page.nonHtml && !isNoindex(page)) {
       const escaped = escapeHtml(landed);
       saveError(
         'Some URLs are not listed in sitemap',
@@ -678,29 +793,12 @@ class AuditOrchestrator {
     origin: string,
     probeUncrawled: boolean,
     beyondLimit: string[] = [],
+    byError: Record<string, unknown> = {},
   ) {
     const sitemapUrls = Object.keys(sitemapUrlsRecord);
     if (sitemapUrls.length === 0 && beyondLimit.length === 0) return;
 
-    const buckets = {
-      redirect: [] as string[], // 3xx
-      notFound: [] as string[], // 4xx
-      serverError: [] as string[], // 5xx
-      notCrawled: [] as string[], // never made it into pageData.pages or no status
-    };
-
-    for (const url of sitemapUrls) {
-      const page = pages[url];
-      const status = pageStatus(page);
-      if (!status || typeof status !== 'number') {
-        buckets.notCrawled.push(url);
-        continue;
-      }
-      if (status >= 200 && status < 300) continue;
-      if (status >= 300 && status < 400) buckets.redirect.push(url);
-      else if (status >= 400 && status < 500) buckets.notFound.push(url);
-      else if (status >= 500) buckets.serverError.push(url);
-    }
+    const buckets = bucketSitemapStatuses(pages, sitemapUrls, byError);
 
     // Sitemap URLs the crawl never reached: check a sample directly, so a confirmed 404 is
     // reported as one instead of hiding in "not crawled".
@@ -773,8 +871,9 @@ class AuditOrchestrator {
       buckets.serverError.length -
       buckets.redirect.length -
       buckets.notCrawled.length;
+    const blocked = buckets.blocked.length;
     console.log(
-      `Sitemap reconciliation: ${ok}/${sitemapUrls.length} OK, ${buckets.notFound.length} 4xx, ${buckets.serverError.length} 5xx, ${buckets.redirect.length} 3xx, ${buckets.notCrawled.length} not-crawled`,
+      `Sitemap reconciliation: ${ok - blocked}/${sitemapUrls.length} OK, ${buckets.notFound.length} 4xx, ${buckets.serverError.length} 5xx, ${buckets.redirect.length} 3xx, ${buckets.notCrawled.length} not-crawled, ${blocked} could not be checked (refused by the site)`,
     );
   }
 
@@ -791,12 +890,7 @@ class AuditOrchestrator {
     sitemapUrls: Record<string, unknown>,
     saveError: SaveErrorFn,
   ) {
-    if (Object.keys(sitemapUrls).length === 0) return; // no sitemap: nothing can be "missing" from it
-    const inSitemap = new Set(Object.keys(sitemapUrls).map((u) => normalizeUrlForComparison(u)));
-    for (const [url, page] of Object.entries(pages)) {
-      if (page.foundIn !== 'discovered' || page.status !== 200 || page.redirectOnly || page.nonHtml || page.noindex)
-        continue;
-      if (inSitemap.has(normalizeUrlForComparison(url))) continue;
+    for (const url of pagesMissingFromSitemap(pages, sitemapUrls)) {
       const escapedUrl = escapeHtml(url);
       saveError(
         `Some URLs are not listed in sitemap`,
@@ -838,26 +932,35 @@ class AuditOrchestrator {
     /** `sitemapUrlsBeyondLimit`: sitemap URLs `--limit` cut before the crawl, probed with the rest. */
     /** `sitemapMembership`: every URL the sitemap lists, including those --exclude, --limit or the page cap left out of `sitemapUrls`; used to decide whether a page is "in the sitemap". */
     /** `singlePage`: one page was crawled; skip the checks that compare pages or read the link graph. */
+    /** `config`: the config the CLI loaded once, so `--config=<path>` reaches these checks too. */
     /** `sampledCrawl`: only part of the site was crawled (lead scan, sitemap URLs left out by a page cap / `--limit`, queued URLs the crawl stopped before loading, or a resume that lost the link frontier); no orphan claims. */
+    /** `sitemapIncomplete`: some sitemap could not be read (`isSitemapIncomplete`); no "not in sitemap" claims. */
     options: {
       probeUncrawledSitemapUrls?: boolean;
       sitemapUrlsBeyondLimit?: string[];
       sitemapMembership?: string[];
+      sitemapIncomplete?: boolean;
       singlePage?: boolean;
       sampledCrawl?: boolean;
       /** robots.txt rules by user agent, for "CSS/JS files may be blocked" (absent: not checked). */
       robotsUserAgents?: Record<string, { allow: string[]; disallow: string[] }>;
       /** Host robots.txt was served from after redirects. */
       robotsServedHost?: string;
+      /** `partialOtherwise`: the crawl is partial even without an unread sitemap (cap, lead, lost frontier). */
+      partialOtherwise?: boolean;
+      /** The config the CLI loaded (`--config` or `.seoauditrc`); absent → loaded from the working folder. */
+      config?: Record<string, unknown>;
     } = {},
   ) {
     // Load analysis config for analyzers that support configurable thresholds
-    const config = loadConfig();
+    const config = (options.config ?? loadConfig()) as ReturnType<typeof loadConfig>;
     const analysisConfig = config.analysis ?? {};
     // Captured from the broken-pagination validator below; combined with
     // soft-404 pages into the defective-page set the caller suppresses from
     // every other finding's affected list.
     let brokenPaginationUrls: string[] = [];
+    // Orphan pages LinkDepthAnalyzer found but did not report (a partial crawl).
+    let orphansFound = 0;
     // Content checks run on real HTML pages only: not 4xx/5xx responses, redirect-source entries
     // (their target is crawled as its own page) or non-HTML files (an image linked from a post).
     // Sitemap membership is the whole sitemap; `sitemapUrls` holds only the URLs
@@ -885,7 +988,10 @@ class AuditOrchestrator {
       },
       {
         name: 'Indexability & Crawlability',
-        run: () => IndexabilityValidator.validateIndexabilityCrawlability(pageData.pages, sitemapMembership),
+        run: () =>
+          IndexabilityValidator.validateIndexabilityCrawlability(pageData.pages, sitemapMembership, {
+            sitemapIncomplete: options.sitemapIncomplete === true,
+          }),
       },
       {
         name: 'Link Structure',
@@ -901,10 +1007,13 @@ class AuditOrchestrator {
       },
       {
         name: 'Link Depth & Architecture',
-        run: () =>
-          LinkDepthAnalyzer.analyze(pageData.pages, pageData.incomingLinks ?? {}, origin, {
+        run: () => {
+          const result = LinkDepthAnalyzer.analyze(pageData.pages, pageData.incomingLinks ?? {}, origin, {
             sampledCrawl: options.sampledCrawl === true,
-          }),
+          });
+          orphansFound = result.metrics.orphanPages;
+          return result;
+        },
       },
       {
         name: 'URL Architecture (Site-Wide)',
@@ -1095,7 +1204,12 @@ class AuditOrchestrator {
     // partially-evicted one. A single-page audit reports "not in sitemap" itself
     // (#crawlSinglePage). Orphan pages are reported once, by LinkDepthAnalyzer
     // ("Orphan page (no internal links point to it)").
-    if (!options.singlePage) {
+    // A sitemap that could not be read may list any of these pages: no "not in sitemap" claim,
+    // only a count of the claims held back for the run notice.
+    const heldBackClaims = options.sitemapIncomplete
+      ? countHeldBackClaims(pageData.pages, sitemapMembership, orphansFound, options)
+      : undefined;
+    if (!options.sitemapIncomplete && !options.singlePage) {
       AuditOrchestrator.#reportPagesMissingFromSitemap(pageData.pages, sitemapMembership, saveError);
     }
     await AuditOrchestrator.#reconcileSitemapStatusCodes(
@@ -1105,6 +1219,7 @@ class AuditOrchestrator {
       origin,
       options.probeUncrawledSitemapUrls ?? false,
       options.sitemapUrlsBeyondLimit ?? [],
+      pageData.byError ?? {},
     );
 
     // ads.txt is a site file; a single-page audit does not read it.
@@ -1123,7 +1238,7 @@ class AuditOrchestrator {
       .map(([url]) => url);
     const defectivePageUrls = [...new Set([...brokenPaginationUrls, ...soft404Urls])];
 
-    return { defectivePageUrls };
+    return { defectivePageUrls, heldBackClaims };
   }
 
   /**
@@ -1137,7 +1252,7 @@ class AuditOrchestrator {
     saveError: SaveErrorFn,
     siteTextFiles?: SiteTextFilesData,
   ): Promise<void> {
-    const adPage = Object.entries(pages).find(([, p]) => (p.adDensityData?.adNetworks?.length ?? 0) > 0);
+    const adPage = firstAdNetworkPage(pages);
     if (!adPage) return;
     let found = siteTextFiles?.adsTxt?.found;
     if (!siteTextFiles) {

@@ -687,7 +687,7 @@ void describe('OutboundLinkChecker', () => {
 // Score Calculator
 // ============================================================
 void describe('ScoreCalculator', () => {
-  const dummyPages: Record<string, Record<string, unknown>> = { 'https://example.com/': {} };
+  const dummyPages: Record<string, Record<string, unknown>> = { 'https://example.com/': { status: 200 } };
 
   void it('Error-tier SEO issue reduces SEO score (Ahrefs URL-pass)', () => {
     const analysisData = {
@@ -698,7 +698,7 @@ void describe('ScoreCalculator', () => {
       analysisData,
       dummyPages as unknown as Record<string, PageInfo>,
     );
-    assert.ok(scores.seo < 100, `Expected seo < 100, got ${scores.seo}`);
+    assert.ok(scores.seo! < 100, `Expected seo < 100, got ${scores.seo}`);
   });
 
   void it('Warning-tier SEO issue does NOT reduce SEO score', () => {
@@ -723,7 +723,7 @@ void describe('ScoreCalculator', () => {
       analysisData,
       dummyPages as unknown as Record<string, PageInfo>,
     );
-    assert.ok(scores.seo < 100, `Expected seo < 100, got ${scores.seo}`);
+    assert.ok(scores.seo! < 100, `Expected seo < 100, got ${scores.seo}`);
   });
 
   void it('Performance without any measurement has no score (findings never stand in for one)', () => {
@@ -743,8 +743,10 @@ void describe('ScoreCalculator', () => {
     // A page at each metric's p10 should score ~90. The composite scores TBT
     // (lab-measurable), not INP — a non-interacting crawler records INP as 0ms,
     // which would otherwise score as perfect and inflate the result.
-    const fastPages = { 'https://example.com/': { LCP: 1220, TBT: 150, CLS: 0.025, FCP: 934, TTFB: 200 } };
-    const slowPages = { 'https://example.com/': { LCP: 4000, TBT: 800, CLS: 0.25, FCP: 3000, TTFB: 1800 } };
+    const fastPages = { 'https://example.com/': { status: 200, LCP: 1220, TBT: 150, CLS: 0.025, FCP: 934, TTFB: 200 } };
+    const slowPages = {
+      'https://example.com/': { status: 200, LCP: 4000, TBT: 800, CLS: 0.25, FCP: 3000, TTFB: 1800 },
+    };
     const empty = { bySeverity: { critical: [], high: [], medium: [], low: [] }, details: {} };
 
     const fast = ScoreCalculator.calculateCategoryScores(empty, fastPages as unknown as Record<string, PageInfo>);
@@ -760,7 +762,7 @@ void describe('ScoreCalculator', () => {
     // scores TBT instead. A page with great LCP/CLS/FCP/TTFB but a 1200ms TBT
     // must reflect that blocking, not ignore it.
     const heavyTbt = {
-      'https://example.com/': { LCP: 500, INP: 0, CLS: 0.01, FCP: 500, TTFB: 60, TBT: 1200 },
+      'https://example.com/': { status: 200, LCP: 500, INP: 0, CLS: 0.01, FCP: 500, TTFB: 60, TBT: 1200 },
     };
     const scores = ScoreCalculator.calculateCategoryScores(
       { bySeverity: { critical: [], high: [], medium: [], low: [] }, details: {} },
@@ -774,7 +776,7 @@ void describe('ScoreCalculator', () => {
 
   void it('SEO score is graduated: one error on every page is 50, not 0; issues compound', () => {
     const pages: Record<string, Record<string, unknown>> = {};
-    for (let i = 0; i < 25; i++) pages[`https://example.com/${i}`] = {};
+    for (let i = 0; i < 25; i++) pages[`https://example.com/${i}`] = { status: 200 };
     const urls = (n: number) => Array.from({ length: n }, (_, i) => `<a href="https://example.com/${i}">x</a>`);
     const score = (details: Record<string, { severity: 'high'; count: number; examples: string[] }>) =>
       ScoreCalculator.calculateCategoryScores(
@@ -799,7 +801,7 @@ void describe('ScoreCalculator', () => {
   });
 
   void it('privacy and consent findings never lower the SEO score', () => {
-    const pages: Record<string, Record<string, unknown>> = { 'https://example.com/': {} };
+    const pages: Record<string, Record<string, unknown>> = { 'https://example.com/': { status: 200 } };
     const s = ScoreCalculator.calculateCategoryScores(
       {
         bySeverity: { critical: [], high: [], medium: [], low: [] },
@@ -819,7 +821,7 @@ void describe('ScoreCalculator', () => {
 
   void it('SEO score scales with breadth of affected pages', () => {
     const pages100: Record<string, Record<string, unknown>> = {};
-    for (let i = 0; i < 100; i++) pages100[`https://example.com/${i}`] = {};
+    for (let i = 0; i < 100; i++) pages100[`https://example.com/${i}`] = { status: 200 };
 
     const fewAffected = {
       bySeverity: { critical: [], high: [], medium: [], low: [] },
@@ -843,15 +845,15 @@ void describe('ScoreCalculator', () => {
       pages100 as unknown as Record<string, PageInfo>,
     );
     assert.ok(
-      scoresMany.seo < scoresFew.seo,
+      scoresMany.seo! < scoresFew.seo!,
       `Expected many-affected score (${scoresMany.seo}) < few-affected score (${scoresFew.seo})`,
     );
   });
 
   void it('security score is mean of per-page securityScore', () => {
     const pages = {
-      'https://example.com/': { security: { securityScore: 60 } },
-      'https://example.com/about': { security: { securityScore: 40 } },
+      'https://example.com/': { status: 200, security: { securityScore: 60 } },
+      'https://example.com/about': { status: 200, security: { securityScore: 40 } },
     };
     const analysisData = { bySeverity: { critical: [], high: [], medium: [], low: [] }, details: {} };
     const scores = ScoreCalculator.calculateCategoryScores(analysisData, pages as unknown as Record<string, PageInfo>);
@@ -861,6 +863,7 @@ void describe('ScoreCalculator', () => {
   void it('accessibility score uses a11yScore + formData when both present', () => {
     const pages = {
       'https://example.com/': {
+        status: 200,
         formData: { accessibilityScore: 80 },
         accessibility: { violationCount: 2 }, // 100 - 2*10 = 80
       },
@@ -3258,9 +3261,11 @@ void describe('parseVerifyResult', () => {
     assert.strictEqual(out[0].kind, 'duplicate');
   });
 
-  void it('normalizes an unknown kind to duplicate and supplies a default reason', () => {
-    const out = parseVerifyResult('{"drop":[{"index":2,"kind":"weird"}]}', VALID);
+  void it('skips an unknown or missing kind and supplies a default reason', () => {
+    assert.deepStrictEqual(parseVerifyResult('{"drop":[{"index":2,"kind":"weird"},{"index":1}]}', VALID), []);
+    const out = parseVerifyResult('{"drop":[{"index":2,"kind":"duplicate","duplicateOf":0}]}', VALID);
     assert.strictEqual(out[0].kind, 'duplicate');
+    assert.strictEqual(out[0].duplicateOf, 0);
     assert.ok(out[0].reason.length > 0);
   });
 
@@ -5906,11 +5911,10 @@ void describe('live-verifier: site-level verifiers', () => {
 
 import {
   crawlProfileToThrottle,
-  firstExampleUrl,
-  writeRefutedReport,
   loadPhase2State,
   verdictBreakdownLine,
 } from '../lib/phase3/verify-runner';
+import { firstExampleUrl, writeRefutedReport } from '../lib/phase2/refuted-report';
 import { NETWORK_CONDITIONS, CPU_CONDITIONS, SEVERITY } from '../lib/constants';
 import type { LiveVerdict } from '../lib/phase3/live-verifier';
 

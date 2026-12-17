@@ -5,6 +5,7 @@
  */
 
 import { crawlerBlockedMessage, detectCrawlerBlocked, type CrawlerBlockedInput } from '../../utils/blocked-fetch';
+import { isSitemapEntry, sitemapSize, sitemapUnreadNotice } from '../../utils/sitemap-facts';
 import { CATEGORY_CONFIG } from '../metrics-metadata';
 import { formatDeltaBadge, extractComparisonLabels, getDeltaCssColor } from '../comparison-helpers';
 import { getScoreColor, getScoreClass } from '../html-utils';
@@ -29,22 +30,7 @@ function getExecutiveSummary(data: ReportSectionData) {
   return getSingleExecutiveSummary(data);
 }
 
-/** A per-sitemap entry of `sitemaps` (not the merged `urls`, `total` or the `allUrls` list). */
-export function isSitemapEntry(sitemaps: Record<string, unknown>, key: string): boolean {
-  const v = sitemaps[key];
-  return key !== 'urls' && key !== 'total' && key !== 'allUrls' && !!v && typeof v === 'object' && !Array.isArray(v);
-}
-
-/** Real sitemap URL count: sums per-sitemap totals, since `sitemaps.total` can be `--limit`-truncated. */
-function getRealSitemapTotal(sitemaps: Record<string, unknown>): number {
-  const summed = Object.keys(sitemaps)
-    .filter((key) => isSitemapEntry(sitemaps, key))
-    .reduce(
-      (sum, key) => sum + ((((sitemaps[key] ?? {}) as Record<string, unknown>).total as number | undefined) ?? 0),
-      0,
-    );
-  return summed > 0 ? summed : ((sitemaps.total as number) ?? 0);
-}
+export { isSitemapEntry };
 
 /**
  * Pages crawled (`computePageCounts`: loaded pages, error responses included, no redirects or
@@ -57,7 +43,7 @@ function getCrawlScope(
   const records = data.pageData?.pages ?? Object.fromEntries((data.pages ?? []).map((p) => [p.url, p]));
   const crawled = computePageCounts(records, data.pageData?.byError ?? {}).crawled;
   if (crawled === 0) return null;
-  const total = getRealSitemapTotal((jsonData.sitemaps ?? {}) as Record<string, unknown>);
+  const total = sitemapSize(jsonData).listed;
   // `crawled` (pages, not redirects or files) is what the scope note shows; whether the run
   // covered the sitemap is judged on every URL handled, since the sitemap total counts
   // redirecting URLs and files too.
@@ -92,12 +78,9 @@ function getSingleExecutiveSummary(data: ReportSectionData) {
   const { jsonData } = data;
   const noScore = data.noScore === true;
   const summary = { ...extractSummary(jsonData), ...listedIssueCounts(jsonData) };
-  const overallScore = (summary.overallScore ?? 0) as number;
+  // No page loaded (every response an error): no score at all, shown as "not measured", never 0.
+  const measuredScore = typeof summary.overallScore === 'number' ? summary.overallScore : null;
   const categoryScores = (summary.categoryScores ?? {}) as Record<string, number>;
-
-  const scoreClass = getScoreClass(overallScore);
-
-  const letterGrade = getLetterGrade(overallScore);
 
   // A capped run (--limit) or a sitemap-less crawl isn't a whole-site verdict: say "Score" and how many pages it covers.
   const scope = getCrawlScope(jsonData, data);
@@ -114,6 +97,7 @@ function getSingleExecutiveSummary(data: ReportSectionData) {
 
   const crawlAbortedBanner = getCrawlAbortedBanner(jsonData);
   const crawlerBlockedBanner = getCrawlerBlockedBanner(jsonData);
+  const sitemapUnreadBanner = getSitemapUnreadBanner(jsonData);
 
   const categoryHealthHtml =
     !noScore && Object.keys(categoryScores).length > 0
@@ -129,7 +113,7 @@ function getSingleExecutiveSummary(data: ReportSectionData) {
     <div class="executive-summary">
       <h2>Executive Summary</h2>
 
-      ${crawlAbortedBanner}${crawlerBlockedBanner}
+      ${crawlAbortedBanner}${crawlerBlockedBanner}${sitemapUnreadBanner}
 
       ${
         noScore
@@ -137,13 +121,9 @@ function getSingleExecutiveSummary(data: ReportSectionData) {
           : `<div class="summary-hero">
         <div class="summary-hero__score">
           <div class="summary-score">
-            <div class="score-circle" style="position: relative;">
-              <div class="score-ring" style="--score: ${overallScore}; --color: ${getScoreColor(overallScore)};"></div>
-              <div class="score-number ${scoreClass}">${overallScore}</div>
-              <div class="score-label">${scoreLabel} (${letterGrade})</div>
-            </div>
+            ${scoreCircle(measuredScore, scoreLabel)}
           </div>
-          ${getEstimatedScoreAfterFixes(summary, overallScore)}
+          ${measuredScore === null ? '' : getEstimatedScoreAfterFixes(summary, measuredScore)}
         </div>
         ${categoryHealthHtml}
       </div>`
@@ -199,9 +179,10 @@ function getComparisonExecutiveSummary(
   const originSummary = extractSummary(jsonData);
   const compareSummary = extractSummary(comparison.compareJsonData);
 
-  const originScore = (originSummary.overallScore ?? 0) as number;
-  const compareScore = (compareSummary.overallScore ?? 0) as number;
-  const scoreDelta = compareScore - originScore;
+  // A side with no score (no page loaded) shows "not measured" and there is no delta.
+  const originScore = typeof originSummary.overallScore === 'number' ? originSummary.overallScore : null;
+  const compareScore = typeof compareSummary.overallScore === 'number' ? compareSummary.overallScore : null;
+  const scoreDelta = originScore !== null && compareScore !== null ? compareScore - originScore : null;
 
   const { originLabel, compareLabel } = extractComparisonLabels(comparison);
 
@@ -217,27 +198,24 @@ function getComparisonExecutiveSummary(
           ? ''
           : `<div class="flex justify-center items-center gap-8 flex-wrap" style="margin: var(--space-6) 0;">
         <div class="text-center">
-          <div class="score-circle" style="position: relative;">
-            <div class="score-ring" style="--score: ${originScore}; --color: ${getScoreColor(originScore)};"></div>
-            <div class="score-number ${getScoreClass(originScore)}">${originScore}</div>
-            <div class="score-label">${originLabel} (${getLetterGrade(originScore)})</div>
-          </div>
+          ${scoreCircle(originScore, originLabel)}
         </div>
 
         <div class="text-center">
           <div class="text-base opacity-70 mb-3">Delta</div>
-          <div class="font-bold" style="font-size: var(--font-size-3xl); font-weight: var(--font-weight-extrabold); color: ${scoreDelta > 0 ? 'var(--color-success)' : scoreDelta < 0 ? 'var(--color-error)' : 'rgba(255,255,255,0.5)'};">
+          ${
+            scoreDelta === null
+              ? `<div class="font-bold" style="font-size: var(--font-size-3xl); font-weight: var(--font-weight-extrabold); color: rgba(255,255,255,0.5);">n/a</div>
+          <div class="text-xs" style="color: rgba(255,255,255,0.6);">${originScore === null && compareScore === null ? 'Not measured on either site' : 'Not measured on one site'}</div>`
+              : `<div class="font-bold" style="font-size: var(--font-size-3xl); font-weight: var(--font-weight-extrabold); color: ${scoreDelta > 0 ? 'var(--color-success)' : scoreDelta < 0 ? 'var(--color-error)' : 'rgba(255,255,255,0.5)'};">
             ${scoreDelta > 0 ? '+' : ''}${scoreDelta}
           </div>
-          <div class="text-xs" style="color: rgba(255,255,255,0.6);">${scoreDelta > 0 ? 'Compare is better' : scoreDelta < 0 ? 'Origin is better' : 'Equal'}</div>
+          <div class="text-xs" style="color: rgba(255,255,255,0.6);">${scoreDelta > 0 ? 'Compare is better' : scoreDelta < 0 ? 'Origin is better' : 'Equal'}</div>`
+          }
         </div>
 
         <div class="text-center">
-          <div class="score-circle" style="position: relative;">
-            <div class="score-ring" style="--score: ${compareScore}; --color: ${getScoreColor(compareScore)};"></div>
-            <div class="score-number ${getScoreClass(compareScore)}">${compareScore}</div>
-            <div class="score-label">${compareLabel} (${getLetterGrade(compareScore)})</div>
-          </div>
+          ${scoreCircle(compareScore, compareLabel)}
         </div>
       </div>`
       }
@@ -269,6 +247,25 @@ function getComparisonExecutiveSummary(
       ${getInsightHighlights(jsonData)}
     </div>
   `;
+}
+
+/**
+ * The overall score ring: the score, its grade and `label`; with no score (no page loaded) "n/a"
+ * and "not measured", never 0 / F.
+ */
+function scoreCircle(score: number | null, label: string): string {
+  if (score === null) {
+    return `<div class="score-circle" style="position: relative;">
+            <div class="score-ring" style="--score: 0; --color: var(--color-text-muted);"></div>
+            <div class="score-number">n/a</div>
+            <div class="score-label">${label}: not measured</div>
+          </div>`;
+  }
+  return `<div class="score-circle" style="position: relative;">
+            <div class="score-ring" style="--score: ${score}; --color: ${getScoreColor(score)};"></div>
+            <div class="score-number ${getScoreClass(score)}">${score}</div>
+            <div class="score-label">${label} (${getLetterGrade(score)})</div>
+          </div>`;
 }
 
 /** Render a summary card with two values and a delta */
@@ -418,14 +415,11 @@ const PERFORMANCE_SOURCE_NOTE: Record<string, { label: string; title: string }> 
 };
 
 function getCategoryBars(categoryScores: Partial<CategoryScores>, performanceSource?: string) {
-  // Agentic and Performance are optional: a run that did not measure them has no bar rather than a false 0.
-  const categories = CATEGORY_KEYS.filter(
-    (key) => (key !== 'agentic' && key !== 'performance') || categoryScores[key] !== undefined,
-  ).map((key) => ({
-    key,
-    name: CATEGORY_NAMES[key],
-    score: categoryScores[key] ?? 0,
-  }));
+  // A category the run did not measure has no bar rather than a false 0 (or 100).
+  const categories = CATEGORY_KEYS.flatMap((key) => {
+    const score = categoryScores[key];
+    return typeof score === 'number' ? [{ key, name: CATEGORY_NAMES[key], score }] : [];
+  });
 
   return categories
     .map((cat) => {
@@ -460,14 +454,17 @@ function getDualCategoryBars(
   _originLabel: string,
   _compareLabel: string,
 ) {
-  const keys = CATEGORY_KEYS.filter(
-    (key) => key !== 'agentic' || (originScores.agentic !== undefined && compareScores.agentic !== undefined),
-  );
+  // A category either side did not score (Performance with no measurement, Agentic turned off)
+  // gets no bars: a missing score is not a 0, and a delta against it would be made up.
+  const scored = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+  const keys = CATEGORY_KEYS.filter((key) => scored(originScores[key]) && scored(compareScores[key]));
   return keys
     .map((key) => {
       const name = CATEGORY_NAMES[key];
-      const originScore = originScores[key] || 0;
-      const compareScore = compareScores[key] || 0;
+      const originMeasured = scored(originScores[key]);
+      const compareMeasured = scored(compareScores[key]);
+      const originScore = originScores[key];
+      const compareScore = compareScores[key];
       const delta = compareScore - originScore;
       const config = (CATEGORY_CONFIG as Record<string, { name: string; icon: string; color: string }>)[key] || {};
       const icon = config.icon || '';
@@ -481,9 +478,9 @@ function getDualCategoryBars(
         <div class="flex justify-between mb-2 text-sm">
           <span>${icon} ${name}</span>
           <span>
-            <span class="font-semibold text-xs" style="color: #93c5fd;">${originScore}</span>
+            <span class="font-semibold text-xs" style="color: #93c5fd;">${originMeasured ? originScore : 'n/a'}</span>
             <span class="font-bold text-xs" style="color: ${deltaColor}; margin: 0 var(--space-2);">${deltaText}</span>
-            <span class="font-semibold text-xs" style="color: #c4b5fd;">${compareScore}</span>
+            <span class="font-semibold text-xs" style="color: #c4b5fd;">${compareMeasured ? compareScore : 'n/a'}</span>
           </span>
         </div>
         <div class="flex gap-1 items-center">
@@ -557,6 +554,18 @@ function getCrawlerBlockedBanner(jsonData: Record<string, unknown>): string {
     <div style="background: rgba(220, 38, 38, 0.15); border: 1px solid rgba(220, 38, 38, 0.5); border-radius: var(--radius-md); padding: var(--space-4) var(--space-5); margin: var(--space-4) 0; color: var(--color-error-border);">
       <div style="font-weight: var(--font-weight-bold); font-size: var(--font-size-base); margin-bottom: var(--space-1);">⚠️ Site blocked the crawler</div>
       <div style="font-size: var(--font-size-sm); opacity: 0.95;">${escapeHtml(crawlerBlockedMessage(blocked.pages))} Allow-list the audit's IP or user agent and re-run.</div>
+    </div>
+  `;
+}
+
+/** Run notice: a sitemap could not be read (timeout, network, refused, 5xx, out of time), so "not in sitemap" and orphan claims were left out. */
+function getSitemapUnreadBanner(jsonData: Record<string, unknown>): string {
+  const notice = sitemapUnreadNotice(jsonData.sitemaps);
+  if (!notice) return '';
+  return `
+    <div class="run-notice run-notice--sitemap" style="background: var(--color-warning-bg); border: 1px solid var(--color-warning-border); border-radius: var(--radius-md); padding: var(--space-4) var(--space-5); margin: var(--space-4) 0; color: var(--color-warning-text);">
+      <div style="font-weight: var(--font-weight-bold); font-size: var(--font-size-base); margin-bottom: var(--space-1);">Sitemap not fully read</div>
+      <div style="font-size: var(--font-size-sm); opacity: 0.95;">${escapeHtml(notice)}</div>
     </div>
   `;
 }

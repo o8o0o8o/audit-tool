@@ -19,7 +19,14 @@ export function ScanProgress({ auditId, initial }: { auditId: string; initial: V
     const timer = window.setInterval(async () => {
       try {
         const res = await fetch(`/api/public/scans/${auditId}`, { cache: 'no-store' });
-        if (!res.ok || stopped) return;
+        if (stopped) return;
+        if (res.status === 404) {
+          // The scan is gone (its site's data was deleted): stop asking, let the server say so.
+          window.clearInterval(timer);
+          router.refresh();
+          return;
+        }
+        if (!res.ok) return;
         const next = (await res.json()) as View;
         setView(next);
         if (next.status !== 'running') {

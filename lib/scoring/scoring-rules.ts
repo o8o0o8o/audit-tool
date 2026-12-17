@@ -18,16 +18,16 @@ const CATEGORY_LABELS: Record<string, string> = {
 
 /** What "crawled pages" means in the SEO and Technical shares (`scoredPageCount`). */
 const CRAWLED_PAGES_NOTE =
-  'Crawled pages are the pages the crawl loaded, including those that returned an error; redirects and non-HTML files (images, PDFs) are not counted.';
+  'Crawled pages are the pages that answered 200; error responses, redirects and non-HTML files (images, PDFs) are not counted.';
 
 const CATEGORY_METHODS: Record<string, string> = {
-  seo: `Each Error-tier SEO issue lowers the score by half its reach, and issues compound: 100 × Π (1 − 0.5 × share of crawled pages it affects). One issue on every page gives 50; on 1 page in 25, 98. ${CRAWLED_PAGES_NOTE} An issue reported with a count reaches that many pages; one reported for the site as a whole (no pages, no count) counts as every page. Warnings and notices are reported but not scored.`,
+  seo: `Each Error-tier SEO issue lowers the score by half its reach, and issues compound: 100 × Π (1 − 0.5 × share of crawled pages it affects). One issue on every page gives 50; on 1 page in 25, 98. ${CRAWLED_PAGES_NOTE} An issue reported with a count reaches that many pages; one reported for the site as a whole (no pages, no count) counts as every page. Warnings and notices are reported but not scored, and neither are agentic browsing and visual (UI) findings.`,
   technical: 'Like SEO: 100 × Π (1 − 0.5 × share of crawled pages it affects) over Error-tier technical issues.',
   performance: '', // filled from PERFORMANCE_METRIC_WEIGHTS below
   accessibility:
-    'Mean of the per-page accessibility scores (axe-style deductions per violation; 100 − 10 per violation when only a count is known).',
+    'Mean of the per-page accessibility scores (axe-style deductions per violation; 100 − 10 per violation when only a count is known). With no page measured it has no score and is left out of the overall.',
   security:
-    'Mean of the per-page security scores (Mozilla Observatory-style deductions for missing headers, HTTPS, cookie flags).',
+    'Mean of the per-page security scores (Mozilla Observatory-style deductions for missing headers, HTTPS, cookie flags). With no page measured it has no score and is left out of the overall.',
 };
 
 const AGENTIC_METHOD = `Shown beside the other categories but not part of the overall score. ${Math.round(AGENTIC_PER_PAGE_WEIGHT * 100)}% × mean share of passed page checks (accessible names, unlabeled click targets, form labels, hover-only content) over pages that ran them + ${100 - Math.round(AGENTIC_PER_PAGE_WEIGHT * 100)}% × llms.txt (valid 100, invalid 50, missing 0). Absent when the agentic checks did not run (--no-agentic).`;
@@ -71,7 +71,7 @@ export function getScoringRules(): ScoringRules {
     categories,
     meanWeightPct,
     worstWeightPct,
-    overall: `Overall = ${meanWeightPct}% × weighted category mean + ${worstWeightPct}% × worst category score, so one failing category can't be averaged away.`,
+    overall: `Overall = ${meanWeightPct}% × weighted category mean + ${worstWeightPct}% × worst category score, so one failing category can't be averaged away. Categories without a score are left out; when no page loaded (every response an error) there is no score at all.`,
     grades,
     passRate:
       'Pass Rate = pages loaded without an error ÷ pages crawled. Issue counts are distinct kinds of issue, not affected pages.',

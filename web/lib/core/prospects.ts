@@ -11,6 +11,7 @@ import { principalLabel, requireScope, type Principal } from './principal';
 import { normalizeHost, registrableDomainOf } from './sites';
 
 type ProspectRow = typeof prospects.$inferSelect;
+type Tx = Parameters<Parameters<Db['transaction']>[0]>[0];
 
 /** Columns stored as real columns; every other CSV column goes to `extra`. */
 const COLUMNS = new Set(['company', 'website', 'fit_score', 'stage', 'stage_at', 'has_audit', 'owner', 'notes']);
@@ -129,6 +130,31 @@ export async function getProspect(db: Db, principal: Principal, domain: string):
   return row ? toView(row) : null;
 }
 
+/**
+ * Is another prospect of the same registrable domain do_not_contact? The mark is about the company,
+ * so a second row of it (`www.`, a shop subdomain) is never changed either, except to mark it too.
+ */
+async function domainMarked(tx: Tx, domains: string[]): Promise<boolean> {
+  if (!domains.length) return false;
+  const [hit] = await tx
+    .select({ id: prospects.id })
+    .from(prospects)
+    .where(and(eq(prospects.doNotContact, true), arrayOverlaps(prospects.registrableDomains, domains)))
+    .limit(1);
+  return !!hit;
+}
+
+/**
+ * Serialises the writes of these registrable domains until the transaction ends, so a mark of a
+ * sibling row cannot commit between the domainMarked() check and the write. Sorted to avoid deadlocks.
+ */
+async function lockDomains(tx: Tx, domains: string[]): Promise<void> {
+  for (const d of [...new Set(domains)].sort())
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`prospect-domain:${d}`}))`);
+}
+
+const DOMAIN_MARKED = 'another prospect of this domain is do_not_contact; only a do_not_contact mark is accepted';
+
 /** Creates a prospect, or updates the one with the same website. */
 export async function upsertProspect(
   db: Db,
@@ -137,31 +163,39 @@ export async function upsertProspect(
 ): Promise<ProspectView> {
   requireScope(principal, 'prospects:write');
   const values = rowFromRecord(record);
-  if (!values.website) throw new CoreError('invalid_input', 'website is required');
-  // A do_not_contact row is never changed, by this path or any other.
-  const [existing] = await db.select().from(prospects).where(eq(prospects.website, values.website));
-  if (existing?.doNotContact) throw new CoreError('do_not_contact', 'a do_not_contact prospect is never changed');
-  const [row] = await db
-    .insert(prospects)
-    .values(values)
-    .onConflictDoUpdate({
-      target: prospects.website,
-      set: values,
-      setWhere: eq(prospects.doNotContact, false),
-    })
-    .returning();
-  // No row back: the prospect became do_not_contact between the check and the write.
-  if (!row) throw new CoreError('do_not_contact', 'a do_not_contact prospect is never changed');
-  if (values.doNotContact)
-    await db
-      .insert(actionLog)
-      .values({ principal: principalLabel(principal), action: 'prospect_do_not_contact', target: values.website });
-  return toView(row);
+  const website = values.website;
+  if (!website) throw new CoreError('invalid_input', 'website is required');
+  return db.transaction(async (tx) => {
+    // The existing row has the same website, so the same registrable domain.
+    await lockDomains(tx, values.registrableDomains);
+    // A do_not_contact row is never changed, by this path or any other.
+    const [existing] = await tx.select().from(prospects).where(eq(prospects.website, website));
+    if (existing?.doNotContact) throw new CoreError('do_not_contact', 'a do_not_contact prospect is never changed');
+    if (!values.doNotContact && (await domainMarked(tx, values.registrableDomains)))
+      throw new CoreError('do_not_contact', DOMAIN_MARKED);
+    const [row] = await tx
+      .insert(prospects)
+      .values(values)
+      .onConflictDoUpdate({
+        target: prospects.website,
+        set: values,
+        setWhere: eq(prospects.doNotContact, false),
+      })
+      .returning();
+    // No row back: the prospect became do_not_contact between the check and the write.
+    if (!row) throw new CoreError('do_not_contact', 'a do_not_contact prospect is never changed');
+    if (values.doNotContact)
+      await tx
+        .insert(actionLog)
+        .values({ principal: principalLabel(principal), action: 'prospect_do_not_contact', target: website });
+    return toView(row);
+  });
 }
 
 /**
  * Updates some columns of a prospect. A `do_not_contact` row is never changed (and never leaves
- * that stage); a move into do_not_contact is logged.
+ * that stage), nor is any other row of its registrable domain unless the write marks it too; a move
+ * into do_not_contact is logged.
  */
 export async function patchProspect(
   db: Db,
@@ -170,38 +204,41 @@ export async function patchProspect(
   values: Record<string, string>,
 ): Promise<ProspectView> {
   requireScope(principal, 'prospects:write');
-  const [row] = await db
-    .select()
-    .from(prospects)
-    .where(eq(prospects.id, z.uuid().parse(id)));
-  if (!row) throw new CoreError('not_found', 'prospect not found');
-  if (row.doNotContact) throw new CoreError('do_not_contact', 'a do_not_contact prospect is never changed');
-  const merged = { ...toView(row).record, ...values };
-  const next = rowFromRecord(merged);
-  const [updated] = await db
-    .update(prospects)
-    .set({ ...next, website: row.website })
-    .where(and(eq(prospects.id, row.id), eq(prospects.doNotContact, false)))
-    .returning();
-  if (!updated) {
-    // No row back: it was deleted or became do_not_contact between the read and the write.
-    const [current] = await db.select().from(prospects).where(eq(prospects.id, row.id));
-    if (!current) throw new CoreError('not_found', 'prospect not found');
-    throw new CoreError('do_not_contact', 'a do_not_contact prospect is never changed');
-  }
-  if (next.doNotContact)
-    await db.insert(actionLog).values({
-      principal: principalLabel(principal),
-      action: 'prospect_do_not_contact',
-      target: row.website ?? row.id,
-    });
-  else if (Object.keys(values).length)
-    await db.insert(actionLog).values({
-      principal: principalLabel(principal),
-      action: 'prospect_edit',
-      target: `${row.website}: ${Object.keys(values).join(',')}`,
-    });
-  return toView(updated);
+  const prospectId = z.uuid().parse(id);
+  return db.transaction(async (tx) => {
+    const [row] = await tx.select().from(prospects).where(eq(prospects.id, prospectId));
+    if (!row) throw new CoreError('not_found', 'prospect not found');
+    if (row.doNotContact) throw new CoreError('do_not_contact', 'a do_not_contact prospect is never changed');
+    const merged = { ...toView(row).record, ...values };
+    const next = rowFromRecord(merged);
+    const domains = [...row.registrableDomains, ...next.registrableDomains];
+    await lockDomains(tx, domains);
+    if (!next.doNotContact && (await domainMarked(tx, domains))) throw new CoreError('do_not_contact', DOMAIN_MARKED);
+    const [updated] = await tx
+      .update(prospects)
+      .set({ ...next, website: row.website })
+      .where(and(eq(prospects.id, row.id), eq(prospects.doNotContact, false)))
+      .returning();
+    if (!updated) {
+      // No row back: it was deleted or became do_not_contact between the read and the write.
+      const [current] = await tx.select().from(prospects).where(eq(prospects.id, row.id));
+      if (!current) throw new CoreError('not_found', 'prospect not found');
+      throw new CoreError('do_not_contact', 'a do_not_contact prospect is never changed');
+    }
+    if (next.doNotContact)
+      await tx.insert(actionLog).values({
+        principal: principalLabel(principal),
+        action: 'prospect_do_not_contact',
+        target: row.website ?? row.id,
+      });
+    else if (Object.keys(values).length)
+      await tx.insert(actionLog).values({
+        principal: principalLabel(principal),
+        action: 'prospect_edit',
+        target: `${row.website}: ${Object.keys(values).join(',')}`,
+      });
+    return toView(updated);
+  });
 }
 
 export async function countProspects(db: Db) {

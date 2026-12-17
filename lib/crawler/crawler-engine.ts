@@ -121,7 +121,7 @@ import { browserIssueFindings, trackBrowserIssues } from '../analyzers/seo/brows
 import { axeIssues } from '../analyzers/accessibility/axe-findings';
 import { PaginationAnalyzer } from '../analyzers/seo/pagination-analyzer';
 import { RepresentativeSampler } from './representative-sampler';
-import { stopAtPageBudget, stopOnAbort } from './page-cap';
+import { NAVIGATION_BUDGET_REACHED, NavigationBudget, stopAtPageBudget, stopOnAbort } from './page-cap';
 
 import type { FindingKind, Issue } from '../types';
 
@@ -217,6 +217,25 @@ function sameResource(a: string, b: string): boolean | null {
 }
 
 /**
+ * A page that loaded is no longer a failed page: a URL that failed before a restart (its failure is
+ * in the restored checkpoint) and loads in the resumed run's main pass leaves `byError` and
+ * `totalWithError`, as one that loads on retry does. No-op for a URL with no failure recorded.
+ */
+export function clearFailureOnLoad(
+  results: CrawlResults,
+  url: string,
+  pageResult: { failed?: boolean } | undefined,
+): void {
+  if (!pageResult?.failed) reconcileRetrySuccess(results, url);
+}
+
+/**
+ * The SIGINT listeners of running crawls (their graceful stop: finish the batch, save). The CLI's
+ * own Ctrl+C handler (robots.ts) leaves the signal to them while one is registered.
+ */
+export const crawlStopHandlers = new WeakSet<(...args: never[]) => void>();
+
+/**
  * Set by the platform worker on a resumed run (`AUDIT_SKIP_URL_MARK`): the restored checkpoint has
  * secrets in URLs replaced by this mark, so such an address is no longer the real one and loading
  * it would report a page that does not exist. Unset in every other run.
@@ -252,6 +271,9 @@ class CrawlerEngine {
 
   /** True once real-user (CrUX) data was found for the origin; a lead scan then skips the lab fallback. */
   #hasFieldData = false;
+
+  /** A lead scan's page loads, every attempt counted against its cap (no cap outside lead mode). */
+  #navigations: NavigationBudget = new NavigationBudget(null);
 
   /** URLs the sampler authorised for evidence capture. Read after crawl completes. */
   getSampledUrls(): string[] {
@@ -457,6 +479,7 @@ class CrawlerEngine {
     this.#backoffState = new Map<string, BackoffState>();
 
     // Override sampler cap when caller supplied one (default 10 is in the sampler)
+    if (this.#options.lead && this.#options.maxPages) this.#navigations = new NavigationBudget(this.#options.maxPages);
     if (typeof options.evidenceCap === 'number' && options.evidenceCap > 0) {
       // Lead scans bucket by template with the language prefix ignored, so a `/en/…` site still
       // gets evidence for several templates. Full audits keep the original bucketing.
@@ -468,9 +491,19 @@ class CrawlerEngine {
     return this.#visual;
   }
 
+  /** Lead scans: page loads started (failed loads, retries, 429 back-offs and the click probes' site search included). */
+  get navigations(): { crawl: number; remaining: number } {
+    return { crawl: this.#navigations.used, remaining: this.#navigations.remaining };
+  }
+
   /** Set before crawling starts; on `--proceed` the checkpoint's value replaces the CLI one. */
   set visual(value: boolean) {
     this.#visual = value;
+  }
+
+  /** Page-load budget; on `--proceed` the checkpoint's `--limit` may replace the CLI one. */
+  set maxPages(value: number | null) {
+    this.#options.maxPages = value;
   }
 
   get agentic(): boolean {
@@ -695,6 +728,7 @@ class CrawlerEngine {
 
       // Navigate to the page with explicit timeout
       const navigate = async () => {
+        if (!this.#navigations.take()) throw new Error(NAVIGATION_BUDGET_REACHED);
         mainFrameResponses.length = 0;
         const res = await page.goto(url, { waitUntil: 'load', timeout: THRESHOLDS.PAGE_TIMEOUT });
         return { status: res?.status() ?? 0, headers: res?.headers() ?? {}, res };
@@ -906,6 +940,8 @@ class CrawlerEngine {
     // can re-fetch under the same conditions (TTFB/CLS/TBT need parity). Store
     // the SINGLE selected conditions actually applied per page (slow4g/normal —
     // see #basicTest call site), NOT the full condition maps.
+    // A lead scan's page loads are saved with the checkpoint, so a restart continues the count.
+    if (this.#navigations.cap !== null) this.#navigations.track(results.pageData);
     results.crawlProfile = {
       perf: !!this.#options.perf,
       network: this.#options.networkConditions?.slow4g ?? null,
@@ -914,7 +950,9 @@ class CrawlerEngine {
     let browser;
     let sigintHandler: (() => void) | undefined;
     try {
-      browser = await chromium.launch();
+      // Ctrl+C is the crawl's graceful stop (below); Playwright's own handler would close the
+      // browser and exit before the batch settles and the checkpoint is saved.
+      browser = await chromium.launch({ handleSIGINT: false });
       const contextOptions: Record<string, unknown> = {
         viewport: { width: VIEWPORT.WIDTH, height: VIEWPORT.HEIGHT },
         // Always send a realistic UA. Falling back to Playwright's default
@@ -948,7 +986,9 @@ class CrawlerEngine {
       const uniqueTitles = new Map<string, string>();
       const uniqueDescriptions = new Map<string, string>();
       const failedPages: string[] = [];
-      const discoveredLinksSource = new Map<string, string>();
+      // Kept across passes and checkpoints, so a page found in one pass (or before a restart) and
+      // loaded later still records the page it was found on.
+      const discoveredLinksSource = (results.pageData.linkSources ??= new Map<string, string>());
       const paginationSeriesCounts = new Map<string, number>();
       PaginationAnalyzer.resetProbeState(); // reset per-audit JS-"next" probe budget
       InteractionProbe.resetProbeState();
@@ -1039,6 +1079,7 @@ class CrawlerEngine {
         console.log('\n\n⚠️  Graceful shutdown requested (Ctrl+C again to force quit)...');
         console.log('   Finishing current batch and saving progress...');
       };
+      crawlStopHandlers.add(sigintHandler);
       process.on('SIGINT', sigintHandler);
 
       // Process pages in batches for parallel execution
@@ -1067,8 +1108,19 @@ class CrawlerEngine {
         // One total page budget for the run (lead scans): every navigation counts, across all
         // passes, including a redirect and the page it leads to.
         const maxPages = this.#options.maxPages;
-        const budgetLeft = maxPages ? maxPages - results.pageData.processedPages.size : Infinity;
-        if (stopAtPageBudget(results.pageData, pagesToCrawl.slice(batchStart), maxPages, isMaskedUrl)) {
+        const budgetLeft = Math.min(
+          maxPages ? maxPages - results.pageData.processedPages.size : Infinity,
+          this.#navigations.remaining,
+        );
+        if (
+          stopAtPageBudget(
+            results.pageData,
+            pagesToCrawl.slice(batchStart),
+            maxPages,
+            isMaskedUrl,
+            this.#navigations.remaining,
+          )
+        ) {
           console.log(`   Page budget of ${maxPages} reached; ${results.pageData.urlsLeftUnloaded} URL(s) not loaded.`);
           break;
         }
@@ -1115,6 +1167,10 @@ class CrawlerEngine {
             });
             const duration = Date.now() - startTime;
 
+            if (pageResult?.leftUnloaded) {
+              progress.skip(url);
+              return { url, skipped: true };
+            }
             if (pageResult) {
               if (pageResult.isMultiLang) {
                 isMultiLang = true;
@@ -1137,6 +1193,7 @@ class CrawlerEngine {
               progress.success(url, duration);
               recordSuccess(this.#failureTracker, this.#backoffState);
             }
+            clearFailureOnLoad(results, url, pageResult);
 
             return { url, pageResult, duration };
           }),
@@ -1230,6 +1287,10 @@ class CrawlerEngine {
 
           for (const url of retryPages) {
             if (abortRequested) break;
+            if (this.#navigations.remaining <= 0) {
+              console.log('   Page budget reached; no further retries.');
+              break;
+            }
             if (results.pageData.processedPages.has(url) || isMaskedUrl(url)) continue;
 
             const attempt = (results.pageData.attempts[url] || 0) + 1;
@@ -1257,6 +1318,10 @@ class CrawlerEngine {
             });
             const duration = Date.now() - startTime;
 
+            if (pageResult?.leftUnloaded) {
+              console.log('   Page budget reached; no further retries.');
+              break;
+            }
             if (pageResult?.failed) {
               console.log(`   ✗ Retry failed: ${url}`);
               // failedPages already tracked by #crawlSinglePage
@@ -1289,6 +1354,7 @@ class CrawlerEngine {
           let cruxFound = 0;
           // Fetch in small batches to respect rate limits
           for (let i = 0; i < successUrls.length; i += CRAWL_SETTINGS.CRUX_BATCH_SIZE) {
+            if (abortRequested || forceQuit) break; // Ctrl+C during the lookups: stop and save
             const urlBatch = successUrls.slice(i, i + CRAWL_SETTINGS.CRUX_BATCH_SIZE);
             const cruxResults = await Promise.allSettled(
               urlBatch.map((url) => CrUXAPI.fetchCrUXForUrl(url, cruxApiKey)),
@@ -1431,12 +1497,17 @@ class CrawlerEngine {
     const chromePage = await context.newPage();
     let isMultiLang = false;
     let failed: boolean;
+    let budgetRefused = false;
 
     try {
       const page = await withTimeout<BasicTestResult | null>(
         this.#basicTest(chromePage, this.#options.networkConditions.slow4g, this.#options.cpuConditions.normal, url)
           .then(async (data): Promise<BasicTestResult> => ({ ...data, url }))
           .catch((error: Error): null => {
+            if (error.message === NAVIGATION_BUDGET_REACHED) {
+              budgetRefused = true; // not a crash: the page is left unloaded
+              return null;
+            }
             handlePageError(
               error,
               url,
@@ -1454,6 +1525,12 @@ class CrawlerEngine {
 
       if (!page) {
         await chromePage.close();
+        if (budgetRefused) {
+          // Left unloaded, not failed: a failure recorded by an earlier attempt of this URL is taken back.
+          reconcileRetrySuccess(results, url);
+          results.pageData.urlsLeftUnloaded = (results.pageData.urlsLeftUnloaded ?? 0) + 1;
+          return { failed: false, leftUnloaded: true };
+        }
         return { failed: true, errorType: 'page_load_failed' };
       }
 
@@ -1893,7 +1970,14 @@ class CrawlerEngine {
       const loadErrors = ((consoleData as { pageerrors?: Array<{ text?: string }> } | undefined)?.pageerrors ?? []).map(
         (e) => e.text ?? '',
       );
-      const { shots, ...probe } = await InteractionProbe.run(chromePage, url, this.#options.evidenceDir, loadErrors);
+      // A submitted site search may load a results page: taken from the lead scan's page budget.
+      const { shots, ...probe } = await InteractionProbe.run(
+        chromePage,
+        url,
+        this.#options.evidenceDir,
+        loadErrors,
+        () => this.#navigations.take(),
+      );
       pageData.interactionData = probe;
       if (shots?.length) pageData.visualShots = [...(pageData.visualShots ?? []), ...shots];
       for (const issue of probe.issues)

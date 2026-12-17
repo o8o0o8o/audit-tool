@@ -10,6 +10,7 @@ import {
   computeEta,
   findMainReport,
   readRunParam,
+  runStatusOf,
   runViewState,
 } from '../web/lib/audit-progress';
 
@@ -81,6 +82,28 @@ void describe('runViewState', () => {
       runViewState({ status: 'running', startedAt: stale, progress: { processed: 1, total: 2, updatedAt: fresh } }, START, START + 11 * MIN),
       'running',
     );
+  });
+});
+
+void describe('queued audits', () => {
+  void it('reports a queued audit as queued, every other state before the end as running', () => {
+    assert.equal(runStatusOf('queued'), 'queued');
+    for (const s of ['dispatched', 'running', 'built', 'loading', 'stalled']) assert.equal(runStatusOf(s), 'running');
+    for (const s of ['succeeded', 'failed', 'cancelled']) assert.equal(runStatusOf(s), s);
+  });
+
+  void it('never shows a queued audit as stalled, however long it waits', () => {
+    assert.equal(runViewState({ status: 'queued' }, START, START + 3 * 3600_000), 'queued');
+  });
+
+  void it('runs the stall clock from the last sign of life, not from when the audit was created', () => {
+    const started = new Date(START).toISOString();
+    const recent = new Date(START + 30 * MIN).toISOString();
+    // Started long ago, no page counts yet, but the run reported a phase a minute ago.
+    assert.equal(runViewState({ status: 'running', startedAt: started, updatedAt: recent }, START, START + 31 * MIN), 'running');
+    assert.equal(runViewState({ status: 'running', startedAt: started, updatedAt: recent }, START, START + 41 * MIN), 'stalled');
+    // Not started and no sign of life yet: waiting for a worker, not stalled.
+    assert.equal(runViewState({ status: 'running' }, START, START + 60 * MIN), 'running');
   });
 });
 

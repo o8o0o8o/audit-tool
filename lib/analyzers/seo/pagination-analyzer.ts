@@ -14,6 +14,7 @@ import {
   shortenUrl,
   createSafeFilename,
 } from '../../utils';
+import { blockedResponseReason } from '../../utils/blocked-fetch';
 import type { ChromePage, ParsedPage, Issue, PageInfo, PaginationProbeResult } from '../../types';
 
 /** Query parameters (lowercased) that carry the page number or offset of a paginated list. */
@@ -790,7 +791,15 @@ class PaginationAnalyzer {
     chromePage: ChromePage,
     url: string,
     evidenceDir?: string,
-  ): Promise<{ nextProbe: PaginationProbeResult | null; issues: Issue[]; warnings: Issue[] }> {
+  ): Promise<{
+    nextProbe: PaginationProbeResult | null;
+    issues: Issue[];
+    warnings: Issue[];
+    /** The page's HTTP status, when it was not probed because it answered an error. */
+    status?: number;
+    /** Set when the page answered with a refusal or a bot challenge: nothing was probed. */
+    blocked?: string;
+  }> {
     const issues: Issue[] = [];
     const warnings: Issue[] = [];
     const maxClicks = CRAWL_SETTINGS.BROKEN_PAGINATION_MAX_PROBE_CLICKS;
@@ -800,7 +809,14 @@ class PaginationAnalyzer {
     try {
       const context = chromePage.context();
       probePage = await context.newPage();
-      await probePage.goto(url, { waitUntil: 'domcontentloaded', timeout: 5000 });
+      const response = await probePage.goto(url, { waitUntil: 'domcontentloaded', timeout: 5000 });
+      // A refusal, bot challenge or error page is not the page: probing it would read "no next control".
+      if (response) {
+        const status = response.status();
+        const blocked = blockedResponseReason(status, response.headers(), await response.text().catch(() => ''));
+        if (blocked) return { nextProbe: null, issues, warnings, status, blocked };
+        if (status >= 400) return { nextProbe: null, issues, warnings, status };
+      }
 
       // Signature = visible listing size. Reused after each click to detect
       // "content stopped changing" (duplicate) and "content emptied out".

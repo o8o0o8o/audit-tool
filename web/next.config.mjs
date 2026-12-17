@@ -23,7 +23,14 @@ const nextConfig = {
   },
   // Reports are served sandboxed (an opaque origin), so their pages fetch the site fonts cross-origin.
   async headers() {
-    return [{ source: '/assets/fonts/:path*', headers: [{ key: 'Access-Control-Allow-Origin', value: '*' }] }];
+    const noindex = [{ key: 'X-Robots-Tag', value: 'noindex, nofollow' }];
+    return [
+      { source: '/assets/fonts/:path*', headers: [{ key: 'Access-Control-Allow-Origin', value: '*' }] },
+      // Private pages and reports stay out of search results even when linked from elsewhere.
+      { source: '/internal/:path*', headers: noindex },
+      { source: '/r/:path*', headers: noindex },
+      { source: '/scan/:path*', headers: noindex },
+    ];
   },
 };
 

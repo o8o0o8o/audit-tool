@@ -151,7 +151,12 @@ void describe('teaser', () => {
     assert.equal(hasCausalWording(teaser.markdown), false);
     assert.equal(hasCausalWording(teaser.email), false);
     for (const x of HIGHLIGHTS) assert.equal(hasCausalWording(whyItMatters(x)), false, x.rootCause);
-    for (const cause of ['tracking-before-consent', 'unnamed-controls', 'analytics-data-loss', 'email-authentication']) {
+    for (const cause of [
+      'tracking-before-consent',
+      'unnamed-controls',
+      'analytics-data-loss',
+      'email-authentication',
+    ]) {
       const x = { ...HIGHLIGHTS[0], rootCause: cause };
       assert.equal(hasCausalWording(whyItMatters(x)), false, cause);
       assert.notEqual(whyItMatters(x), whyItMatters({ ...x, rootCause: 'unknown' }), `${cause} has its own sentence`);
@@ -197,6 +202,19 @@ void describe('teaser', () => {
     assert.throws(
       () => buildTeaser(lead({ disclosure: [{ check: 'js-secrets', note: '1 finding' }] })),
       /disclose it first/,
+    );
+    // Three causes are not enough without the gate's verdict (no heavy fact), however it is reached.
+    const light = [
+      h('noindex', 'noindex', 'A key page is hidden from search'),
+      h('email-auth', 'email-authentication', 'The domain publishes no DMARC record'),
+      h('unnamed-controls', 'unnamed-controls', '3 buttons have no accessible name'),
+    ];
+    assert.throws(() => buildTeaser(lead({ highlights: light, teaserReady: false })), /did not pass/);
+    // A stale flag does not carry a teaser whose shown facts are all light or medium.
+    assert.throws(
+      () =>
+        buildTeaser(lead({ highlights: light.map((x) => ({ ...x, weight: 'light' as const })), teaserReady: true })),
+      /none of the facts shown is heavy/,
     );
     // Two causes are allowed when the gate was run with a lower threshold and said so.
     const two = buildTeaser(lead({ highlights: HIGHLIGHTS.slice(0, 2), teaserReady: true }));
@@ -263,6 +281,26 @@ void describe('review log and precision loop', () => {
     assert.equal(resumeType('dead-nav-link', suspended), true);
     assert.equal(resumeType('dead-nav-link', suspended), false);
     assert.deepEqual(readSuspended(suspended), {});
+  });
+
+  void it('a suspension file that cannot be read stops the gate instead of reading as empty', () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'lead-suspended-')), 'gate-suspended.json');
+    const broken = '{"dead-nav-link": {"since": "2026-11-20", "domain": "a.example", "reason": "x"},';
+    fs.writeFileSync(file, broken);
+    assert.throws(() => readSuspended(file), /not valid JSON.*Fix it by hand/);
+    // A new suspension does not overwrite the others it could not read.
+    assert.throws(() => suspendType('broken-image', 'b.example', 'y', file), /not valid JSON/);
+    assert.equal(fs.readFileSync(file, 'utf8'), broken);
+    fs.writeFileSync(file, '[]');
+    assert.throws(() => readSuspended(file), /must hold an object/);
+  });
+
+  void it('writes the suspension file and the review log through a temp file and leaves none behind', () => {
+    const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'lead-atomic-'));
+    suspendType('noindex', 'a.example', 'x', path.join(dir2, 'gate-suspended.json'));
+    appendReviewRows([row('noindex', 'approve')], path.join(dir2, 'review-log.csv'));
+    resumeType('noindex', path.join(dir2, 'gate-suspended.json'));
+    assert.deepEqual(fs.readdirSync(dir2).sort(), ['gate-suspended.json', 'review-log.csv']);
   });
 });
 

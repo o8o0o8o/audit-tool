@@ -19,6 +19,9 @@ export const goldenDir = path.join(fixtureDir, 'golden');
 /** Replace ISO timestamps and locale date strings with fixed placeholders. */
 export function normalise(text: string): string {
   return text
+    // The shared CSV cell functions are embedded as compiled source, which depends on the
+    // TypeScript runner's version (lib/utils/csv.ts); tests/history-and-exports.test.ts checks them.
+    .replace(/\/\* csv-cell-source \*\/[\s\S]*?\/\* end csv-cell-source \*\//, '<CSV_CELL_SOURCE>')
     .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/g, '<ISO>')
     .replace(/(id="reportTimestamp">)[^<]*(<\/time>)/g, '$1<LOCAL>$2');
 }

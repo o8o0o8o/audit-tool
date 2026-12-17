@@ -28,6 +28,7 @@ import {
   runControl,
   runGate,
   servedNoindex,
+  vitalsHighlightsFrom,
   type FirstVisit,
   type GateBrowser,
   type GateIo,
@@ -37,6 +38,7 @@ import {
 } from '../lib/leads/truth-gate';
 import { txtChunks } from '../lib/leads/doh';
 import type { EolHit, StackProfile } from '../lib/leads/types';
+import { recheckVerdict, vitalsMetric } from '../lib/leads/lead-file';
 
 const ORIGIN = 'https://example.com';
 const u = (path: string) => `${ORIGIN}${path}`;
@@ -805,6 +807,11 @@ void describe('truth gate: tracking cookies before consent, unnamed controls', (
       'second-method-disagrees',
     );
     assert.equal(await reasonFor({ ...base, status: 403, banner: null }), 'blocked');
+    // The page is gone: an answer, not silence, so a re-check concludes the fact no longer holds.
+    assert.equal(await reasonFor({ ...base, status: 404, banner: null }), 'second-method-disagrees');
+    assert.equal(await reasonFor({ ...base, status: 503, banner: null }), 'no-answer');
+    assert.equal(await reasonFor({ ...base, status: null, banner: null }), 'no-answer');
+    assert.equal(await reasonFor(null), 'no-answer');
     const noBrowser = await runGate(data, null, io({}, clicking({})), { today: TODAY });
     assert.equal(
       noBrowser.candidatesDropped.find((d) => d.type === 'tracking-before-consent')?.reason,
@@ -1066,5 +1073,77 @@ void describe('truth gate: email authentication, analytics data loss', () => {
       /following the site's own link to \/shop changes the page without a reload and sends no page view/,
     );
     assert.match(gate.candidatesDropped.find((d) => d.reason === 'same-root-cause')?.detail ?? '', /example-shop\.de/);
+  });
+});
+
+void describe('truth gate: no answer is not a disagreement', () => {
+  void it('a dead link whose click gets no answer is dropped as no-answer, and a re-check concludes nothing', async () => {
+    const routes = { [u('/pricing')]: snap(200), [u('/old-page')]: snap(200), [u('/careers')]: snap(200) };
+    const approved = await runGate(
+      run(THREE_PAGES),
+      null,
+      io(routes, clicking({ [u('/tools/locale?_lcl=ar_AE')]: 404 })),
+      { today: TODAY },
+    );
+    const shown = approved.highlights;
+    assert.equal(shown.length, 1);
+    const silent: GateBrowser = { ...clicking({}), followLink: async () => null };
+    const later = await runGate(run(THREE_PAGES), null, io(routes, silent), { today: TODAY });
+    assert.equal(later.highlights.length, 0);
+    assert.equal(
+      later.candidatesDropped.find((d) => d.type === 'dead-nav-link' && d.rootCause === 'language-switch')?.reason,
+      'no-answer',
+    );
+    const verdict = recheckVerdict(shown, later);
+    assert.equal(verdict.outcome, 'not-checked', 'the row stays approved');
+    // The browser saw the link working: that is an observed change.
+    const working = await runGate(run(THREE_PAGES), null, io(routes, clicking({})), { today: TODAY });
+    assert.equal(recheckVerdict(shown, working).outcome, 'changed');
+  });
+});
+
+void describe('truth gate: real-user speed facts keep their metric', () => {
+  const crux = (lcp: number, inp: number): RunData['metadata']['cruxData'] => ({
+    target: ORIGIN,
+    targetType: 'origin',
+    formFactor: 'PHONE',
+    metrics: { LCP: { percentiles: { p75: lcp } }, INP: { percentiles: { p75: inp } } },
+  });
+
+  void it('the gate records the metric in the evidence, and vitalsMetric reads it', async () => {
+    const result = await runGate(run(THREE_PAGES, { cruxData: crux(5200, 300) }), null, io({}), { today: TODAY });
+    const speed = result.highlights.find((x) => x.type === 'poor-vitals');
+    assert.equal(speed?.evidence.metric, 'LCP');
+    assert.equal(vitalsMetric(speed!), 'LCP');
+    assert.equal(vitalsMetric({ fact: speed!.fact, evidence: { ...speed!.evidence, metric: undefined } }), 'LCP');
+  });
+
+  void it("an approved INP fact is rechecked against today's INP, even when LCP also turned poor", () => {
+    const base = { control: { homepage: 200, randomMissing: 404 }, checkedAt: '2026-12-01T10:00:00Z' };
+    const [approvedInp] = vitalsHighlightsFrom(crux(3000, 640), base);
+    assert.equal(approvedInp?.evidence.metric, 'INP');
+    const today = vitalsHighlightsFrom(crux(5200, 610), base);
+    assert.deepEqual(
+      today.map((x) => x.evidence.metric),
+      ['LCP', 'INP'],
+    );
+    // The gate keeps one speed fact per root cause: LCP. Read directly, INP still confirms.
+    const gateKept = {
+      highlights: [today[0]!],
+      teaserReady: true,
+      disclosure: [],
+      control: { homepage: 200, randomMissing: 404, blocked: false, statusUnreliable: false, note: null },
+      candidatesDropped: [],
+    };
+    const refreshed = new Set(['poor-vitals']);
+    assert.equal(recheckVerdict([approvedInp!], gateKept, refreshed).outcome, 'changed');
+    const v = recheckVerdict([approvedInp!], gateKept, refreshed, today);
+    assert.equal(v.outcome, 'confirmed');
+    assert.match(v.send[0]!.fact, /610 ms/);
+    // INP back under the band: not confirmed.
+    assert.equal(
+      recheckVerdict([approvedInp!], gateKept, refreshed, vitalsHighlightsFrom(crux(5200, 450), base)).outcome,
+      'changed',
+    );
   });
 });

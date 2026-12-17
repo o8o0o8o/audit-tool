@@ -179,7 +179,7 @@ export interface RedirectAliasRow {
  */
 export async function listRedirectAliases(db: Db, principal: Principal): Promise<RedirectAliasRow[]> {
   requireInternal(principal);
-  const res = await db
+  return db
     .select({
       alias_host: siteAliases.host,
       site_id: sites.id,
@@ -192,5 +192,4 @@ export async function listRedirectAliases(db: Db, principal: Principal): Promise
     .innerJoin(sites, eq(sites.id, siteAliases.siteId))
     .where(eq(siteAliases.reason, 'redirect'))
     .orderBy(asc(sites.host), asc(siteAliases.host));
-  return res;
 }

@@ -196,12 +196,12 @@ export async function reap(
         sql`coalesce(${audits.startedAt}, ${audits.createdAt}) < ${new Date(now.getTime() - lim.importTimeoutMs).toISOString()}::timestamptz`,
       ),
     )
-    .returning({ id: audits.id });
+    .returning({ id: audits.id, attempt: audits.currentAttempt });
   for (const r of abandoned) {
     await db
       .update(auditAttempts)
       .set({ status: 'failed' })
-      .where(and(eq(auditAttempts.auditId, r.id), eq(auditAttempts.attempt, 1)));
+      .where(and(eq(auditAttempts.auditId, r.id), eq(auditAttempts.attempt, r.attempt)));
     out.failed.push(r.id);
     await opts.onFinished?.(r.id);
   }

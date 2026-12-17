@@ -378,6 +378,27 @@ void test(
   },
 );
 
+void test('abandoned import fails its current attempt row', { skip: SKIP_DB }, async () => {
+  const pipeline = await clientPrincipal('pipe-requeued', ['audits:publish']);
+  const t0 = new Date('2026-12-05T10:00:00Z');
+  const b = await beginImport(t.db, files.store, pipeline, { url: 'requeued-import.example', mode: 'quick' }, t0);
+  // Older code could requeue an import, leaving it on a second attempt.
+  await t.db.update(audits).set({ status: 'stalled', currentAttempt: 2 }).where(eq(audits.id, b.audit_id));
+  const attemptStatus = async (attempt: number) =>
+    (await t.db.select().from(auditAttempts).where(eq(auditAttempts.auditId, b.audit_id))).find(
+      (a) => a.attempt === attempt,
+    )?.status;
+  const first = await attemptStatus(1);
+  await t.db
+    .insert(auditAttempts)
+    .values({ auditId: b.audit_id, attempt: 2, dispatchNonce: randomUUID(), status: 'stalled' });
+
+  const r = await reap(t.db, new FakeDispatcher(), { now: new Date(t0.getTime() + 7 * 3600_000) });
+  assert.ok(r.failed.includes(b.audit_id));
+  assert.equal(await attemptStatus(2), 'failed');
+  assert.equal(await attemptStatus(1), first);
+});
+
 void test("redirect aliases are listed for review with the host's own site", { skip: SKIP_DB }, async () => {
   const target = await findOrCreateSite(t.db, 'alias-review-target.example');
   const own = await findOrCreateSite(t.db, 'alias-review-own.example');

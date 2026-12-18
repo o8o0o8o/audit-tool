@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
 const REMOVED_TEST = /\b(test|it|describe)\(/;
-const ADDED_SKIP = /\b(test|it|describe)\.(skip|todo)\(|\{\s*(skip|todo)\b|\bt\.(skip|todo)\(|\.todo\(/;
+const ADDED_SKIP = /^(?!\+?\s*(?:const|let|var)\s*\{).*(?:\b(?:test|it|describe)\.skip\(|\bt\.skip\(|\{\s*(?:skip|todo)\s*[:},]|\.todo\()/;
 
 export type GitRunner = (...args: string[]) => string;
 

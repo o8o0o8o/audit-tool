@@ -29,7 +29,8 @@ function walk(dir: string): string[] {
 
 // Node before 21 has no glob support in `node --test`, so the patterns are expanded here on every version.
 export function expandPatterns(patterns: string[]): string[] {
-  return patterns.flatMap((pattern) => {
+  return patterns.flatMap((given) => {
+    const pattern = path.posix.normalize(given);
     const firstWild = pattern.indexOf('*');
     if (firstWild === -1) {
       if (!existsSync(pattern)) throw new Error(`no test files match ${pattern}`);

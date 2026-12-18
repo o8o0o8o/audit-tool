@@ -35,7 +35,7 @@ export function expandPatterns(patterns: string[]): string[] {
       if (!existsSync(pattern)) throw new Error(`no test files match ${pattern}`);
       return [pattern];
     }
-    const root = path.posix.dirname(pattern.slice(0, firstWild + 1)) || '.';
+    const root = path.posix.dirname(pattern.slice(0, firstWild + 1));
     const re = globToRegExp(pattern);
     let files: string[];
     try {
@@ -58,10 +58,11 @@ export function buildChildArgs(flags: string[], files: string[]): string[] {
   return [require.resolve('tsx/cli'), '--test', ...flags, ...files];
 }
 
-function runChild(flags: string[], files: string[]): Promise<number> {
-  const child = spawn(process.execPath, buildChildArgs(flags, files), { stdio: 'inherit', env: process.env });
-  const forward = (signal: NodeJS.Signals) => child.kill(signal);
-  for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, forward);
+const FORWARDED_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+
+function runChild(flags: string[], files: string[], onSignal: (handler: (signal: NodeJS.Signals) => void) => void): Promise<number> {
+  const child = spawn(process.execPath, buildChildArgs(flags, files), { stdio: 'inherit' });
+  onSignal((signal) => child.kill(signal));
   return new Promise((resolve) => {
     child.once('error', (err) => {
       console.error(`could not start the test runner: ${err.message}`);
@@ -80,16 +81,30 @@ async function main(): Promise<void> {
     console.error((err as Error).message);
     process.exit(1);
   }
-  try {
-    await globalSetup();
-  } catch (err) {
-    console.log(`throwaway Postgres not started: ${(err as Error).message}; platform tests will skip`);
-  }
+  // Handlers go on before setup so a signal during initdb still tears the cluster down; the cluster stays up until the child exits.
+  let received: NodeJS.Signals | undefined;
+  let handle = (signal: NodeJS.Signals): void => {
+    received ??= signal;
+  };
+  const listener = (signal: NodeJS.Signals): void => handle(signal);
+  for (const signal of FORWARDED_SIGNALS) process.on(signal, listener);
   let code: number;
   try {
-    code = await runChild(flags, files);
+    try {
+      await globalSetup();
+    } catch (err) {
+      console.log(
+        `throwaway Postgres not started: ${(err as Error).message}; tests/platform/prospect-domain-lock.test.ts will fail, set DATABASE_URL_TEST to a Postgres to run it`,
+      );
+    }
+    code = received
+      ? 128 + constants.signals[received]
+      : await runChild(flags, files, (handler) => {
+          handle = handler;
+        });
   } finally {
     globalTeardown();
+    for (const signal of FORWARDED_SIGNALS) process.off(signal, listener);
   }
   process.exit(code);
 }

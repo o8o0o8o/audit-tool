@@ -48,11 +48,6 @@ function cleanup(): void {
   dataDir = socketDir = undefined;
 }
 
-function onSignal(signal: NodeJS.Signals): void {
-  cleanup();
-  process.kill(process.pid, signal);
-}
-
 function run(bin: string, args: string[]): void {
   const res = spawnSync(bin, args, { encoding: 'utf8' });
   if (res.status !== 0) throw new Error(`${bin} failed: ${res.stderr || res.stdout}\n${serverLogTail()}`);
@@ -98,7 +93,6 @@ export async function globalSetup(): Promise<void> {
     return;
   }
   process.on('exit', cleanup);
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.once(signal, onSignal);
   try {
     const password = randomBytes(24).toString('hex');
     const port = await startCluster(password);
@@ -109,6 +103,4 @@ export async function globalSetup(): Promise<void> {
   }
 }
 
-export function globalTeardown(): void {
-  cleanup();
-}
+export { cleanup as globalTeardown };

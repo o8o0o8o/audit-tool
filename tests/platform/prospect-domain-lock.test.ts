@@ -2,23 +2,30 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createTestDb, eq, testDatabaseUrl, type TestDb } from './db-harness';
-import { startLocalPostgres, type LocalPostgres } from './local-postgres';
+import { tryStartLocalPostgres, type LocalPostgres } from './local-postgres';
 import { createTestDb as createTestDbAt } from '../../web/db/test-db';
 import { prospects } from '../../web/db/schema';
 import { CoreError } from '../../web/lib/core/errors';
 import { patchProspect, upsertProspect } from '../../web/lib/core/prospects';
 import type { Principal } from '../../web/lib/core/principal';
 
-// Unlike the other platform tests this file does not skip without a database: it is the only proof of the lock,
-// so without DATABASE_URL_TEST it starts a throwaway Postgres of its own.
+// It is the only proof of the lock, so without DATABASE_URL_TEST it starts a throwaway Postgres of its own,
+// and skips only when none can be found or started; a failure after the start still fails.
 let t: TestDb | undefined;
 let local: LocalPostgres | undefined;
+let skipReason: string | undefined;
+
 before(async () => {
   if (testDatabaseUrl()) {
     t = await createTestDb();
     return;
   }
-  local = startLocalPostgres();
+  const started = tryStartLocalPostgres();
+  if ('skipReason' in started) {
+    skipReason = started.skipReason;
+    return;
+  }
+  local = started.local;
   try {
     t = await createTestDbAt(local.url);
   } catch (e) {
@@ -79,11 +86,13 @@ async function seed() {
   return domain;
 }
 
-void test('the domain lock test runs against a database', () => {
+void test('the domain lock test runs against a database', (c) => {
+  if (skipReason) return c.skip(skipReason);
   db();
 });
 
-void test('a sibling mark committed while a patch waits makes the patch refuse', async () => {
+void test('a sibling mark committed while a patch waits makes the patch refuse', async (c) => {
+  if (skipReason) return c.skip(skipReason);
   const domain = await seed();
   const [row] = await db()
     .db.select()
@@ -97,7 +106,8 @@ void test('a sibling mark committed while a patch waits makes the patch refuse',
   );
 });
 
-void test('a sibling mark committed while an upsert waits makes the upsert refuse', async () => {
+void test('a sibling mark committed while an upsert waits makes the upsert refuse', async (c) => {
+  if (skipReason) return c.skip(skipReason);
   const domain = await seed();
   await assert.rejects(
     markSiblingWhileWaiting(domain, `shop.${domain}`, () =>

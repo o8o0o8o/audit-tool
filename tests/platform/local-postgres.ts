@@ -27,9 +27,10 @@ function candidateBinDirs(): string[] {
   return dirs;
 }
 
-function findBinDir(): string {
-  const dir = candidateBinDirs().find((d) => existsSync(path.join(d, 'initdb')) && existsSync(path.join(d, 'pg_ctl')));
-  if (!dir) throw new Error('No test database: set DATABASE_URL_TEST, or install Postgres (initdb and pg_ctl not found)');
+function findBinDir(binDirs: string[]): string {
+  const dir = binDirs.find((d) => existsSync(path.join(d, 'initdb')) && existsSync(path.join(d, 'pg_ctl')));
+  if (!dir)
+    throw new Error('No test database: set DATABASE_URL_TEST, or install Postgres (initdb and pg_ctl not found)');
   return dir;
 }
 
@@ -40,10 +41,13 @@ function run(bin: string, args: string[], logFile?: string): void {
   throw new Error(`${path.basename(bin)} failed: ${r.stderr || r.stdout}${log}`);
 }
 
-export function startLocalPostgres(): LocalPostgres {
-  const binDir = findBinDir();
-  const dir = mkdtempSync('/tmp/pgt-');
-  if (`${dir}/.s.PGSQL.${PORT}`.length > MAX_SOCKET_PATH) throw new Error(`socket path under ${dir} is too long`);
+export function startLocalPostgres(binDirs = candidateBinDirs(), tmpPrefix = '/tmp/pgt-'): LocalPostgres {
+  const binDir = findBinDir(binDirs);
+  const dir = mkdtempSync(tmpPrefix);
+  if (`${dir}/.s.PGSQL.${PORT}`.length > MAX_SOCKET_PATH) {
+    rmSync(dir, { recursive: true, force: true });
+    throw new Error(`socket path under ${dir} is too long`);
+  }
   const data = path.join(dir, 'data');
   const log = path.join(dir, 'log');
   const pgCtl = path.join(binDir, 'pg_ctl');
@@ -68,6 +72,9 @@ export function startLocalPostgres(): LocalPostgres {
     run(path.join(binDir, 'initdb'), ['-D', data, '-A', 'trust', '-U', 'postgres', '--no-sync']);
     run(pgCtl, ['-D', data, '-l', log, '-w', '-o', `-k ${dir} -p ${PORT} -c listen_addresses=''`, 'start'], log);
   } catch (e) {
+    process.off('exit', onExit);
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
     stop('immediate');
     throw e;
   }
@@ -82,4 +89,16 @@ export function startLocalPostgres(): LocalPostgres {
       stop('fast');
     },
   };
+}
+
+/** Starts a throwaway Postgres, or says why none could be found or started; errors after the start are the caller's. */
+export function tryStartLocalPostgres(
+  binDirs = candidateBinDirs(),
+  tmpPrefix?: string,
+): { local: LocalPostgres } | { skipReason: string } {
+  try {
+    return { local: startLocalPostgres(binDirs, tmpPrefix) };
+  } catch (e) {
+    return { skipReason: `no local Postgres: ${e instanceof Error ? e.message : String(e)}` };
+  }
 }

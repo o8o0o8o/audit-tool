@@ -9,7 +9,7 @@ import path from 'node:path';
 const binDir = mkdtempSync(path.join(os.tmpdir(), 'node-only-'));
 symlinkSync(process.execPath, path.join(binDir, 'node'));
 
-void test('without initdb on PATH the global setup skips the throwaway Postgres with a reason', () => {
+void test('without initdb on PATH the global setup leaves the throwaway Postgres out and says why', () => {
   const { DATABASE_URL_TEST: _db, NODE_TEST_CONTEXT: _ctx, ...rest } = process.env;
   const script = `require(${JSON.stringify(path.resolve('tests/global-setup.ts'))})
   .globalSetup()
@@ -25,7 +25,7 @@ void test('without initdb on PATH the global setup skips the throwaway Postgres 
   assert.match(res.stdout, /^DATABASE_URL_TEST=$/m);
 });
 
-void test('without initdb on PATH the throwaway-Postgres domain-lock test skips with a reason', () => {
+void test('without initdb on PATH the throwaway-Postgres domain-lock test still runs and reports the missing Postgres', () => {
   const { NODE_TEST_CONTEXT: _ctx, ...rest } = process.env;
   const res = spawnSync(
     process.execPath,
@@ -45,7 +45,7 @@ void test('without initdb on PATH the throwaway-Postgres domain-lock test skips 
   );
   const output = res.stdout + res.stderr;
   assert.equal(res.status, 0, output);
-  assert.match(output, /# SKIP initdb is not on PATH: install Postgres/);
-  assert.match(output, /^# skipped 1$/m);
-  assert.match(output, /^# fail 0$/m);
+  assert.match(output, /^# skipped 0$/m);
+  assert.match(output, /^# pass 1$/m);
+  assert.doesNotMatch(output, /# SKIP/);
 });

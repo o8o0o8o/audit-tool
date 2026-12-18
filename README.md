@@ -333,7 +333,7 @@ npx playwright install
 yarn typecheck    # tsc --noEmit
 yarn lint         # eslint .   (yarn lint:fix to autofix)
 yarn format       # prettier --write   (yarn format:check to verify)
-yarn test         # tsx --test tests/**/*.test.ts
+yarn test         # tsx scripts/run-tests.ts: global setup, tests, teardown (starts a throwaway Postgres when DATABASE_URL_TEST is unset)
 yarn preview:report  # render the fixture audit to web/public/report/index.html
 ```
 

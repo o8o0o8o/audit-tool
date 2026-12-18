@@ -242,8 +242,8 @@ Before 3.1, two pieces of design work that the design doc leaves open:
 
 ## 6. Tests
 
-- Runner: the repo's existing `tsx --test 'tests/**/*.test.ts'`. Platform tests go in `tests/platform/` and import from `web/` by relative path, as `tests/web-*.test.ts` already do.
-- Database: tests need Docker's Postgres. Each test file creates a schema with a random name in `DATABASE_URL_TEST`, runs the migrations into it, and drops it at the end, so files can run in parallel and never see each other's rows. When `DATABASE_URL_TEST` is not set the platform tests are skipped with a message, so `yarn test` still works without Docker.
+- Runner: `yarn test` runs `scripts/run-tests.ts`, which runs `tests/global-setup.ts` once, then `tsx --test` on `tests/**/*.test.ts` (Node 18+), then tears the setup down. Platform tests go in `tests/platform/` and import from `web/` by relative path, as `tests/web-*.test.ts` already do.
+- Database: tests need Docker's Postgres. Each test file creates a schema with a random name in `DATABASE_URL_TEST`, runs the migrations into it, and drops it at the end, so files can run in parallel and never see each other's rows. When `DATABASE_URL_TEST` is not set (an empty DATABASE_URL_TEST counts as unset, and `web/.env.local` is then not read), `yarn test` starts a throwaway Postgres cluster (`initdb` + `pg_ctl`, as a non-root user) and removes it at the end; with no Postgres installed `yarn test` prints a message, the other platform tests are skipped, and the domain-lock test (`tests/platform/prospect-domain-lock.test.ts`) fails on purpose, so set `DATABASE_URL_TEST` or install Postgres.
 - Time: `core` functions that depend on time take a `now` argument, as `newRunId` does today, so the reaper and expiry tests need no waiting.
 - Workers: most tests use a fake `Dispatcher` that records requests. Three tests start a real worker against a local fixture site (served from `tests/fixtures/`): one clean quick scan, one killed and resumed, one redirecting to a guarded domain. They are slow and carry a `slow` tag.
 - No test reaches the internet.

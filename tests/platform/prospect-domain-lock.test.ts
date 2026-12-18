@@ -22,12 +22,15 @@ before(async () => {
   try {
     t = await createTestDbAt(local.url);
   } catch (e) {
-    throw new Error(`migrations failed on the local Postgres from ${local.binDir}`, { cause: e });
+    throw new Error(`could not connect to or migrate the local Postgres from ${local.binDir}`, { cause: e });
   }
 });
 after(async () => {
-  await t?.close();
-  local?.stop();
+  try {
+    await t?.close();
+  } finally {
+    local?.stop();
+  }
 });
 
 const internal: Principal = { kind: 'internal', label: 'internal' };

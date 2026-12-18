@@ -176,6 +176,7 @@ function generatePerformanceCSV(jsonData: AuditJsonData) {
     [
       'URL',
       'TTFB (ms)',
+      'Redirect (ms)',
       'FCP (ms)',
       'LCP (ms)',
       'CLS',
@@ -198,6 +199,7 @@ function generatePerformanceCSV(jsonData: AuditJsonData) {
         [
           url,
           data.TTFB ?? '',
+          (data.vitals?.redirectTime as number | undefined) ?? '',
           data.FCP ?? '',
           data.LCP ?? '',
           data.CLS ?? '',

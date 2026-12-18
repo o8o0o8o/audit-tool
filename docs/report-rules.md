@@ -203,6 +203,17 @@ instead of `homeRedirect`. This also holds on `--proceed`: a `homeRedirect` rest
 from the checkpoint to a host other than `AUDIT_GUARDED_HOST` is dropped and
 `homeRedirectRefused` is recorded instead.
 
+**Redirect time is not page time.** TTFB, FCP and LCP count from navigation start,
+so on a page reached through a redirect they include the redirect. The raw values are
+kept (CSV, history, comparison, print numbers), and next to them `vitals.redirectTime`
+and the page's own `ownTTFB` / `ownFCP` / `ownLCP`. The TTFB/FCP/LCP findings and the
+Performance score use the own values (raw when a page has none, as in older
+checkpoints). The redirect gets its own finding, "Redirects delay the page"
+(`redirect-chain-analyzer.ts`): MEDIUM when the redirects take over 800 ms or cross
+domains (apex and `www.` are one), HIGH when over 800 ms and cross-domain or 2+ hops.
+A redirect with no timing at all is reported only when it crosses domains, without a
+time. The LCP breakdown and the slowest-pages table show the Redirect part.
+
 **Content checks only see real HTML pages.** Site-wide content validators in
 `runSiteWideValidation` receive `contentPages`: status 200, not `redirectOnly`, not
 `nonHtml` (an image/PDF linked from a post; also never queued — `isNonPageAsset`).

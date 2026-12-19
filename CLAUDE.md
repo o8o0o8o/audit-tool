@@ -445,6 +445,8 @@ audit-results/
 - Page size > 6MB
 - Requests > 20
 
+TTFB, FCP and LCP are judged on the page's own time: on a redirected page the redirect time (`vitals.redirectTime`, `computeRedirectTiming` in `lib/crawler/vitals-collector.ts`) is taken out and reported as its own finding ("Redirects delay the page"); the raw values are kept. See `docs/report-rules.md` §5.
+
 ### Content Quality Thresholds
 
 - Title: 30-60 characters optimal

@@ -4,13 +4,15 @@
  * Based on Google's web-vitals library methodology
  */
 
-import { THRESHOLDS } from '../constants';
+import { REDIRECT_FETCH_LAG_EPSILON_MS, THRESHOLDS } from '../constants';
 import { incrementCounter } from '../utils';
 import type { ChromePage } from '../types';
 
 // ─── Vitals-specific interfaces ─────────────────────────────────────────────
 
 interface LCPSubParts {
+  /** Time spent on redirects before the page's own request; `ttfb` excludes it. */
+  redirect?: number;
   ttfb: number;
   resourceLoad: number;
   resourceDelay: number;
@@ -73,6 +75,39 @@ interface CollectedVitals {
   domContentLoaded: number;
   domComplete: number;
   loadEvent: number;
+
+  // Redirect split: TTFB/FCP/LCP above stay raw (from navigation start)
+  redirectTime: number;
+  redirectTimeSource?: RedirectTimeSource;
+  ownTTFB: number;
+  ownFCP: number;
+  ownLCP: number;
+}
+
+/** Navigation entry fields, ms from navigation start (0 when the browser hides them). */
+interface NavTiming {
+  startTime: number;
+  fetchStart: number;
+  redirectStart: number;
+  redirectEnd: number;
+  workerStart: number;
+}
+
+type RedirectTimeSource = 'nav' | 'hops' | 'estimate';
+
+interface RedirectTimingOptions {
+  /** The crawl saw at least one redirect hop for this page. */
+  sawRedirect: boolean;
+  /** Duration of each redirect hop in ms, as the crawler timed it; null when a hop has no timing. */
+  hopTimings?: ReadonlyArray<number | null>;
+}
+
+interface RedirectTiming {
+  redirectTime: number;
+  redirectTimeSource?: RedirectTimeSource;
+  ownTTFB: number;
+  ownFCP: number;
+  ownLCP: number;
 }
 
 interface VitalsThresholdResult {
@@ -107,6 +142,7 @@ interface LCPAnalysis {
   bottleneck: string;
   bottleneckValue?: number;
   percentages?: {
+    redirect?: number;
     ttfb: number;
     resourceDelay: number;
     resourceLoad: number;
@@ -145,15 +181,14 @@ interface LongTaskAnalysis {
  * includes the emulated latency). Only ever raises TTFB; the added time comes
  * out of the later LCP sub-parts so they still sum to LCP.
  */
-function applyEmulatedLatencyToTtfb<T extends Pick<CollectedVitals, 'TTFB'> & { lcpSubParts?: LCPSubParts }>(
-  vitals: T,
-  navRequestMs: number,
-  cdpRequestMs: number,
-): T {
+function applyEmulatedLatencyToTtfb<
+  T extends Pick<CollectedVitals, 'TTFB'> & { ownTTFB?: number; lcpSubParts?: LCPSubParts },
+>(vitals: T, navRequestMs: number, cdpRequestMs: number): T {
   const delta = cdpRequestMs - navRequestMs;
   if (!(delta > 0) || !Number.isFinite(delta)) return vitals;
   const round = (n: number) => Number(n.toFixed(2));
   const out = { ...vitals, TTFB: round(vitals.TTFB + delta) };
+  if (vitals.ownTTFB != null) out.ownTTFB = round(vitals.ownTTFB + delta);
   if (vitals.lcpSubParts) {
     const sp = { ...vitals.lcpSubParts, ttfb: round(vitals.lcpSubParts.ttfb + delta) };
     // Take the added time out of the later parts so they still sum to LCP
@@ -169,14 +204,65 @@ function applyEmulatedLatencyToTtfb<T extends Pick<CollectedVitals, 'TTFB'> & { 
   return out;
 }
 
+function redirectTimeFrom(
+  nav: NavTiming,
+  { sawRedirect, hopTimings = [] }: RedirectTimingOptions,
+): { time: number; source?: RedirectTimeSource } {
+  if (nav.redirectStart > 0 && nav.redirectEnd > nav.redirectStart) {
+    return { time: nav.redirectEnd - nav.redirectStart, source: 'nav' };
+  }
+  if (!sawRedirect) return { time: 0 };
+  if (hopTimings.length > 0 && hopTimings.every((t) => t != null && t >= 0)) {
+    return { time: hopTimings.reduce<number>((sum, t) => sum + (t ?? 0), 0), source: 'hops' };
+  }
+  // Cross-origin redirects hide redirectStart/End; the gap before fetchStart is the redirect,
+  // except a service worker's boot, which starts at workerStart.
+  const fetchAt = nav.workerStart > 0 ? Math.min(nav.workerStart, nav.fetchStart) : nav.fetchStart;
+  const estimate = fetchAt - nav.startTime - REDIRECT_FETCH_LAG_EPSILON_MS;
+  return estimate > 0 ? { time: estimate, source: 'estimate' } : { time: 0 };
+}
+
+/**
+ * Splits raw TTFB/FCP/LCP (from navigation start) into redirect time and the page's own time.
+ * The navigation entry is exact for same-origin redirects; otherwise the crawler's hop timings,
+ * then the fetchStart lag, are used, and only when the crawl saw a redirect.
+ */
+function computeRedirectTiming(
+  nav: NavTiming,
+  raw: Pick<CollectedVitals, 'TTFB' | 'FCP' | 'LCP'>,
+  opts: RedirectTimingOptions,
+): RedirectTiming {
+  const { time, source } = redirectTimeFrom(nav, opts);
+  const redirectTime = Number(time.toFixed(2));
+  const own = (value: number) => Number(Math.max(value - redirectTime, 0).toFixed(2));
+  return {
+    redirectTime,
+    ...(source ? { redirectTimeSource: source } : {}),
+    ownTTFB: own(raw.TTFB),
+    ownFCP: own(raw.FCP),
+    ownLCP: own(raw.LCP),
+  };
+}
+
+/** Moves the redirect out of the LCP `ttfb` part into its own `redirect` part. */
+function splitRedirectFromSubParts(subParts: LCPSubParts, redirectTime: number): LCPSubParts {
+  if (!(redirectTime > 0)) return subParts;
+  const redirect = Math.min(redirectTime, subParts.ttfb);
+  return { ...subParts, redirect, ttfb: Number((subParts.ttfb - redirect).toFixed(2)) };
+}
+
 class VitalsCollector {
   /**
    * Collect all performance metrics from a page
    * @param {object} page - Playwright page object
+   * @param {object} redirect - what the crawl saw of the redirect chain before the page loaded
    * @returns {Promise<object>} Collected vitals and advanced metrics
    */
-  static async collectVitals(page: ChromePage): Promise<CollectedVitals> {
-    const vitals = await page.evaluate((clsWaitTime) => {
+  static async collectVitals(
+    page: ChromePage,
+    redirect: RedirectTimingOptions = { sawRedirect: false },
+  ): Promise<CollectedVitals> {
+    const measured = (await page.evaluate((clsWaitTime) => {
       return new Promise((resolve) => {
         const metrics = {
           // Core Web Vitals
@@ -228,6 +314,7 @@ class VitalsCollector {
           domContentLoaded: 0,
           domComplete: 0,
           loadEvent: 0,
+          navTiming: { startTime: 0, fetchStart: 0, redirectStart: 0, redirectEnd: 0, workerStart: 0 },
         };
 
         let lcpFired = false;
@@ -405,6 +492,7 @@ class VitalsCollector {
             domContentLoaded: Number(metrics.domContentLoaded.toFixed(2)),
             domComplete: Number(metrics.domComplete.toFixed(2)),
             loadEvent: Number(metrics.loadEvent.toFixed(2)),
+            navTiming: metrics.navTiming,
           });
         };
 
@@ -450,6 +538,13 @@ class VitalsCollector {
             metrics.domContentLoaded = nav.domContentLoadedEventEnd - activationStart;
             metrics.domComplete = nav.domComplete - activationStart;
             metrics.loadEvent = nav.loadEventEnd - activationStart;
+            metrics.navTiming = {
+              startTime: nav.startTime,
+              fetchStart: nav.fetchStart,
+              redirectStart: nav.redirectStart,
+              redirectEnd: nav.redirectEnd,
+              workerStart: nav.workerStart,
+            };
 
             // Store TTFB for LCP sub-parts
             metrics.lcpTTFB = metrics.TTFB;
@@ -629,9 +724,15 @@ class VitalsCollector {
           }
         }, clsWaitTime + 1000);
       });
-    }, THRESHOLDS.CLS_COLLECTION_TIME);
+    }, THRESHOLDS.CLS_COLLECTION_TIME)) as Omit<CollectedVitals, keyof RedirectTiming> & { navTiming: NavTiming };
 
-    return vitals as CollectedVitals;
+    const { navTiming, ...vitals } = measured;
+    const timing = computeRedirectTiming(navTiming, vitals, redirect);
+    return {
+      ...vitals,
+      ...timing,
+      lcpSubParts: splitRedirectFromSubParts(vitals.lcpSubParts, timing.redirectTime),
+    };
   }
 
   /**
@@ -750,10 +851,15 @@ class VitalsCollector {
       return { bottleneck: 'unknown', recommendations: [] };
     }
 
-    const { ttfb, resourceLoad, resourceDelay, renderDelay } = lcpSubParts;
+    const { redirect = 0, ttfb, resourceLoad, resourceDelay, renderDelay } = lcpSubParts;
     const recommendations: string[] = [];
     let bottleneck = 'none';
     let bottleneckValue = 0;
+
+    if (redirect > bottleneckValue) {
+      bottleneck = 'redirect';
+      bottleneckValue = redirect;
+    }
 
     // Identify the largest contributor
     if (ttfb > bottleneckValue) {
@@ -774,6 +880,9 @@ class VitalsCollector {
     }
 
     // Generate recommendations based on bottleneck
+    if (redirect > 600) {
+      recommendations.push('Link to the final URL so visitors skip the redirect before the page');
+    }
     if (ttfb > 600) {
       recommendations.push('Improve server response time (TTFB) with caching, CDN, or server optimization');
     }
@@ -791,6 +900,7 @@ class VitalsCollector {
       bottleneck,
       bottleneckValue,
       percentages: {
+        ...(redirect > 0 ? { redirect: Math.round((redirect / lcp) * 100) } : {}),
         ttfb: lcp > 0 ? Math.round((ttfb / lcp) * 100) : 0,
         resourceDelay: lcp > 0 ? Math.round((resourceDelay / lcp) * 100) : 0,
         resourceLoad: lcp > 0 ? Math.round((resourceLoad / lcp) * 100) : 0,
@@ -888,9 +998,10 @@ class VitalsCollector {
   }
 }
 
-export { VitalsCollector, applyEmulatedLatencyToTtfb };
+export { VitalsCollector, applyEmulatedLatencyToTtfb, computeRedirectTiming, splitRedirectFromSubParts };
 export type {
   CollectedVitals,
+  NavTiming,
   LCPSubParts,
   CLSEntry,
   LongTaskEntry,

@@ -3,9 +3,49 @@
  * Detects redirect chains, loops, and inefficient redirect patterns
  */
 
-import { SEVERITY } from '../../constants';
+import { SEVERITY, THRESHOLDS } from '../../constants';
 import { incrementCounter, stripWww, getHostname, shortenUrl } from '../../utils';
 import type { Issue, PageInfo } from '../../types';
+
+/**
+ * The time the redirects took before the page's own request: the crawl's measured split
+ * (`vitals.redirectTime`), else the sum of hop timings (older checkpoints); undefined when neither,
+ * or when any hop has no timing or the checkpoint cut the chain to 10 entries (a partial sum
+ * would understate the cost).
+ */
+function redirectTime(pageData: PageInfo): number | undefined {
+  const measured = pageData.vitals?.redirectTime as number | undefined;
+  if (measured != null) return measured;
+  const chain = pageData.redirectChain ?? [];
+  if ((pageData.redirectCount ?? 0) > chain.length) return undefined;
+  const hops = chain.slice(0, -1);
+  if (hops.length === 0 || hops.some((r) => r.timing == null)) return undefined;
+  return hops.reduce((sum, r) => sum + (r.timing ?? 0), 0);
+}
+
+/**
+ * Redirect cost as its own finding: MEDIUM when the redirects take over the TTFB budget or cross
+ * domains (apex and www. are one), HIGH when slow and also cross-domain or 2+ hops.
+ */
+function redirectCost(pageData: PageInfo, url: string, hops: number): { time?: number; issue?: Issue } {
+  const time = redirectTime(pageData);
+  const urls = [url, ...(pageData.redirectChain ?? []).map((r) => r.url)];
+  const hosts = [...new Set(urls.map((u) => getHostname(u)).filter((h): h is string => !!h).map(stripWww))];
+  const crossDomain = hosts.length > 1;
+  const slow = time != null && time > THRESHOLDS.TTFB;
+  if (!slow && !crossDomain) return { time };
+
+  const path = hosts.join(' → ');
+  const took = time != null && time > 0 ? ` took ${Math.round(time)}ms` : '';
+  return {
+    time,
+    issue: {
+      message: 'Redirects delay the page',
+      detail: `${hops} redirect hop${hops === 1 ? '' : 's'} (${path})${took} before the page's own request started. Link to the final URL so visitors skip the redirect.`,
+      severity: slow && (crossDomain || hops >= 2) ? SEVERITY.HIGH : SEVERITY.MEDIUM,
+    },
+  };
+}
 
 class RedirectChainAnalyzer {
   /**
@@ -61,11 +101,6 @@ class RedirectChainAnalyzer {
         }
       }
 
-      // Track redirect time if available
-      if (redirect.timing) {
-        info.totalRedirectTime += redirect.timing;
-      }
-
       // previousUrl tracking removed - not currently used
     }
 
@@ -90,6 +125,10 @@ class RedirectChainAnalyzer {
         severity: SEVERITY.MEDIUM,
       });
     }
+
+    const cost = redirectCost(pageData, url, hops);
+    info.totalRedirectTime = cost.time ?? 0;
+    if (cost.issue) issues.push(cost.issue);
 
     // Check for separate HTTP→HTTPS and www redirects (should be combined)
     if (info.hasHttpToHttps && info.hasWwwRedirect && hops >= 2) {

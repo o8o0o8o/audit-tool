@@ -77,3 +77,31 @@ void test('redirect-cost-finding: a redirect loop stays a loop finding', () => {
   assert.ok(res.issues.some((i) => i.message === 'Redirect loop detected'));
   assert.equal(costOf(res), undefined);
 });
+
+void test('redirect-cost-finding: a hop without a timing gives no time rather than a partial sum', () => {
+  const same = analyze([
+    { url: 'https://a.test/x', status: 301, timing: 600 },
+    { url: 'https://a.test/y', status: 301 },
+    { url: 'https://a.test/z', status: 200 },
+  ]);
+  assert.equal(same.info.totalRedirectTime, 0);
+  assert.equal(costOf(same), undefined);
+
+  const cross = costOf(
+    analyze([
+      { url: 'https://a.test/', status: 301, timing: 900 },
+      { url: 'https://b.test/', status: 301 },
+      { url: 'https://b.test/x', status: 200 },
+    ]),
+  );
+  assert.equal(cross?.severity, SEVERITY.MEDIUM);
+  assert.doesNotMatch(cross?.detail ?? '', /took/);
+});
+
+void test('redirect-cost-finding: a chain the checkpoint cut to 10 entries gives no partial sum', () => {
+  const chain = Array.from({ length: 10 }, (_, i) => ({ url: `https://a.test/${i}`, status: 301, timing: 100 }));
+  const url = chain[0].url;
+  const res = RedirectChainAnalyzer.analyze({ url, redirectChain: chain, redirectCount: 12 } as PageInfo, url);
+  assert.equal(res.info.totalRedirectTime, 0);
+  assert.equal(costOf(res), undefined);
+});

@@ -9,13 +9,18 @@ import type { Issue, PageInfo } from '../../types';
 
 /**
  * The time the redirects took before the page's own request: the crawl's measured split
- * (`vitals.redirectTime`), else the sum of hop timings (older checkpoints); undefined when neither.
+ * (`vitals.redirectTime`), else the sum of hop timings (older checkpoints); undefined when neither,
+ * or when any hop has no timing or the checkpoint cut the chain to 10 entries (a partial sum
+ * would understate the cost).
  */
 function redirectTime(pageData: PageInfo): number | undefined {
   const measured = pageData.vitals?.redirectTime as number | undefined;
   if (measured != null) return measured;
-  const timings = (pageData.redirectChain ?? []).map((r) => r.timing).filter((t): t is number => t != null);
-  return timings.length > 0 ? timings.reduce((sum, t) => sum + t, 0) : undefined;
+  const chain = pageData.redirectChain ?? [];
+  if ((pageData.redirectCount ?? 0) > chain.length) return undefined;
+  const hops = chain.slice(0, -1);
+  if (hops.length === 0 || hops.some((r) => r.timing == null)) return undefined;
+  return hops.reduce((sum, r) => sum + (r.timing ?? 0), 0);
 }
 
 /**

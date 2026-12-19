@@ -1002,7 +1002,6 @@ export { VitalsCollector, applyEmulatedLatencyToTtfb, computeRedirectTiming, spl
 export type {
   CollectedVitals,
   NavTiming,
-  RedirectTimingOptions,
   LCPSubParts,
   CLSEntry,
   LongTaskEntry,

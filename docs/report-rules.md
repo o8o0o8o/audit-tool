@@ -211,8 +211,9 @@ Performance score use the own values (raw when a page has none, as in older
 checkpoints). The redirect gets its own finding, "Redirects delay the page"
 (`redirect-chain-analyzer.ts`): MEDIUM when the redirects take over 800 ms or cross
 domains (apex and `www.` are one), HIGH when over 800 ms and cross-domain or 2+ hops.
-A redirect with no timing at all is reported only when it crosses domains, without a
-time. The LCP breakdown and the slowest-pages table show the Redirect part.
+A redirect whose time is not fully known (a hop without a timing, or a chain the
+checkpoint cut to 10 entries) gets no time, never a partial sum, and is reported only
+when it crosses domains, without a time. The LCP breakdown and the slowest-pages table show the Redirect part.
 
 **Content checks only see real HTML pages.** Site-wide content validators in
 `runSiteWideValidation` receive `contentPages`: status 200, not `redirectOnly`, not
@@ -392,6 +393,10 @@ and the Phase 2 report. The CSV export is unaffected. Covered by
   `--limit` (passive and the public profile are never turned off); the site
   probes get these resolved values (`siteProbeRunSettings`), not the command
   line or `SEO_AUDIT_PROFILE`.
+- **TTFB, FCP and LCP are scored on the page's own time** (redirect time taken
+  out, §5). This is not a setting, so runs are still compared, but against a
+  run from before this method a site with redirected pages can show a
+  Performance gain that comes only from the new method.
 - **Issue counts are page counts.** History snapshots, `issues_breakdown.csv`
   and the HTML report's CSV export and "minimum pages" filter use the
   finding's `count`, not the length of its example list (capped at 100).

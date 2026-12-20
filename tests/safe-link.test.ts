@@ -1,6 +1,5 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright';
 import {
   clickPickedLink,
   collectSameSiteLinks,
@@ -8,6 +7,7 @@ import {
   unsafeLink,
   type LinkCandidate,
 } from '../lib/analyzers/visual/safe-link';
+import { startTestBrowser } from './helpers/browser';
 
 const link = (index: number, href: string, text: string, inNav = false): LinkCandidate => ({
   index,
@@ -56,7 +56,7 @@ void describe('choosing a link to click on a prospect site', () => {
   });
 
   void it('collects visible same-site links in the page and marks them for the click', async () => {
-    const browser = await chromium.launch();
+    const browser = await startTestBrowser();
     try {
       const page = await browser.newPage();
       await page.route('**/*', (route) =>
@@ -92,7 +92,7 @@ void describe('choosing a link to click on a prospect site', () => {
   });
 
   void it('clickPickedLink', async () => {
-    const browser = await chromium.launch();
+    const browser = await startTestBrowser();
     try {
       const page = await browser.newPage();
       await page.route('**/*', (route) =>
@@ -117,7 +117,7 @@ void describe('choosing a link to click on a prospect site', () => {
   });
 
   void it('a decoy element carrying data-audit-link="0" before the real link does not receive the click', async () => {
-    const browser = await chromium.launch();
+    const browser = await startTestBrowser();
     try {
       const page = await browser.newPage();
       await page.route('**/*', (route) =>

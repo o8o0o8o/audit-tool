@@ -13,6 +13,7 @@ import { CrawlerEngine } from '../lib/crawler/crawler-engine';
 import { NavigationBudget, stopAtPageBudget } from '../lib/crawler/page-cap';
 import type { CrawlResults } from '../lib/crawler/crawler-types';
 import { tagProbePageLoads } from '../lib/analyzers/site-checks/tag-behavior-probe';
+import { startTestBrowser } from './helpers/browser';
 
 const ORIGIN = 'https://lead.test';
 
@@ -68,9 +69,8 @@ void describe('lead scan page budget', () => {
     t.mock.method(globalThis, 'fetch', () => Promise.reject(new Error('no network in this test')));
     const evidenceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lead-budget-'));
     const documents: string[] = [];
-    const launch = chromium.launch.bind(chromium);
     t.mock.method(chromium, 'launch', async (options?: LaunchOptions) => {
-      const browser = await launch(options);
+      const browser = await startTestBrowser(options);
       const newContext = browser.newContext.bind(browser);
       browser.newContext = async (contextOptions?: BrowserContextOptions) => {
         const context = await newContext(contextOptions);
@@ -156,9 +156,8 @@ void describe('lead scan page budget', () => {
   void it('a wait-and-retry after HTTP 429 past the budget leaves the page unloaded, not failed', async (t) => {
     t.mock.method(globalThis, 'fetch', () => Promise.reject(new Error('no network in this test')));
     const documents: string[] = [];
-    const launch = chromium.launch.bind(chromium);
     t.mock.method(chromium, 'launch', async (options?: LaunchOptions) => {
-      const browser = await launch(options);
+      const browser = await startTestBrowser(options);
       const newContext = browser.newContext.bind(browser);
       browser.newContext = async (contextOptions?: BrowserContextOptions) => {
         const context = await newContext(contextOptions);
@@ -224,9 +223,8 @@ void describe('lead scan page budget', () => {
   void it('a page that failed and is then stopped by the budget on retry counts as unloaded, not as failed', async (t) => {
     t.mock.method(globalThis, 'fetch', () => Promise.reject(new Error('no network in this test')));
     const documents: string[] = [];
-    const launch = chromium.launch.bind(chromium);
     t.mock.method(chromium, 'launch', async (options?: LaunchOptions) => {
-      const browser = await launch(options);
+      const browser = await startTestBrowser(options);
       const newContext = browser.newContext.bind(browser);
       browser.newContext = async (contextOptions?: BrowserContextOptions) => {
         const context = await newContext(contextOptions);
@@ -295,7 +293,7 @@ void describe('lead scan page budget', () => {
     const html = `<!doctype html><html><body><header><nav><a href="/catalog">Catalog</a></nav></header>
       <h1>Garden furniture</h1><form action="/find"><input type="search" name="q" aria-label="Search"></form>
       </body></html>`;
-    const browser = await chromium.launch();
+    const browser = await startTestBrowser();
     try {
       const searched = async (mayLoad?: () => boolean) => {
         const context = await browser.newContext({ viewport: { width: 414, height: 896 } });

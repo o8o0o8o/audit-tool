@@ -22,6 +22,7 @@ import { buildReportMarkdown, loadArtifacts } from '../lib/phase2/phase2-runner'
 import { SEOData } from '../lib/seo-data';
 import { generateHTML } from '../generateHTML';
 import type { PageInfo } from '../lib/types';
+import { startTestBrowser } from './helpers/browser';
 
 const ORIGIN = 'https://brand.com';
 const ALIASES = ['https://www.brand.co.uk'];
@@ -165,9 +166,8 @@ void describe('home domain move', () => {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     t.after(() => server.close());
     const { port } = server.address() as AddressInfo;
-    const launch = chromium.launch.bind(chromium);
     t.mock.method(chromium, 'launch', async (options?: LaunchOptions) => {
-      const browser = await launch({
+      const browser = await startTestBrowser({
         ...options,
         args: [
           ...(options?.args ?? []),

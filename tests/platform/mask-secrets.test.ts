@@ -1,7 +1,7 @@
 /** Secrets masking of stored files (design §8.14), checkpoint snapshots, process control, the audit's env. */
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -9,6 +9,7 @@ import path from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { createTestDb, SKIP_DB, type TestDb } from './db-harness';
 import { SECRET, tempStore, writeFixtureRun } from './helpers';
+import { psSkipReason } from '../helpers/ps-skip';
 import { audits } from '../../web/db/schema';
 import { findOrCreateSite } from '../../web/lib/core/sites';
 import { deleteFinishedCheckpoints } from '../../web/lib/core/retention';
@@ -314,19 +315,9 @@ const stat = (pid: number) => {
 };
 const sleeper = 'setInterval(() => {}, 1000)';
 
-// Some sandboxes refuse to run `ps` at all; proc-tree then returns null, which these tests cannot tell from a bug.
-// Only a refused spawn skips; a ps that starts and then fails or hangs must fail the tests, not hide behind a skip.
-function psRefused(): string | false {
-  try {
-    execFileSync('ps', ['-p', String(process.pid), '-o', 'pid='], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000 });
-    return false;
-  } catch (e) {
-    const code = (e as NodeJS.ErrnoException).code;
-    if (code !== 'EPERM' && code !== 'EACCES' && code !== 'ENOENT') return false;
-    return `ps cannot run here (${(e as Error).message.split('\n')[0]}): process inspection unavailable`;
-  }
-}
-const NO_PS = psRefused();
+const NO_PS = psSkipReason(
+  spawnSync('ps', ['-p', String(process.pid), '-o', 'pid='], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000 }),
+);
 
 async function waitFor(fn: () => boolean, ms = 5000) {
   for (const end = Date.now() + ms; Date.now() < end; ) {

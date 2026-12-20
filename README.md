@@ -228,7 +228,7 @@ npx tsx historyManager.ts save audit-results/example.com/<timestamp>/SEOAnalysis
 npx tsx historyManager.ts compare example.com 1 2   # 1-based, as `list` prints them
 
 # Compare two audits (HTML report)
-npx tsx generateComparison.ts example.com 0 1
+npx tsx generateComparison.ts example.com 1 2
 ```
 
 ## Lead pipeline (prospect sites)

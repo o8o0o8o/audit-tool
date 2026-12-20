@@ -30,7 +30,7 @@ This tool performs comprehensive SEO audits by:
 
 Full file tree and design notes live in `docs/architecture.md`. **Read the matching section there before changing** the crawler/evidence capture, Phase 2 report (`lib/phase2/`), Phase 3 verification (`lib/phase3/`, live checkers and their never-refute rules), Phase 4 content research (`lib/phase4/`), or the `--llm` / `--repo` layers. Report ranking rules: `docs/report-rules.md`; per-check rules: `docs/validation-rules.md`.
 
-**LLM effort policy.** Every LLM call this tool makes (the `--verify` LLM fallback, the `--llm` pass set — narrative, findings, repo, revalidation — and the Phase 4 content-research steps, across both the API and `claude` CLI transports) goes through the one shared client `lib/phase4/llm-client.ts` (`callLlmText`: endpoint, model, timeout, usage recording, API-or-CLI choice, disk cache; callers pass their usage category) must use **low effort**: no extended thinking on API calls, and `--effort low` on the CLI. These tasks are simple classification/prose — low effort keeps cost and latency down. Apply this default when adding or modifying any LLM call. Prompts carry crawled page text, so the CLI runs as a plain text model: `claude -p --output-format json --effort low --tools "" --strict-mcp-config --no-session-persistence --setting-sources user` in a private empty folder made once per process (`buildClaudeCliArgs` / `claudeCliSpawnOptions` in `lib/phase2/claude-cli.ts`; never `--bare`, which skips the login the keyless path uses). The user's own `~/.claude` settings and hooks still apply. A CLI too old for these flags is reported once and not used for the rest of the run. The client runs at most 4 calls at once (a call waiting to retry holds no slot), retries an API 429 / 529 up to 3 attempts with backoff (gives up when `retry-after` is over 30 s), and never uses or caches a reply whose stop reason is not `end_turn` / `stop_sequence` (`max_tokens`, `refusal`, …) or a CLI `is_error` reply.
+**LLM effort policy.** Every LLM call goes through `callLlmText` (`lib/phase4/llm-client.ts`) at low effort, with its usage category passed explicitly. Transport, CLI flags, concurrency and retry rules: "LLM effort policy" in `docs/architecture.md`.
 
 ## Code map
 
@@ -51,7 +51,7 @@ Per-file notes, every CLI flag and each analyzer family: `docs/architecture.md` 
 - Phase 3 never refutes visual, agentic, Domain & Exposure or Analytics & Tags findings.
 - Visual and agentic findings never count in the SEO or Technical score.
 - security.txt and ads.txt / app-ads.txt are fetched once before the crawl (`site-text-files-analyzer.ts`).
-- Lead pipeline: read `docs/gtm/sales-audit-system.md` and the "Lead pipeline" paragraph of `docs/architecture.md` before changing `lib/leads/`, `--lead` or `--passive`. The full audit is unchanged without `--lead` (`tests/lead-mode-isolation.test.ts`); lead scans never write under `audit-results/`; prospect sites get passive checks only; a teaser fact needs a second-method re-check and a passing control; teaser text never claims a cause; `do_not_contact` rows are never touched.
+- Lead pipeline: before changing `lib/leads/`, `scripts/lead-pipeline.ts`, `--lead` or `--passive`, read `docs/gtm/sales-audit-system.md` and, in `docs/architecture.md`, the "scripts/lead-pipeline.ts + lib/leads/" section (its rules that must hold) and the "Lead pipeline" paragraph.
 
 ## Tool comparison
 
@@ -74,15 +74,15 @@ npx tsx start.ts --origin=<website-url> [--perf] [--save-html] [--screenshots] [
 
 ### Audit platform (local build)
 
-`docs/platform-api.md` is the design (Postgres, MCP server, API keys, workers); `docs/platform-api-build.md` is how to run it locally. **Read both before changing `web/lib/core/`, `web/lib/platform/`, `web/db/`, `lib/model/`, `lib/platform-worker/` or `scripts/platform-worker.ts`.** Run it: `docker compose up -d db`, `yarn --cwd web db:migrate`, `yarn --cwd web dev`, `yarn --cwd web crons`, `yarn --cwd web key:create --name=… --scopes=…`, `yarn --cwd web admin:create --email=…` (a person who logs in to `/internal`; usage per user is at `/internal/usage`; `/internal/mcp` gives them a personal API key inside a prompt for their AI assistant); MCP at `http://localhost:3000/api/mcp`. Rules that must hold: every core function takes a `Principal` and checks scopes itself; the scan guard runs at start, at dispatch and on a cross-domain redirect; a blocked request is never evidence (`lib/model/scan-quality.ts`); readers see only `succeeded` audits; reports open only through `/r/{token}` (sandboxed, no referrer); `PLATFORM_MODE=local` is refused in Vercel production. `PLATFORM_MODE=production` (private Blob, workers as runs of `.github/workflows/platform-worker.yml`, GitHub OIDC, a 5-minute tick and daily retention called by `.github/workflows/platform-cron.yml`) runs at `https://audit-tool-focusreactive.vercel.app` since 2026-11-23: build guide §10 has the settings and what is still open, `docs/platform-deploy-guide.md` what was set up; a worker never gets the Blob token, only an upload address per file. The public site (`/`, `/scan/{id}`, `web/lib/core/public.ts`: quick scan or single page behind Turnstile and rate limits, public profile) is on with `PUBLIC_SCANS=on` (production: no bot check for now) or both `TURNSTILE_*` keys. Platform tests: `tests/platform/` (need a Postgres: `DATABASE_URL_TEST` (an empty DATABASE_URL_TEST counts as unset; `web/.env.local` is then not read), else `yarn test` (`scripts/run-tests.ts`) starts a throwaway one when `initdb` / `pg_ctl` are installed, `tests/global-setup.ts`; when neither, the other platform tests skip and the domain-lock test fails). `scripts/build-model.ts <run dir>` builds the model of a run folder. Runs made before the platform are not imported.
+`docs/platform-api.md` is the design and `docs/platform-api-build.md` how to run it locally, with the rules that must hold, production and tests. **Read both before changing `web/lib/core/`, `web/lib/platform/`, `web/db/`, `lib/model/`, `lib/platform-worker/` or `scripts/platform-worker.ts`.**
 
 ### Web app live progress
 
-When `AUDIT_PROGRESS_FILE` is set, `ProgressReporter` (`lib/utils/progress-reporter.ts`) writes `{processed,total,phase,updatedAt}` there (throttled, atomic). The platform worker (`lib/platform-worker/run.ts`) reads it and reports to `/api/worker/progress` at most every 15 s; the count lives on the `audits` row. The internal form polls `GET /api/internal/audits/<id>/status` (shape in `web/lib/audit-progress.ts`) and the public result page polls `GET /api/public/scans/<id>`. `.github/workflows/audit.yml` with `web/scripts/upload-results.mjs` is the flow from before the platform; the app no longer reads its uploads. See `web/README.md`.
+How the worker, the internal form and the public result page report progress: "Web app live progress" in `docs/architecture.md`.
 
 ### Report theme preview
 
-The HTML report uses the FocusReactive brand theme (dark, `#00E56D` accent, Inter) from `lib/reports/sections/design-tokens.ts`; `yarn run preview:report` renders `tests/fixtures/report-fixture/` into `web/public/report/index.html` (gitignored).
+Theme tokens and how to render the report preview: "Report theme preview" in `docs/architecture.md`.
 
 ### Export to CSV
 

@@ -13,10 +13,11 @@ import {
   type AuditProfile,
   type RunOptions,
 } from '@model/run-options';
+import type { HostLookup } from '@model/host-check';
 import { CoreError } from './errors';
 import { checkGuard, isProspectDomain } from './guard';
 import { assertPrincipal, hasScope, principalLabel, requireScope, type Principal } from './principal';
-import { findOrCreateSite, isPrivateHost, normalizeTarget, resolveSites } from './sites';
+import { assertSiteExists, findOrCreateSite, isPrivateHost, normalizeTarget, resolveSites } from './sites';
 
 export const StartAuditInput = z.object({
   url: z.string().min(1).describe('Site (any page of it) or, for mode=page, the page URL'),
@@ -75,6 +76,8 @@ export async function startAudit(
     allowPrivateTarget?: boolean;
     /** Set by `continueAudit` only: the capped audit to restore and crawl on from. */
     continueFrom?: string;
+    /** DNS lookup for the submit check; tests pass their own. */
+    lookupHost?: HostLookup;
   } = {},
 ): Promise<StartAuditResult> {
   const input = StartAuditInput.parse(rawInput);
@@ -106,6 +109,7 @@ export async function startAudit(
   // Every caller (form, API, MCP) is refused a local or private target; local mode audits fixtures.
   if (process.env.PLATFORM_MODE !== 'local' && !opts.allowPrivateTarget && isPrivateHost(target.host))
     throw new CoreError('invalid_input', 'url must not point at localhost or a private network');
+  await assertSiteExists(target.host, opts.lookupHost);
   // 1. Scan guard.
   const guard = await checkGuard(db, target.host);
   if (!guard.allowed) throw new CoreError('do_not_contact', `${guard.registrableDomain} must not be scanned`);

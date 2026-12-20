@@ -1,6 +1,8 @@
+import { promises as dns } from 'node:dns';
 import { isIP } from 'node:net';
 import { and, asc, eq, sql } from 'drizzle-orm';
 import { parse } from 'tldts';
+import { hostNotFound, type HostLookup } from '@model/host-check';
 import type { Db } from '../../db/client';
 import { audits, siteAliases, sites } from '../../db/schema';
 import { CoreError } from './errors';
@@ -46,6 +48,19 @@ export function isPrivateHost(hostname: string): boolean {
   if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal'))
     return true;
   return isIP(host) !== 0 && isPrivateAddress(host);
+}
+
+/**
+ * Names reserved for testing (RFC 6761: `.example`, `.test`) never resolve, and platform tests and
+ * local fixtures submit them, so DNS is not asked about them unless the caller passes a lookup.
+ */
+const RESERVED_TEST_NAME = /(^|\.)(example|test)$/;
+const defaultLookup: HostLookup = async (h) => (RESERVED_TEST_NAME.test(h) ? undefined : dns.lookup(h));
+
+/** Refuses a host that cannot be a site: no public suffix, or no such name in DNS. */
+export async function assertSiteExists(host: string, lookup: HostLookup = defaultLookup): Promise<void> {
+  if (await hostNotFound(host, { lookup }))
+    throw new CoreError('invalid_input', `The site ${host} could not be found.`);
 }
 
 export function registrableDomainOf(host: string): string {

@@ -149,6 +149,8 @@ flowchart LR
     CRON -- "audit.* · pdf.ready" --> SVC
 ```
 
+**A site that cannot exist.** `start_audit` and the public scan refuse a host with no public suffix (`https://bejamas`) or one DNS says does not exist (`ENOTFOUND` / `ENODATA`) with `invalid_input` "The site <host> could not be found.", before any row is written (`lib/model/host-check.ts`). Any other DNS failure or a lookup over 3 s lets it through, and no HTTP request is made, so a site that refuses bots is never turned away. Localhost and IPs are not checked. A worker run in which no page loaded and nothing was refused ends `failed`.
+
 **Queue.** `start_audit` inserts an `audits` row (`queued`) and returns. Queued rows are dispatched to GitHub oldest first, within a cap per source (public small, API medium, internal reserved), by the request itself when capacity is free and by a cron otherwise. The scan guard (§4) is checked again at dispatch. GitHub API errors leave the row queued. GitHub Actions concurrency and minutes are the real cost limit: a full audit can hold a job for up to 350 min.
 
 **Crons.** Every cron takes a Postgres advisory lock for the row it works on (per audit for the loader and the reaper, per delivery for webhooks), so a cron that fires twice or overlaps itself does no double work.

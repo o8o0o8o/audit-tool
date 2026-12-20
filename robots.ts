@@ -39,6 +39,7 @@ import { generateBadgeSVG } from './lib/utils/badge-generator';
 
 // Import SEOData from extracted module (avoids circular dependency)
 import { SEOData } from './lib/seo-data';
+import { hostNotFound } from './lib/model/host-check';
 import { crawlStopHandlers } from './lib/crawler/crawler-engine';
 import { PresetError, applyPresetRunOptions, resolvePreset, type ResolvedPreset } from './lib/presets';
 
@@ -196,6 +197,17 @@ function buildRepoContext(
     crawlFindings,
     sourceMapFiles,
   };
+}
+
+/** Stops the run before any page is loaded when the site's host cannot exist (exit 2, never restarted). */
+async function assertSiteFound(url: string): Promise<void> {
+  const host = new URL(url).hostname;
+  if (await hostNotFound(host)) {
+    console.error('');
+    console.error(`❌ The site ${host} could not be found`);
+    console.error('');
+    process.exit(EXIT_CODES.USAGE);
+  }
 }
 
 /** `--sites=<file>`: audit every site in the file, each with the same options as a single audit. */
@@ -418,6 +430,7 @@ async function audit() {
         console.error('');
         process.exit(EXIT_CODES.USAGE);
       }
+      await assertSiteFound(args.origin);
       console.log(`✅ URL validated: ${args.origin}`);
     } else if (args.sitemap) {
       console.log(`📄 Using local sitemap: ${args.sitemap}`);
@@ -467,6 +480,7 @@ async function audit() {
           console.error('');
           process.exit(EXIT_CODES.USAGE);
         }
+        await assertSiteFound(args.compare);
       }
 
       const originLabel = args.origin ?? args.sitemap;

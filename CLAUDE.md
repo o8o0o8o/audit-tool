@@ -92,7 +92,7 @@ Checkpoint persistence and restoration:
 
 Centralized CLI argument parsing. Every flag is listed once in `CLI_FLAGS` (name, value hint, one-line help); `--help` is generated from it, an unknown flag or a value flag without its value is an error with a "did you mean" hint, and `tests/cli-options.test.ts` checks that each parsed flag is in the table, `completions.sh` and the README flag table. Common ones:
 
-- `--origin=<url>` - Target website
+- `--origin=<url>` - Target website. A host with no public suffix (`https://bejamas`) or no DNS record stops the run before any page loads (exit 2; `--compare` gets the same check, `lib/model/host-check.ts`); localhost and IPs are not checked
 - `--page=<url>` - single-page audit: loads only that page (and its same-site redirect target). robots.txt and the sitemap are read only to say whether it is blocked or listed; domain probes, site text files, sitemap structure findings and the cross-page / link-graph checks (`MULTI_PAGE_VALIDATORS` in `lib/orchestrators/single-page.ts`) are skipped. Writes to `audit-results/`, no history entry; metadata records `singlePage` and both reports label the run. The web form's **Single page** scan choice runs it (`page` workflow input)
 - `--proceed` - Resume from saved progress
 - `--max-pages=<n>` - page cap of a full audit (default 5000, `0` = none). Over the cap, pages are chosen across templates (`lib/crawler/page-cap.ts`), the sitemap URLs left out are kept in `sitemap-held.json.gz`, metadata records `pageCap`, and `--proceed --max-pages=<more>` continues the run

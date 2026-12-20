@@ -314,6 +314,20 @@ const stat = (pid: number) => {
 };
 const sleeper = 'setInterval(() => {}, 1000)';
 
+// Some sandboxes refuse to run `ps` at all; proc-tree then returns null, which these tests cannot tell from a bug.
+// Only a refused spawn skips; a ps that starts and then fails or hangs must fail the tests, not hide behind a skip.
+function psRefused(): string | false {
+  try {
+    execFileSync('ps', ['-p', String(process.pid), '-o', 'pid='], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000 });
+    return false;
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code !== 'EPERM' && code !== 'EACCES' && code !== 'ENOENT') return false;
+    return `ps cannot run here (${(e as Error).message.split('\n')[0]}): process inspection unavailable`;
+  }
+}
+const NO_PS = psRefused();
+
 async function waitFor(fn: () => boolean, ms = 5000) {
   for (const end = Date.now() + ms; Date.now() < end; ) {
     if (fn()) return true;
@@ -322,55 +336,63 @@ async function waitFor(fn: () => boolean, ms = 5000) {
   return fn();
 }
 
-void test('process control: the whole tree is killed, a process group of its own included', async () => {
-  // parent → child in its own process group (as Playwright starts Chromium) → grandchild.
-  const grand = `require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(sleeper)}], { stdio: 'ignore' }); ${sleeper}`;
-  const parent = spawn(
-    process.execPath,
-    [
-      '-e',
-      `require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(grand)}], { detached: true, stdio: 'ignore' }); ${sleeper}`,
-    ],
-    { stdio: 'ignore', detached: true },
-  );
-  try {
-    assert.ok(await waitFor(() => (descendantsOf(parent.pid!)?.length ?? 0) >= 2), 'the tree started');
-    const tree = descendantsOf(parent.pid!)!;
-    assert.equal(await killTree(parent.pid!), true);
-    assert.ok(await waitFor(() => ![parent.pid!, ...tree].some(isAlive)), 'nothing is left');
-  } finally {
-    parent.kill('SIGKILL');
-  }
-});
+void test(
+  'process control: the whole tree is killed, a process group of its own included',
+  { skip: NO_PS },
+  async () => {
+    // parent → child in its own process group (as Playwright starts Chromium) → grandchild.
+    const grand = `require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(sleeper)}], { stdio: 'ignore' }); ${sleeper}`;
+    const parent = spawn(
+      process.execPath,
+      [
+        '-e',
+        `require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(grand)}], { detached: true, stdio: 'ignore' }); ${sleeper}`,
+      ],
+      { stdio: 'ignore', detached: true },
+    );
+    try {
+      assert.ok(await waitFor(() => (descendantsOf(parent.pid!)?.length ?? 0) >= 2), 'the tree started');
+      const tree = descendantsOf(parent.pid!)!;
+      assert.equal(await killTree(parent.pid!), true);
+      assert.ok(await waitFor(() => ![parent.pid!, ...tree].some(isAlive)), 'nothing is left');
+    } finally {
+      parent.kill('SIGKILL');
+    }
+  },
+);
 
-void test('local dispatcher: a reused pid is not the worker — state is gone and cancel does nothing', async () => {
-  const root = mkdtempSync(path.join(os.tmpdir(), 'dispatcher-'));
-  const other = spawn(process.execPath, ['-e', sleeper], { stdio: 'ignore' });
-  try {
-    const d = new LocalDispatcher(new LocalWorkerIdentity(SECRET), { appUrl: 'http://127.0.0.1:9', repoRoot: root });
-    const write = (attempt: number, info: object) => {
-      mkdirSync(d.workDir('a1', attempt), { recursive: true });
-      writeFileSync(path.join(d.workDir('a1', attempt), 'worker.json'), JSON.stringify(info));
-    };
-    assert.ok(await waitFor(() => processStart(other.pid!) !== null));
-    // Attempt 1: the pid now belongs to a process started at another time.
-    write(1, { pid: other.pid, runId: '1', startedAt: '', procStart: 'Thu Jan  1 00:00:00 1970' });
-    assert.equal(await d.state('a1', 1), 'gone');
-    await d.cancel('a1', 1);
-    await new Promise((r) => setTimeout(r, 300));
-    assert.ok(isAlive(other.pid!), 'an unrelated process is not signalled');
-    // Attempt 2: the same process with its real start time is the worker.
-    write(2, { pid: other.pid, runId: '2', startedAt: '', procStart: processStart(other.pid!) });
-    assert.equal(await d.state('a1', 2), 'running');
-    await d.cancel('a1', 2);
-    assert.ok(await waitFor(() => !isAlive(other.pid!)));
-    assert.equal(await d.state('a1', 2), 'gone');
-    assert.equal(await d.state('a1', 3), 'gone');
-  } finally {
-    other.kill('SIGKILL');
-    rmSync(root, { recursive: true, force: true });
-  }
-});
+void test(
+  'local dispatcher: a reused pid is not the worker — state is gone and cancel does nothing',
+  { skip: NO_PS },
+  async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'dispatcher-'));
+    const other = spawn(process.execPath, ['-e', sleeper], { stdio: 'ignore' });
+    try {
+      const d = new LocalDispatcher(new LocalWorkerIdentity(SECRET), { appUrl: 'http://127.0.0.1:9', repoRoot: root });
+      const write = (attempt: number, info: object) => {
+        mkdirSync(d.workDir('a1', attempt), { recursive: true });
+        writeFileSync(path.join(d.workDir('a1', attempt), 'worker.json'), JSON.stringify(info));
+      };
+      assert.ok(await waitFor(() => processStart(other.pid!) !== null));
+      // Attempt 1: the pid now belongs to a process started at another time.
+      write(1, { pid: other.pid, runId: '1', startedAt: '', procStart: 'Thu Jan  1 00:00:00 1970' });
+      assert.equal(await d.state('a1', 1), 'gone');
+      await d.cancel('a1', 1);
+      await new Promise((r) => setTimeout(r, 300));
+      assert.ok(isAlive(other.pid!), 'an unrelated process is not signalled');
+      // Attempt 2: the same process with its real start time is the worker.
+      write(2, { pid: other.pid, runId: '2', startedAt: '', procStart: processStart(other.pid!) });
+      assert.equal(await d.state('a1', 2), 'running');
+      await d.cancel('a1', 2);
+      assert.ok(await waitFor(() => !isAlive(other.pid!)));
+      assert.equal(await d.state('a1', 2), 'gone');
+      assert.equal(await d.state('a1', 3), 'gone');
+    } finally {
+      other.kill('SIGKILL');
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
 
 let t: TestDb;
 before(async () => {

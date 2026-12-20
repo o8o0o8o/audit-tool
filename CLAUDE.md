@@ -423,7 +423,9 @@ audit-results/
 }
 ```
 
-Per-check rules (severities, what is never a finding): docs/validation-rules.md, read the check's section before changing it. A blocked or challenged request is never evidence: a request the site refused (401/403/429/999) or answered with a bot challenge gives no finding and never confirms or refutes one.
+## Validation Rules
+
+Per-check rules (severities, what is never a finding): `docs/validation-rules.md`, read the check's section before changing it. A blocked or challenged request is never evidence: a request the site refused (401/403/429/999) or answered with a bot challenge gives no finding and never confirms or refutes one.
 
 ## Configuration
 

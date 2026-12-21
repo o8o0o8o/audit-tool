@@ -1,13 +1,10 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert';
-import { spawn, type ChildProcess } from 'node:child_process';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { chromium, type Browser, type Page } from 'playwright';
+import type { Browser, Page } from 'playwright';
 import { renderNoPresetHtml } from './fixtures/report-fixture/make-golden';
 import { wrapReport } from '../web/lib/report-shell';
 import { pdfPageTexts } from './helpers/pdf-text';
+import { startTestBrowser } from './helpers/browser';
 
 const PDF_PANELS = ['executive-summary', 'performance', 'charts', 'content-insights'];
 
@@ -18,27 +15,6 @@ const shell = {
   css: '.header{position:fixed;top:0;left:0;right:0;height:96px}',
   fontFaces: '',
 };
-
-/**
- * A given CHROME_PATH may be a wrapper that does not pass Playwright's debugging pipe through,
- * so it is started on a debugging port and joined over CDP.
- */
-async function startBrowser(): Promise<{ browser: Browser; proc?: ChildProcess }> {
-  const bin = process.env.CHROME_PATH || process.env.PUPPETEER_EXECUTABLE_PATH;
-  if (!bin) return { browser: await chromium.launch() };
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'view-print-'));
-  const proc = spawn(bin, ['--headless', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank']);
-  const endpoint = await new Promise<string>((resolve, reject) => {
-    let err = '';
-    proc.stderr.on('data', (chunk: Buffer) => {
-      err += chunk.toString();
-      const m = err.match(/DevTools listening on (ws:\S+)/);
-      if (m) resolve(m[1]);
-    });
-    proc.on('exit', (code) => reject(new Error(`browser exited (${code}): ${err}`)));
-  });
-  return { browser: await chromium.connectOverCDP(endpoint), proc };
-}
 
 /** The fixture has no lab data, so its Performance panel is added last; print must still put it second. */
 function withPerformancePanel(report: string): string {
@@ -71,19 +47,17 @@ function printedPanels(page: Page): Promise<Array<{ id: string; pageBreak: boole
 
 void describe('printing the /view page', () => {
   let browser: Browser;
-  let proc: ChildProcess | undefined;
   let full: string;
   let withoutPerformance: string;
 
   before(async () => {
-    ({ browser, proc } = await startBrowser());
+    browser = await startTestBrowser();
     withoutPerformance = renderNoPresetHtml();
     full = withPerformancePanel(withoutPerformance);
   });
 
   after(async () => {
     await browser?.close();
-    proc?.kill();
   });
 
   void it('print panels: summary, performance, charts and insights, in that order', async () => {

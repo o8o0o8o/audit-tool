@@ -30,12 +30,11 @@ void test('domain-lock test runs against a throwaway Postgres when DATABASE_URL_
     },
   );
   const output = res.stdout + res.stderr;
+  assert.equal(res.status, 0, output);
   if (fallback) {
-    // Without a cluster the domain-lock test fails, and the setup says why.
+    // The setup says why it started no cluster; the domain-lock test then starts its own Postgres or skips.
     assert.match(output, fallback);
-    assert.notEqual(res.status, 0, output);
     return;
   }
-  assert.equal(res.status, 0, output);
   assert.match(output, /\bpass 3\b/);
 });

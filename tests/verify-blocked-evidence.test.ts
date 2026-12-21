@@ -28,6 +28,9 @@ import {
 import { filterValidCompetitors } from '../lib/phase4/competitor-discovery';
 import { countRefusedProbes } from '../lib/model/scan-quality';
 import type { PageInfo } from '../lib/types';
+import { useSuppliedBrowser } from './helpers/browser';
+
+useSuppliedBrowser();
 
 const CHALLENGE_HTML = '<html><head><title>Just a moment...</title></head><body>Checking your browser</body></html>';
 const realFetch = globalThis.fetch;

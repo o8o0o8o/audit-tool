@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { siteCookieDomains } from '../lib/analyzers/site-checks/site-probes';
 import type { PageInfo } from '../lib/types';
+import { startTestBrowser } from './helpers/browser';
 
 const cookie = (domain: string, isThirdParty: boolean, name = 'c') => ({
   name,
@@ -171,9 +172,8 @@ void describe('review round 2 fixes', () => {
 
 void describe('review round 3 fixes', () => {
   void it('the reject test does not take an AEM cmp- component for a consent container', async () => {
-    const { chromium } = await import('playwright');
     const { REJECT_TEXT_SELECTOR } = await import('../lib/analyzers/site-checks/consent-reject-test');
-    const browser = await chromium.launch();
+    const browser = await startTestBrowser();
     try {
       const page = await browser.newPage();
       await page.setContent(

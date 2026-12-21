@@ -33,12 +33,27 @@ import { asksInteractively, formatFlagHelp } from '../lib/cli-interactive';
 import { generateWorkflow } from '../lib/utils/github-actions-generator';
 import { estimateMinutes, normalizeRunOptions, toCliArgs } from '../lib/model/run-options';
 import { toCliArgs as webToCliArgs } from '../web/lib/audit-options';
+import { suppliedBrowserPath } from './helpers/browser';
 
 const ROOT = path.join(__dirname, '..');
 const ORIGIN = '--origin=https://x.test';
 /** tsx loader by absolute URL, so a CLI run from a temp folder still finds it. */
 const TSX = pathToFileURL(path.join(path.dirname(require.resolve('tsx')), 'loader.mjs')).href;
 const cliArgv = (script: string, args: string[]) => ['--import', TSX, path.join(ROOT, script), ...args];
+/**
+ * Spawned runs that open a browser use the supplied one too. NODE_OPTIONS imports run before the command
+ * line's tsx loader, so this preload registers tsx's require hook itself before loading the helper.
+ */
+const SUPPLIED_BROWSER_PRELOAD = `data:text/javascript,${encodeURIComponent(
+  `import { createRequire } from 'node:module';
+   const require = createRequire(${JSON.stringify(path.join(__dirname, 'helpers', 'browser.ts'))});
+   require('tsx/cjs');
+   require('./browser.ts').useSuppliedBrowser();`,
+)}`;
+const childEnv = () => ({
+  ...process.env,
+  NODE_OPTIONS: suppliedBrowserPath() ? `--import=${SUPPLIED_BROWSER_PRELOAD}` : '',
+});
 const tempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'cli-options-'));
 
 /** Runs a CLI entry point with tsx; returns its exit code and output. */
@@ -47,7 +62,7 @@ function runCli(script: string, args: string[], cwd = ROOT): { code: number | nu
     cwd,
     encoding: 'utf8',
     timeout: 60_000,
-    env: { ...process.env, NODE_OPTIONS: '' },
+    env: childEnv(),
   });
   return { code: res.status, out: `${res.stdout}${res.stderr}` };
 }
@@ -55,7 +70,7 @@ function runCli(script: string, args: string[], cwd = ROOT): { code: number | nu
 /** Like runCli, without blocking the event loop (a test server in this process must answer). */
 function runCliAsync(script: string, args: string[], cwd: string): Promise<{ code: number | null; out: string }> {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, cliArgv(script, args), { cwd, env: { ...process.env, NODE_OPTIONS: '' } });
+    const child = spawn(process.execPath, cliArgv(script, args), { cwd, env: childEnv() });
     let out = '';
     child.stdout.on('data', (d: Buffer) => (out += d.toString()));
     child.stderr.on('data', (d: Buffer) => (out += d.toString()));

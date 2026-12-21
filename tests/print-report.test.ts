@@ -13,6 +13,9 @@ import { renderHtmlFileToPdf } from '../lib/reports/pdf-renderer';
 import { generateHTML, PRINT_REPORT_FILE } from '../generateHTML';
 import { pdfPageTexts } from './helpers/pdf-text';
 import type { PageInfo } from '../lib/types';
+import { useSuppliedBrowser } from './helpers/browser';
+
+useSuppliedBrowser();
 
 const page = (n: number, extra: Partial<PageInfo> = {}): PageInfo =>
   ({ url: `https://example.com/p${n}/`, status: 200, ...extra }) as PageInfo;

@@ -83,6 +83,7 @@ const CATEGORY_LABELS: Array<[string, string]> = [
 const SEVERITY_ORDER: Severity[] = ['critical', 'high', 'medium', 'low'];
 
 const BOTTLENECK_LABELS: Record<string, string> = {
+  redirect: 'Redirect',
   resourceLoad: 'Main image download',
   renderDelay: 'Render delay',
   resourceDelay: 'Main image found late',

@@ -14,6 +14,7 @@ import {
   runAgenticChecks,
 } from '../lib/analyzers/agentic/agentic-checks';
 import type { ChromePage, Issue, PageInfo } from '../lib/types';
+import { startTestBrowser } from './helpers/browser';
 
 const PAGE = 'https://site.test/contact';
 
@@ -146,8 +147,7 @@ async function inBrowser<T>(
   assets: Record<string, [string, string]> = {},
   url = 'https://site.test/page',
 ): Promise<T> {
-  const { chromium } = await import('playwright');
-  const browser = await chromium.launch();
+  const browser = await startTestBrowser();
   try {
     const context = await browser.newContext({ viewport: { width: 414, height: 896 } });
     await context.addInitScript({ content: 'window.__name = window.__name || function (f) { return f; };' });

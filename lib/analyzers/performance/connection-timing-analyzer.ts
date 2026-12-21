@@ -49,13 +49,17 @@ interface NavigationTimingResult {
 
 const isVitalsSlowTtfb = (vitalsTtfb: number | undefined) => vitalsTtfb != null && vitalsTtfb > THRESHOLDS.TTFB;
 
+/** The TTFB the vitals check judges: redirect time excluded when the page was redirected. */
+export const ownTtfbOf = (page: PageInfo): number | undefined =>
+  ((page.vitals ?? {}) as { ownTTFB?: number }).ownTTFB ?? page.TTFB;
+
 class ConnectionTimingAnalyzer {
   /**
    * Analyze connection timing
    * @param {Object} chromePage - Playwright page object
    * @param {Object} requests - Network requests
    * @param {string} url - Page URL
-   * @param {number} [vitalsTtfb] - Lab vitals TTFB of the page; undefined without --perf
+   * @param {number} [vitalsTtfb] - Lab vitals own TTFB of the page (redirect time excluded); undefined without --perf
    * @returns {Object} Analysis results
    */
   static async analyze(chromePage: ChromePage, requests: NetworkRequest[], url: string, vitalsTtfb?: number) {
@@ -352,7 +356,7 @@ class ConnectionTimingAnalyzer {
         // dns timing tracked but not currently used for site-wide reporting
         if ((page.timingData.document?.ttfb ?? 0) > 600) {
           pagesWithSlowTtfb++;
-          if (!isVitalsSlowTtfb(page.TTFB)) slowTtfbUrls.push(url);
+          if (!isVitalsSlowTtfb(ownTtfbOf(page))) slowTtfbUrls.push(url);
         }
         for (const origin of page.timingData.uniqueOrigins ?? []) {
           totalUniqueOrigins.add(origin);

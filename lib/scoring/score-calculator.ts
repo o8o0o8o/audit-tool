@@ -451,17 +451,10 @@ export function performanceSource(pages: PageInfo[], field: FieldMetrics | null)
   return field ? 'field' : undefined;
 }
 
-/** Real-user p75 values on the lab curves; INP takes TBT's weight (both measure blocked interaction). */
-export function scoreFieldMetrics(field: FieldMetrics): number | null {
-  const cps = SCORING.PERFORMANCE_CONTROL_POINTS;
-  const ws = SCORING.PERFORMANCE_METRIC_WEIGHTS;
-  const parts: Array<[number | undefined, number, { p10: number; median: number }]> = [
-    [field.LCP, ws.LCP, cps.LCP],
-    [field.INP, ws.TBT, SCORING.FIELD_INP_CONTROL_POINT],
-    [field.CLS, ws.CLS, cps.CLS],
-    [field.FCP, ws.FCP, cps.FCP],
-    [field.TTFB, ws.TTFB, cps.TTFB],
-  ];
+type MetricPart = [value: number | undefined, weight: number, cp: { p10: number; median: number }];
+
+/** Weighted mean of the given metrics on their log-normal curves (undefined = not measured); null when none was. */
+function weightedMetricScore(parts: MetricPart[]): number | null {
   let weighted = 0;
   let totalWeight = 0;
   for (const [value, weight, cp] of parts) {
@@ -472,48 +465,52 @@ export function scoreFieldMetrics(field: FieldMetrics): number | null {
   return totalWeight > 0 ? weighted / totalWeight : null;
 }
 
-function scorePerformance(pages: PageInfo[], field: FieldMetrics | null = null): number | null {
+/** Real-user p75 values on the lab curves; INP takes TBT's weight (both measure blocked interaction). */
+export function scoreFieldMetrics(field: FieldMetrics): number | null {
   const cps = SCORING.PERFORMANCE_CONTROL_POINTS;
   const ws = SCORING.PERFORMANCE_METRIC_WEIGHTS;
-  const perPageScores: number[] = [];
+  return weightedMetricScore([
+    [field.LCP, ws.LCP, cps.LCP],
+    [field.INP, ws.TBT, SCORING.FIELD_INP_CONTROL_POINT],
+    [field.CLS, ws.CLS, cps.CLS],
+    [field.FCP, ws.FCP, cps.FCP],
+    [field.TTFB, ws.TTFB, cps.TTFB],
+  ]);
+}
 
-  for (const page of pages) {
-    const lcp = page.LCP ?? page.lcp;
-    const tbt = page.TBT ?? page.tbt;
-    const cls = page.CLS ?? page.cls;
-    const fcp = page.FCP ?? page.fcp;
-    const ttfb = page.TTFB ?? page.ttfb;
+const finiteOrUndefined = (v: unknown): number | undefined => (Number.isFinite(v) ? (v as number) : undefined);
 
-    let weighted = 0;
-    let totalWeight = 0;
-    if (Number.isFinite(lcp as number)) {
-      weighted += ws.LCP * logNormalScore(lcp as number, cps.LCP.p10, cps.LCP.median);
-      totalWeight += ws.LCP;
-    }
+function pageLabValues(page: PageInfo) {
+  // A redirect before the page is scored by its own finding, not here.
+  const own = (page.vitals ?? {}) as { ownLCP?: number; ownFCP?: number; ownTTFB?: number };
+  return {
+    LCP: finiteOrUndefined(own.ownLCP ?? page.LCP ?? page.lcp),
+    TBT: finiteOrUndefined(page.TBT ?? page.tbt),
+    CLS: finiteOrUndefined(page.CLS ?? page.cls),
+    FCP: finiteOrUndefined(own.ownFCP ?? page.FCP ?? page.fcp),
+    TTFB: finiteOrUndefined(own.ownTTFB ?? page.TTFB ?? page.ttfb),
+  };
+}
+
+function scorePageLabMetrics(page: PageInfo): number | null {
+  const cps = SCORING.PERFORMANCE_CONTROL_POINTS;
+  const ws = SCORING.PERFORMANCE_METRIC_WEIGHTS;
+  const v = pageLabValues(page);
+  return weightedMetricScore([
+    [v.LCP, ws.LCP, cps.LCP],
     // TBT, not INP: INP needs interaction the crawler never performs, so it
     // records 0ms (a perfect score) on every page. TBT is the lab-measurable
     // main-thread-blocking proxy and is collected per page. See
     // SCORING.PERFORMANCE_METRIC_WEIGHTS.
-    if (Number.isFinite(tbt as number)) {
-      weighted += ws.TBT * logNormalScore(tbt as number, cps.TBT.p10, cps.TBT.median);
-      totalWeight += ws.TBT;
-    }
-    if (Number.isFinite(cls as number)) {
-      weighted += ws.CLS * logNormalScore(cls as number, cps.CLS.p10, cps.CLS.median);
-      totalWeight += ws.CLS;
-    }
-    if (Number.isFinite(fcp as number)) {
-      weighted += ws.FCP * logNormalScore(fcp as number, cps.FCP.p10, cps.FCP.median);
-      totalWeight += ws.FCP;
-    }
-    if (Number.isFinite(ttfb as number)) {
-      weighted += ws.TTFB * logNormalScore(ttfb as number, cps.TTFB.p10, cps.TTFB.median);
-      totalWeight += ws.TTFB;
-    }
+    [v.TBT, ws.TBT, cps.TBT],
+    [v.CLS, ws.CLS, cps.CLS],
+    [v.FCP, ws.FCP, cps.FCP],
+    [v.TTFB, ws.TTFB, cps.TTFB],
+  ]);
+}
 
-    if (totalWeight > 0) perPageScores.push(weighted / totalWeight);
-  }
-
+function scorePerformance(pages: PageInfo[], field: FieldMetrics | null = null): number | null {
+  const perPageScores = pages.map(scorePageLabMetrics).filter((s): s is number => s !== null);
   if (perPageScores.length > 0) return mean(perPageScores);
 
   // No lab data (a run without --perf, or a lead scan): real users' p75 values are a measurement,

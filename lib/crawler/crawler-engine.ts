@@ -107,6 +107,7 @@ import {
   processRedirects,
   collectLinks,
   checkVitalsThresholds,
+  redirectVitals,
   optimizePageDataMemory,
   saveHtmlSnapshot,
   saveScreenshot,
@@ -779,9 +780,11 @@ class CrawlerEngine {
         if (redirectedFrom) {
           // Get the response for the redirected request
           const redirectResponse = await redirectedFrom.response();
+          const { responseEnd } = redirectedFrom.timing();
           redirectChain.unshift({
             url: redirectedFrom.url(),
             status: redirectResponse?.status() ?? 'unknown',
+            ...(responseEnd >= 0 ? { timing: Number(responseEnd.toFixed(2)) } : {}),
           });
           currentRequest = redirectedFrom;
         } else {
@@ -805,7 +808,11 @@ class CrawlerEngine {
 
           // Collect performance metrics with error handling
           try {
-            vitals = await VitalsCollector.collectVitals(page);
+            const hops = redirectChain.slice(0, -1);
+            vitals = await VitalsCollector.collectVitals(page, {
+              sawRedirect: hops.length > 0,
+              hopTimings: hops.map((hop) => hop.timing ?? null),
+            });
             if (throttled && cdpDocRequestMs != null && vitals.TTFB != null) {
               const navRequestMs = await page
                 .evaluate(() => {
@@ -1711,10 +1718,11 @@ class CrawlerEngine {
       clsShiftCount,
       inpEvent,
       longTasks: longTasks?.slice(0, 5), // Limit to top 5
+      ...redirectVitals(page),
     };
 
     // Analyze LCP sub-parts if available
-    if (lcpSubParts && LCP != null && LCP > THRESHOLDS.LCP) {
+    if (lcpSubParts && LCP != null && (page.ownLCP ?? LCP) > THRESHOLDS.LCP) {
       const lcpAnalysis = VitalsCollector.analyzeLCPSubParts(lcpSubParts, LCP);
       pageData.vitals.lcpAnalysis = lcpAnalysis;
     }

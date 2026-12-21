@@ -591,6 +591,12 @@ export function normalizeTextForComparison(text: string): string {
   return normalized;
 }
 
+/**
+ * ms between navigation start and fetchStart that every navigation has (about:blank, unload);
+ * a cross-origin redirect is counted only beyond it.
+ */
+export const REDIRECT_FETCH_LAG_EPSILON_MS = 10;
+
 /** Language detections at or below this confidence are treated as "undetermined". */
 export const LANGUAGE_DETECTION_MIN_CONFIDENCE = 0.5;
 

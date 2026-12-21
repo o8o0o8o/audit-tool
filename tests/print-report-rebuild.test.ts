@@ -9,10 +9,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:f
 import os from 'node:os';
 import path from 'node:path';
 import { rebuildPrintReport } from '../lib/platform-worker/render-pdf-job';
-import { chromium, type Page } from 'playwright';
+import type { Page } from 'playwright';
 import { linkPrintReport } from '../web/lib/core/reports';
 import { wrapReport } from '../web/lib/report-shell';
 import { writeFixtureRun } from './platform/helpers';
+import { startTestBrowser } from './helpers/browser';
 
 void test('the print report is rebuilt from a raw archive of the run', () => {
   const run = writeFixtureRun({ domain: 'rebuild.example' });
@@ -57,7 +58,7 @@ const SHELL = { header: '<header>h</header>', footer: '<footer>f</footer>', css:
 
 /** Serves `html` as the view page and returns the addresses of the tabs `act` opens. */
 async function opened(html: string, act: (page: Page) => Promise<void>): Promise<string[]> {
-  const browser = await chromium.launch();
+  const browser = await startTestBrowser();
   try {
     const context = await browser.newContext();
     await context.route('https://app.test/**', (route) =>

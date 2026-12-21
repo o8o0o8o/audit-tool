@@ -125,7 +125,7 @@ A person with a login needs nothing from anyone: **Set up MCP** in the internal 
 
 ## What the first users should know
 
-- **Reports are as the run stored them:** no History section, and they do not change when report code changes.
+- **Reports are as the run stored them:** an internal link adds a History section (earlier audits' stored scores); public links, the stored print report and the PDF have none. They do not change when report code changes.
 - **Concurrency:** two internal audits at a time; a third waits in the queue.
 - **Actions logs are public:** the repository is public, so each worker run's log shows the audited URL.
 - **Stuck audits recover slowly:** a dead worker is noticed after 10–15 minutes, plus however late GitHub runs the 5-minute schedule. On the first day (2026-11-23) the schedule had not fired once in its first 95 minutes on `main`; only a run started by hand had. Until it fires, nothing recovers an audit whose worker dies; audits that finish normally do not need it. If it stays silent, the tick needs another trigger.

@@ -41,19 +41,34 @@ export function reportTokenAudit(token: string, secret: string, nowMs = Date.now
 
 /**
  * The audit a report token opens, checked against the audit's state: readers see only
- * `succeeded` audits, unless the token was made for an internal view.
+ * `succeeded` audits, unless the token was made for an internal view. `internal` is that flag.
  */
+export async function reportTokenView(
+  db: Db,
+  token: string,
+  secret: string,
+  nowMs = Date.now(),
+): Promise<{ auditId: string; internal: boolean } | null> {
+  const claims = verifyToken<{ aud: string; any?: boolean }>('report', token, secret, nowMs);
+  if (!claims?.aud) return null;
+  const [audit] = await db.select({ status: audits.status }).from(audits).where(eq(audits.id, claims.aud));
+  if (!audit || (audit.status !== 'succeeded' && !claims.any)) return null;
+  return { auditId: claims.aud, internal: claims.any === true };
+}
+
+/** The audit a report token opens (see `reportTokenView`), or null. */
 export async function reportTokenTarget(
   db: Db,
   token: string,
   secret: string,
   nowMs = Date.now(),
 ): Promise<string | null> {
-  const claims = verifyToken<{ aud: string; any?: boolean }>('report', token, secret, nowMs);
-  if (!claims?.aud) return null;
-  const [audit] = await db.select({ status: audits.status }).from(audits).where(eq(audits.id, claims.aud));
-  if (!audit || (audit.status !== 'succeeded' && !claims.any)) return null;
-  return claims.aud;
+  return (await reportTokenView(db, token, secret, nowMs))?.auditId ?? null;
+}
+
+/** The report link an internal view of an audit opens (no cookie inside the report). */
+export function internalReportPath(auditId: string, secret: string, nowMs = Date.now()): string {
+  return `/r/${makeReportToken(auditId, secret, nowMs, REPORT_TOKEN_TTL_SECONDS, true)}/report.html`;
 }
 
 /** Kinds a report link never serves: raw run data and gate evidence stay behind the API. */

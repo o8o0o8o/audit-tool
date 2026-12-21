@@ -1,14 +1,8 @@
 import { NextResponse } from 'next/server';
-import {
-  findArtifactByKind,
-  linkPrintReport,
-  makeReportToken,
-  REPORT_HEADERS,
-  REPORT_TOKEN_TTL_SECONDS,
-} from '../../../../../lib/core/reports';
+import { makeReportToken, REPORT_HEADERS, REPORT_TOKEN_TTL_SECONDS } from '../../../../../lib/core/reports';
 import { secretFromEnv } from '../../../../../lib/core/tokens';
 import { loadShell, wrapReport } from '../../../../../lib/report-shell';
-import { hasPrintReport, renderReportHtml } from '../../../../../lib/core/render-report';
+import { reportLinkHtml } from '../../../../../lib/core/report-history';
 import { ctx, internalPrincipal } from '../../../../../lib/server';
 
 export const dynamic = 'force-dynamic';
@@ -27,13 +21,8 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     return NextResponse.redirect(new URL(`/internal/login?next=${encodeURIComponent(url.pathname)}`, url));
   const { db, platform } = ctx();
   // Rendered now with the current report code; the HTML stored at run time is the fallback.
-  let report = await renderReportHtml(db, platform.files, id);
-  if (report === null) {
-    const art = await findArtifactByKind(db, id, 'report_html');
-    const file = art ? await platform.files.get(art.blobKey) : null;
-    if (!file) return new Response('This audit has no HTML report.', { status: 404 });
-    report = linkPrintReport(await new Response(file.body).text(), await hasPrintReport(db, id));
-  }
+  const report = await reportLinkHtml(db, platform.files, id, { internal: true });
+  if (report === null) return new Response('This audit has no HTML report.', { status: 404 });
   const token = makeReportToken(id, secretFromEnv('REPORT_TOKEN_SECRET'), Date.now(), REPORT_TOKEN_TTL_SECONDS, true);
   const shell = await loadShell(url.origin);
   return new Response(wrapReport(report, shell, `/r/${token}/`), {

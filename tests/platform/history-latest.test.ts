@@ -7,7 +7,7 @@ import { drizzle } from '../../web/node_modules/drizzle-orm/pg-proxy';
 import type { Db } from '../../web/db/client';
 import * as schema from '../../web/db/schema';
 import { auditDocuments, audits, scores } from '../../web/db/schema';
-import { auditHistory, auditHistoryIds } from '../../web/lib/core/render-report';
+import { auditHistory, auditHistoryIds, renderScriptArgs } from '../../web/lib/core/render-report';
 import { scoringVersion } from '../../web/lib/core/rescore';
 import { getSite } from '../../web/lib/core/results';
 import { internalPrincipal } from '../../web/lib/core/principal';
@@ -88,4 +88,24 @@ void test('trend: the newest 50 audits, oldest first, none without a finish time
     site.score_trend.map((s) => s.audit_id),
     all.slice(2).map((a) => a.id),
   );
+});
+
+void test('fallback history reads stored scoring version', { skip: SKIP_DB }, async () => {
+  const add = await seeder();
+  const earlier = [];
+  for (let i = 0; i < 31; i++) earlier.push(await add(day(i)));
+  const current = await add(day(50));
+
+  const history = await auditHistory(t.db, current, { storedScores: true });
+  assert.deepEqual(
+    history.map((h) => h.date),
+    earlier.slice(1).map((a) => a.finishedAt!.toISOString()),
+  );
+  assert.ok(history.every((h) => h.scoringVersion === current.scoringVersion && !h.scoredWithCurrentRules));
+});
+
+void test('internal render args carry --with-history', () => {
+  const files = { runDir: '/run', out: '/out.html', historyFile: '/h.json' };
+  assert.ok(renderScriptArgs('/root', files, {}, true, true).includes('--with-history'));
+  assert.ok(!renderScriptArgs('/root', files, {}, true).includes('--with-history'));
 });

@@ -75,15 +75,15 @@ void test('the token path serves the print report of the current render', { skip
   const files = tempStore();
   try {
     const id = await loadedAuditWithPrintReport(t.db, files.store, `fresh${randomUUID().slice(0, 8)}.example`);
-    const dashboard = await renderReportHtml(t.db, files.store, id);
-    const first = await renderPrintReportHtml(t.db, files.store, id);
+    const dashboard = await renderReportHtml(t.db, files.store, id, { internal: true });
+    const first = await renderPrintReportHtml(t.db, files.store, id, { internal: true });
     assert.ok(dashboard && first, 'renders where the audit tool is installed');
     assert.notEqual(ringScore(first.html), OLD_SCORE, 'not the stored print report');
     assert.match(first.key, new RegExp(`^renders/${id}/`));
 
     // A dashboard cached without a print report: rendered again, not the stored print report.
     await files.store.delete([first.key]);
-    const rerendered = await renderPrintReportHtml(t.db, files.store, id);
+    const rerendered = await renderPrintReportHtml(t.db, files.store, id, { internal: true });
     assert.ok(rerendered);
     assert.equal(rerendered.key, first.key);
     assert.notEqual(ringScore(rerendered.html), OLD_SCORE, 'not the stored print report');
@@ -91,19 +91,19 @@ void test('the token path serves the print report of the current render', { skip
 
     // Neither cached: both are rendered, print report included.
     await files.store.delete([first.key.replace(/\.print\.html$/, '.html')]);
-    const again = await renderPrintReportHtml(t.db, files.store, id);
+    const again = await renderPrintReportHtml(t.db, files.store, id, { internal: true });
     assert.equal(again?.key, first.key);
     assert.ok(await files.store.get(first.key));
 
     // A render that wrote no print report: null, and not rendered again on the next call.
     await files.store.put(first.key, new Uint8Array(), { contentType: 'text/html' });
-    assert.equal(await renderPrintReportHtml(t.db, files.store, id), null);
+    assert.equal(await renderPrintReportHtml(t.db, files.store, id, { internal: true }), null);
     const marker = await files.store.get(first.key);
     assert.equal(marker && (await new Response(marker.body).text()), '', 'not rendered again');
 
     // Nothing to render (no run data): the route serves the stored artifact.
     await t.db.delete(auditRunData).where(eq(auditRunData.auditId, id));
-    assert.equal(await renderPrintReportHtml(t.db, files.store, id), null);
+    assert.equal(await renderPrintReportHtml(t.db, files.store, id, { internal: true }), null);
     assert.equal((await findArtifactByPath(t.db, id, [PRINT_REPORT_FILE]))?.kind, 'report_print_html');
   } finally {
     files.cleanup();

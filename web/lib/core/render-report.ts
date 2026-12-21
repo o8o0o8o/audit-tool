@@ -60,6 +60,8 @@ export interface HistoryEntry {
    * impossible or failed): its scores are then not compared with this audit's.
    */
   scoredWithCurrentRules: boolean;
+  /** The scoring code version the stored scores came from (`audits.scoring_version`). */
+  scoringVersion: string | null;
 }
 
 /**
@@ -87,9 +89,15 @@ export async function auditHistoryIds(db: Db, audit: AuditRow): Promise<string[]
 
 /**
  * The report's History: earlier succeeded audits of the same site with the same comparable key
- * (mode, preset, page limit, checks), finished before this one, oldest first.
+ * (mode, preset, page limit, checks), finished before this one, oldest first. `storedScores` reads
+ * the scores as stored without the scoring code (absent where the audit tool is not installed), so
+ * no entry counts as scored with the current rules.
  */
-export async function auditHistory(db: Db, audit: AuditRow): Promise<HistoryEntry[]> {
+export async function auditHistory(
+  db: Db,
+  audit: AuditRow,
+  { storedScores = false }: { storedScores?: boolean } = {},
+): Promise<HistoryEntry[]> {
   if (!audit.finishedAt || audit.source === 'public') return [];
   const earlier = await db
     .select({
@@ -113,7 +121,7 @@ export async function auditHistory(db: Db, audit: AuditRow): Promise<HistoryEntr
     .limit(30);
   earlier.reverse();
   if (!earlier.length) return [];
-  const current = scoringVersion();
+  const current = storedScores ? null : scoringVersion();
   const rows = await db
     .select()
     .from(scores)
@@ -133,7 +141,8 @@ export async function auditHistory(db: Db, audit: AuditRow): Promise<HistoryEntr
       totalIssues: counts.total ?? 0,
       critical: counts.bySeverity?.critical ?? 0,
       high: counts.bySeverity?.high ?? 0,
-      scoredWithCurrentRules: e.scoringVersion === current,
+      scoredWithCurrentRules: current !== null && e.scoringVersion === current,
+      scoringVersion: e.scoringVersion,
     };
   });
 }
@@ -154,8 +163,9 @@ export function renderCacheKey(
   history: number,
   stale: number,
   printReport: boolean,
+  internal = false,
 ): string {
-  return `renders/${auditId}/${version}-h${history}-s${stale}-p${printReport ? 1 : 0}.html`;
+  return `renders/${auditId}/${version}-h${history}-s${stale}-i${internal ? 1 : 0}-p${printReport ? 1 : 0}.html`;
 }
 
 export function renderScriptArgs(
@@ -163,6 +173,7 @@ export function renderScriptArgs(
   files: { runDir: string; out: string; historyFile: string },
   options: { preset?: string | null; sections?: string[] },
   printReport: boolean,
+  internal = false,
 ): string[] {
   return [
     '--import',
@@ -174,6 +185,7 @@ export function renderScriptArgs(
     ...(options.preset ? [`--preset=${options.preset}`] : []),
     ...(options.sections?.length ? [`--sections=${options.sections.join(',')}`] : []),
     ...(printReport ? [] : ['--no-print-report']),
+    ...(internal ? ['--with-history'] : []),
   ];
 }
 
@@ -190,10 +202,24 @@ interface RenderPlan {
   root: string;
   history: HistoryEntry[];
   printReport: boolean;
+  internal: boolean;
+}
+
+/**
+ * Who opens the report: History (earlier audits of the site) is shown on internal views only, so a
+ * public link never tells its reader that the site was audited before.
+ */
+export interface ReportView {
+  internal: boolean;
 }
 
 /** Scores the audit and its History with the current code and names the cache entry its render goes to. */
-async function planRender(db: Db, files: FileStore, auditId: string): Promise<RenderPlan | null> {
+async function planRender(
+  db: Db,
+  files: FileStore,
+  auditId: string,
+  { internal }: ReportView,
+): Promise<RenderPlan | null> {
   if (!auditToolAvailable()) return null;
   const [audit] = await db.select().from(audits).where(eq(audits.id, auditId));
   if (!audit || audit.status !== 'succeeded') return null;
@@ -204,13 +230,13 @@ async function planRender(db: Db, files: FileStore, auditId: string): Promise<Re
   if (!hasData) return null;
   const root = repoRootFrom();
   // This audit and the ones in its History are scored with the current scoring code first.
-  const earlier = await auditHistoryIds(db, audit);
+  const earlier = internal ? await auditHistoryIds(db, audit) : [];
   await ensureScored(db, files, [audit.id, ...earlier]);
-  const history = await auditHistory(db, audit);
+  const history = internal ? await auditHistory(db, audit) : [];
   const stale = history.filter((h) => !h.scoredWithCurrentRules).length;
   const printReport = await hasPrintReport(db, auditId);
-  const key = renderCacheKey(auditId, rendererVersion(root), history.length, stale, printReport);
-  return { audit, key, root, history, printReport };
+  const key = renderCacheKey(auditId, rendererVersion(root), history.length, stale, printReport, internal);
+  return { audit, key, root, history, printReport, internal };
 }
 
 function startRender(db: Db, files: FileStore, plan: RenderPlan): Promise<string | null> {
@@ -226,8 +252,13 @@ function startRender(db: Db, files: FileStore, plan: RenderPlan): Promise<string
  * Null also where the audit tool is not installed next to the app: the caller then serves the HTML
  * the run stored.
  */
-export async function renderReportHtml(db: Db, files: FileStore, auditId: string): Promise<string | null> {
-  const plan = await planRender(db, files, auditId);
+export async function renderReportHtml(
+  db: Db,
+  files: FileStore,
+  auditId: string,
+  view: ReportView,
+): Promise<string | null> {
+  const plan = await planRender(db, files, auditId, view);
   if (!plan) return null;
   const cached = await files.get(plan.key);
   if (cached) return new Response(cached.body).text();
@@ -242,8 +273,9 @@ export async function renderPrintReportHtml(
   db: Db,
   files: FileStore,
   auditId: string,
+  view: ReportView,
 ): Promise<{ html: string; key: string } | null> {
-  const plan = await planRender(db, files, auditId);
+  const plan = await planRender(db, files, auditId, view);
   if (!plan) return null;
   const key = printCacheKey(plan.key);
   let cached = await files.get(key);
@@ -354,7 +386,7 @@ export async function materialize(
 }
 
 async function render(db: Db, files: FileStore, plan: RenderPlan): Promise<string | null> {
-  const { audit, key: cacheKey, root, history, printReport } = plan;
+  const { audit, key: cacheKey, root, history, printReport, internal } = plan;
   const tmp = mkdtempSync(path.join(os.tmpdir(), 'render-'));
   try {
     const runDir = path.join(tmp, 'run');
@@ -364,7 +396,7 @@ async function render(db: Db, files: FileStore, plan: RenderPlan): Promise<strin
     const out = path.join(tmp, 'report.html');
     const historyFile = path.join(tmp, 'history.json');
     writeFileSync(historyFile, JSON.stringify(history));
-    const args = renderScriptArgs(root, { runDir, out, historyFile }, options, printReport);
+    const args = renderScriptArgs(root, { runDir, out, historyFile }, options, printReport, internal);
     // cwd: the scratch folder, so the renderer reads no history file of its own.
     await new Promise<void>((resolve, reject) =>
       execFile(process.execPath, args, { cwd: tmp, timeout: 120_000, maxBuffer: 20 * 1024 * 1024 }, (err, _so, se) =>

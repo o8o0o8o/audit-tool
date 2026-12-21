@@ -14,6 +14,7 @@ import { AgenticBrowsingAnalyzer, collectHints } from '../lib/analyzers/agentic/
 import { runAgenticChecks } from '../lib/analyzers/agentic/agentic-checks';
 import { MediaSEOAnalyzer } from '../lib/analyzers/seo/media-seo-analyzer';
 import { parse } from 'node-html-parser';
+import { startTestBrowser } from './helpers/browser';
 import { WordPressPluginsAnalyzer, extractWpPluginsWithPath } from '../lib/analyzers/site-checks/wordpress-plugins';
 import { copyrightYear } from '../lib/analyzers/content/freshness-analyzer';
 import { AdvancedSchemaValidator } from '../lib/analyzers/seo/advanced-schema-validator';
@@ -245,8 +246,7 @@ void describe('CSS/JS files may be blocked', () => {
 });
 
 async function withPage<T>(html: string, fn: (page: ChromePage) => Promise<T>): Promise<T> {
-  const { chromium } = await import('playwright');
-  const browser = await chromium.launch();
+  const browser = await startTestBrowser();
   try {
     const context = await browser.newContext({ viewport: { width: 414, height: 896 } });
     await context.addInitScript({ content: 'window.__name = window.__name || function (f) { return f; };' });
@@ -385,8 +385,7 @@ async function withRoutedPage<T>(
   fn: (page: ChromePage) => Promise<T>,
   assets: Record<string, [string, string]> = {},
 ): Promise<T> {
-  const { chromium } = await import('playwright');
-  const browser = await chromium.launch();
+  const browser = await startTestBrowser();
   try {
     const context = await browser.newContext({ viewport: { width: 414, height: 896 } });
     await context.addInitScript({ content: 'window.__name = window.__name || function (f) { return f; };' });

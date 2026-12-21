@@ -429,12 +429,16 @@ export async function runWorker(env: WorkerEnv, steps: PlatformSteps = {}): Prom
 }
 
 /**
- * A run in which no page loaded and the site refused nothing (no 401/403/429 or challenge): the
- * address answers nothing an audit can read. A refused run is left as it is: a block is never evidence.
+ * A run in which no page loaded, the site refused nothing (no 401/403/429 or challenge) and no page
+ * answered any HTTP status: the address answers nothing an audit can read. A refused run is left as
+ * it is (a block is never evidence), and so is one whose pages answered 3xx/4xx/5xx: the report shows that.
  */
 export function noPageLoaded(runDir: string): boolean {
-  const { quality } = readRun(runDir);
-  return quality.pagesOk === 0 && quality.pagesBlocked === 0;
+  const { quality, pages, manifest } = readRun(runDir);
+  if (quality.pagesOk > 0 || quality.pagesBlocked > 0) return false;
+  if (pages.some((p) => typeof p.status === 'number')) return false;
+  const byError: Record<string, unknown> = manifest.progress?.byError ?? {};
+  return !Object.entries(byError).some(([key, urls]) => /^\d{3}$/.test(key) && Array.isArray(urls) && urls.length > 0);
 }
 
 /** Pages the finished run loaded (`manifest.progress.processedPages`), or null when it cannot be read. */

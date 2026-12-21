@@ -9,43 +9,74 @@ import { gzipSync } from 'node:zlib';
 import { findRunDir, noPageLoaded, runWorker } from '../lib/platform-worker/run';
 import { writeFixtureRun } from './platform/helpers';
 
-/** A run folder whose only page failed with `errorKey` and was never read. */
-function unreadRun(base: 'audit-results' | 'lead-results', errorKey: string): { workDir: string; cleanup: () => void } {
+/** A run folder whose pages failed (`errorKey`, or the URLs under each key of a map) and were never read. */
+function unreadRun(
+  base: 'audit-results' | 'lead-results',
+  errorKey: string | Record<string, string[]>,
+  metadata: Record<string, unknown> = {},
+): { workDir: string; cleanup: () => void } {
   const workDir = mkdtempSync(path.join(os.tmpdir(), 'no-page-'));
   const runDir = path.join(workDir, base, 'bejamas', '2026-12-18_10-00-00');
   mkdirSync(runDir, { recursive: true });
   const home = 'https://bejamas/';
+  const byError = typeof errorKey === 'string' ? { [errorKey]: [home] } : errorKey;
+  const processedPages = [...new Set(Object.values(byError).flat())];
   const gz = (f: string, v: unknown) => writeFileSync(path.join(runDir, f), gzipSync(JSON.stringify(v)));
   gz('manifest.json.gz', {
     version: 2,
     format: 'multi-file',
     domain: 'bejamas',
     progress: {
-      processedPages: [home],
+      processedPages,
       totalWithoutError: 0,
-      totalWithError: 1,
-      byError: { [errorKey]: [home] },
+      totalWithError: processedPages.length,
+      byError,
       attempts: {},
     },
     files: { metadata: 'metadata.json.gz', analysis: 'analysis.json.gz', pageBatches: [] },
     evidence: {},
   });
-  gz('metadata.json.gz', base === 'lead-results' ? { leadScan: { home } } : {});
+  gz('metadata.json.gz', base === 'lead-results' ? { leadScan: { home }, ...metadata } : metadata);
   gz('analysis.json.gz', {});
   return { workDir, cleanup: () => rmSync(workDir, { recursive: true, force: true }) };
 }
 
+const failedOn = (
+  errorKey: string | Record<string, string[]>,
+  metadata?: Record<string, unknown>,
+  base: 'audit-results' | 'lead-results' = 'audit-results',
+): boolean => {
+  const run = unreadRun(base, errorKey, metadata);
+  try {
+    const runDir = findRunDir(run.workDir, base);
+    assert.ok(runDir, base);
+    return noPageLoaded(runDir);
+  } finally {
+    run.cleanup();
+  }
+};
+
 void test('no page loaded and nothing refused: the run is failed (audit and lead scan)', () => {
   for (const base of ['audit-results', 'lead-results'] as const) {
-    const run = unreadRun(base, 'net::ERR_NAME_NOT_RESOLVED');
-    try {
-      const runDir = findRunDir(run.workDir, base);
-      assert.ok(runDir, base);
-      assert.equal(noPageLoaded(runDir), true, base);
-    } finally {
-      run.cleanup();
-    }
+    assert.equal(failedOn('net::ERR_NAME_NOT_RESOLVED', {}, base), true, base);
+    assert.equal(failedOn({ unknown: ['https://bejamas/'] }, {}, base), true, `${base} unknown`);
   }
+});
+
+void test('homepage answered 500 or 404/410: the run is not failed', () => {
+  for (const key of ['500', '503', '404', '410']) assert.equal(failedOn(key), false, key);
+  assert.equal(failedOn({ '404': ['https://bejamas/gone'] }, { singlePage: { url: 'https://bejamas/gone' } }), false);
+});
+
+void test('mixed run: network error and 5xx: the run is not failed', () => {
+  assert.equal(
+    failedOn({ 'net::ERR_CONNECTION_RESET': ['https://bejamas/'], '502': ['https://bejamas/about'] }),
+    false,
+  );
+});
+
+void test('redirect only: the run is not failed', () => {
+  assert.equal(failedOn('301'), false);
 });
 
 void test('homepage refused (403 or a bot challenge): the run is not failed', () => {
@@ -192,5 +223,20 @@ void test('runWorker: a run whose homepage was refused is not failed', async () 
     } finally {
       run.cleanup();
     }
+  }
+});
+
+void test('runWorker: a 500 homepage is built, not failed', async () => {
+  const run = unreadRun('audit-results', '500');
+  try {
+    const { code, calls, built } = await runWorkerOn(run.workDir, 'audit-results');
+    assert.equal(code, 0);
+    assert.equal(built, true);
+    assert.deepEqual(
+      statuses(calls).map((s) => s.status),
+      ['built'],
+    );
+  } finally {
+    run.cleanup();
   }
 });

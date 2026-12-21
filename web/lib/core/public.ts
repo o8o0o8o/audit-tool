@@ -10,6 +10,7 @@
  */
 import { and, desc, eq, gt, inArray, notInArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import type { HostLookup } from '@model/host-check';
 import type { Db } from '../../db/client';
 import { audits, IN_PROGRESS_AUDIT_STATUSES, sites } from '../../db/schema';
 import { startAudit } from './audits';
@@ -17,7 +18,7 @@ import { CoreError } from './errors';
 import { checkGuard } from './guard';
 import { internalPrincipal } from './principal';
 import { takeRate } from './rate';
-import { isPrivateHost, normalizeTarget } from './sites';
+import { assertSiteExists, isPrivateHost, normalizeTarget } from './sites';
 import { sha256Hex } from './tokens';
 
 export const PUBLIC_LIMITS = {
@@ -96,6 +97,8 @@ export async function startPublicScan(
     ipSecret: string;
     now?: Date;
     limits?: Partial<typeof PUBLIC_LIMITS>;
+    /** DNS lookup for the submit check; tests pass their own. */
+    lookupHost?: HostLookup;
   },
 ): Promise<{ audit_id: string; reused: boolean }> {
   const input = Input.parse(raw);
@@ -106,6 +109,7 @@ export async function startPublicScan(
   const target = normalizeTarget(input.url, input.mode === 'page');
   if (process.env.PLATFORM_MODE !== 'local' && isPrivateHost(target.host))
     throw new CoreError('invalid_input', 'Enter the address of a public website.');
+  await assertSiteExists(target.host, ctx.lookupHost);
   if (!(await checkGuard(db, target.host)).allowed) throw new CoreError('forbidden', CANNOT_SCAN);
 
   // Checked and started under one lock per domain, so two requests at the same moment for the same
@@ -141,7 +145,7 @@ async function startLocked(
   target: ReturnType<typeof normalizeTarget>,
   now: Date,
   lim: typeof PUBLIC_LIMITS,
-  ctx: { ip: string; ipSecret: string },
+  ctx: { ip: string; ipSecret: string; lookupHost?: HostLookup },
 ): Promise<{ audit_id: string; reused: boolean }> {
   // The same target again: the audit that exists, whoever asks. A quick scan is per site (its host,
   // with or without `www.`), a page audit per address.
@@ -197,7 +201,7 @@ async function startLocked(
       db,
       internalPrincipal('public-site'),
       { url: input.url, mode: input.mode },
-      { now, source: 'public', profile: 'public' },
+      { now, source: 'public', profile: 'public', lookupHost: ctx.lookupHost },
     );
     return { audit_id: res.audit_id, reused: res.reused !== null };
   } catch (err) {

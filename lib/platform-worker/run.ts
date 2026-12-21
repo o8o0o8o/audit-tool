@@ -18,6 +18,7 @@ import { killTree } from './proc-tree';
 import { MASK_MARK } from './mask-secrets';
 import { sanitizeDomainName } from '../../validators';
 import { FileManager } from '../storage/file-manager';
+import { readRun } from '../model/build/build-audit-model';
 
 export interface WorkerEnv {
   appUrl: string;
@@ -384,6 +385,10 @@ export async function runWorker(env: WorkerEnv, steps: PlatformSteps = {}): Prom
       await client.status({ status: 'failed', error: 'no audit results produced' });
       return finish(1);
     }
+    if (noPageLoaded(runDir)) {
+      await client.status({ status: 'failed', error: 'the site could not be read: no page could be loaded' });
+      return finish(1);
+    }
     // The progress file holds the last crawl pass's counter; the run's real page count is in its manifest.
     const pages = crawledPageCount(runDir);
     if (pages != null) await client.progress({ processed: pages, total: pages });
@@ -421,6 +426,19 @@ export async function runWorker(env: WorkerEnv, steps: PlatformSteps = {}): Prom
       .catch(() => {});
     return finish(1);
   }
+}
+
+/**
+ * A run in which no page loaded, the site refused nothing (no 401/403/429 or challenge) and no page
+ * answered any HTTP status: the address answers nothing an audit can read. A refused run is left as
+ * it is (a block is never evidence), and so is one whose pages answered 3xx/4xx/5xx: the report shows that.
+ */
+export function noPageLoaded(runDir: string): boolean {
+  const { quality, pages, manifest } = readRun(runDir);
+  if (quality.pagesOk > 0 || quality.pagesBlocked > 0) return false;
+  if (pages.some((p) => typeof p.status === 'number')) return false;
+  const byError: Record<string, unknown> = manifest.progress?.byError ?? {};
+  return !Object.entries(byError).some(([key, urls]) => /^\d{3}$/.test(key) && Array.isArray(urls) && urls.length > 0);
 }
 
 /** Pages the finished run loaded (`manifest.progress.processedPages`), or null when it cannot be read. */

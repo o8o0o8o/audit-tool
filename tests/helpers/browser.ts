@@ -53,6 +53,9 @@ export async function launchSupplied(bin: string, options: LaunchOptions = {}): 
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'test-browser-'));
   const env = options.env ? Object.fromEntries(Object.entries(options.env).map(([k, v]) => [k, String(v)])) : process.env;
   const proc = spawn(bin, suppliedArgs(options, profile), { env, stdio: ['ignore', 'ignore', 'pipe'] });
+  // Lets scripts/check-test-browser-leftovers.ts prove each started browser is gone without ps.
+  const pidLog = process.env.TEST_BROWSER_PID_LOG;
+  if (pidLog && proc.pid) fs.appendFileSync(pidLog, `${proc.pid} ${profile}\n`);
   const killOnExit = () => proc.kill('SIGKILL');
   process.on('exit', killOnExit);
   const exited = new Promise<void>((resolve) => proc.once('close', () => resolve()));

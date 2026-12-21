@@ -29,7 +29,7 @@ import { EXIT_CODES, crashExitCode, sitesBatchExitCode } from './lib/exit-codes'
 import { printHelp } from './lib/cli-interactive';
 import * as constants from './lib/constants';
 import { printAuditSummary, getJsonSummary, type AuditResultsExtended } from './lib/utils/cli-summary';
-import { validateArguments, validateURL, validateRepoPath, isFetchAllowed, toSiteOrigin } from './validators';
+import { validateArguments, validateURL, validateRepoPath } from './validators';
 import { generateWorkflow } from './lib/utils/github-actions-generator';
 import { ComparisonAudit } from './lib/comparison/comparison-audit';
 import { RepoOrchestrator } from './lib/orchestrators/repo-orchestrator';
@@ -40,6 +40,7 @@ import { generateBadgeSVG } from './lib/utils/badge-generator';
 // Import SEOData from extracted module (avoids circular dependency)
 import { SEOData } from './lib/seo-data';
 import { hostNotFound } from './lib/model/host-check';
+import { selectBatchSites } from './lib/sites-batch';
 import { crawlStopHandlers } from './lib/crawler/crawler-engine';
 import { PresetError, applyPresetRunOptions, resolvePreset, type ResolvedPreset } from './lib/presets';
 
@@ -223,25 +224,7 @@ async function runSitesBatch(args: ParsedArgs, config: AuditConfig): Promise<nev
     .map((l) => l.trim())
     .filter((l) => l && !l.startsWith('#'));
 
-  // Apply the SAME validation as --origin to every batch line: reject
-  // malformed URLs and private/internal hosts (SSRF) up front instead of
-  // relying on `startsWith('http')` + the downstream ctor.
-  const urls: string[] = [];
-  for (const rawLine of rawLines) {
-    const line = toSiteOrigin(rawLine);
-    const v = validateURL(line);
-    if (!v.valid) {
-      console.warn(`Skipping invalid site line: ${line} — ${v.error?.split('\n')[0]}`);
-      continue;
-    }
-    const gate = isFetchAllowed(line);
-    if (!gate.allowed) {
-      console.warn(`Skipping blocked site line: ${line} — ${gate.reason}`);
-      continue;
-    }
-    urls.push(line);
-  }
-
+  const urls = await selectBatchSites(rawLines);
   if (urls.length === 0) {
     console.error('No valid URLs found in sites file');
     process.exit(EXIT_CODES.USAGE);

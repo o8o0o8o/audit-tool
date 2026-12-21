@@ -10,7 +10,7 @@ export const suppliedBrowserPath = (): string | undefined =>
 
 const playwrightLaunch = chromium.launch.bind(chromium);
 
-const ACCEPTED_OPTIONS = new Set([
+export const ACCEPTED_OPTIONS = new Set([
   'args',
   'headless',
   'executablePath',
@@ -47,7 +47,7 @@ function suppliedArgs(options: LaunchOptions, profile: string): string[] {
  * wrapper that does not pass Playwright's debugging pipe through. Each call is its own browser,
  * killed with its profile removed on close.
  */
-async function launchSupplied(bin: string, options: LaunchOptions = {}): Promise<Browser> {
+export async function launchSupplied(bin: string, options: LaunchOptions = {}): Promise<Browser> {
   const refused = Object.keys(options).filter((key) => !ACCEPTED_OPTIONS.has(key));
   if (refused.length > 0) throw new Error(`supplied browser cannot apply ${refused.join(', ')}`);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'test-browser-'));
@@ -66,17 +66,31 @@ async function launchSupplied(bin: string, options: LaunchOptions = {}): Promise
   try {
     const endpoint = await new Promise<string>((resolve, reject) => {
       let err = '';
-      const timer = setTimeout(() => reject(new Error(`browser did not start in ${timeoutMs} ms: ${err}`)), timeoutMs);
-      proc.stderr.on('data', (chunk: Buffer) => {
+      const settle = (finish: () => void) => {
+        clearTimeout(timer);
+        proc.stderr.off('data', onData);
+        proc.off('error', onError);
+        proc.off('exit', onExit);
+        finish();
+      };
+      const onData = (chunk: Buffer) => {
         err += chunk.toString();
         const m = err.match(/DevTools listening on (ws:\S+)/);
         if (m) {
-          clearTimeout(timer);
-          resolve(m[1]);
+          // Chrome blocks once the unread stderr pipe fills.
+          proc.stderr.resume();
+          settle(() => resolve(m[1]));
         }
-      });
-      proc.on('error', reject);
-      proc.on('exit', (code) => reject(new Error(`browser exited (${code}): ${err}`)));
+      };
+      const onError = (error: Error) => settle(() => reject(error));
+      const onExit = (code: number | null) => settle(() => reject(new Error(`browser exited (${code}): ${err}`)));
+      const timer = setTimeout(
+        () => settle(() => reject(new Error(`browser did not start in ${timeoutMs} ms: ${err}`))),
+        timeoutMs,
+      );
+      proc.stderr.on('data', onData);
+      proc.on('error', onError);
+      proc.on('exit', onExit);
     });
     const browser = await chromium.connectOverCDP(endpoint, { timeout: timeoutMs });
     const close = browser.close.bind(browser);

@@ -127,11 +127,13 @@ audit-results/
 └── example.com/
     ├── audit-history.json.gz          # snapshots for trend tracking
     └── <YYYY-MM-DD_HH-MM-SS>/
-        ├── audit-report.pdf            # Phase 2 curated PDF
+        ├── audit-report.print.html     # client PDF source: summary, performance, charts, insights (A4)
+        ├── audit-report.print.pdf      # client PDF (only with --pdf)
+        ├── audit-report.pdf            # Phase 2 curated PDF (only with --pdf)
         ├── audit-report.md             # source markdown
-        ├── audit-report.html           # styled HTML (renderer input)
+        ├── audit-report.html           # styled HTML, the renderer's input (only with --pdf)
         ├── phase2-state.json           # Phase 2 → Phase 3 boundary (render inputs for standalone re-verify)
-        ├── audit-report.verified.pdf   # Phase 3 (--verify): re-checked report, per-issue status badges
+        ├── audit-report.verified.pdf   # Phase 3 (--verify): re-checked report, per-issue status badges (only with --pdf)
         ├── audit-report.verified.md    # its source markdown
         ├── audit-report.refuted.md     # findings DROPPED (refuted by Phase 3, or removed by the --llm AI review), with reasons (omitted when none; a Phase 2 re-run starts it over and removes the old verified report)
         ├── content-research-report.pdf # Phase 4 (--content-research): competitive gap matrix + content plan
@@ -141,6 +143,9 @@ audit-results/
         ├── example.com.html            # Phase 1 engineer-facing data dump
         ├── manifest.json.gz            # index + evidence section
         ├── analysis.json.gz            # site-wide findings + summary
+        ├── analysis-crawl.json.gz      # findings before the site-wide checks; a --proceed run starts from it
+        ├── page-fields.json.gz         # page fields set after the crawl (segment, link depth, incoming links), by URL
+        ├── link-frontier.json.gz       # links found, with the page each was found on; seeds a resumed crawl
         ├── metadata.json.gz            # robots / sitemap / CrUX / timing
         ├── incoming-links.json.gz
         ├── repo-analysis.json.gz       # only with --repo
@@ -150,6 +155,8 @@ audit-results/
                 ├── _meta.json
                 ├── screenshot.mobile.png
                 ├── screenshot.desktop.png
+                ├── screenshot.firstload.png  # viewport right after load, before it settles (the CLS "before")
+                ├── overlays.json       # issue-element rects, CLS shift sources, page meta, shot sizes
                 ├── axe.json
                 ├── requests.json
                 ├── accessibility.json
@@ -217,8 +224,11 @@ npx tsx historyManager.ts list example.com
 # Save audit to history
 npx tsx historyManager.ts save audit-results/example.com/<timestamp>/SEOAnalysis__example.com.json.gz
 
-# Compare two audits
-npx tsx generateComparison.ts example.com 0 1
+# Compare two audits from history
+npx tsx historyManager.ts compare example.com 1 2   # 1-based, as `list` prints them
+
+# Compare two audits (HTML report)
+npx tsx generateComparison.ts example.com 1 2
 ```
 
 ## Lead pipeline (prospect sites)
@@ -333,7 +343,7 @@ npx playwright install
 yarn typecheck    # tsc --noEmit
 yarn lint         # eslint .   (yarn lint:fix to autofix)
 yarn format       # prettier --write   (yarn format:check to verify)
-yarn test         # tsx --test tests/**/*.test.ts
+yarn test         # tsx scripts/run-tests.ts: global setup, tests, teardown (starts a throwaway Postgres when DATABASE_URL_TEST is unset)
 yarn preview:report  # render the fixture audit to web/public/report/index.html
 ```
 

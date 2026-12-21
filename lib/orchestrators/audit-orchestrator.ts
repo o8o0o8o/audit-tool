@@ -5,6 +5,7 @@
 
 import { checkFaviconAndManifest } from '../analyzers/performance/favicon-manifest-validator';
 import { detectLanguagePatternsInUrls } from './language-pattern-detector';
+import { cssJsBlockedIssue } from '../parsers/robots-parser';
 import { promises as fsPromises } from 'fs';
 import * as path from 'path';
 import { SEVERITY, CRAWL_SETTINGS } from '../constants';
@@ -164,7 +165,7 @@ import { MixedContentAnalyzer } from '../analyzers/security/mixed-content-analyz
 import { HTTPProtocolAnalyzer } from '../analyzers/performance/http-protocol-analyzer';
 import { PWAAnalyzer } from '../analyzers/performance/pwa-analyzer';
 import { AboveFoldAnalyzer } from '../analyzers/performance/above-fold-analyzer';
-import { JavaScriptRenderingAnalyzer } from '../analyzers/seo/javascript-rendering-analyzer';
+import { JavaScriptRenderingAnalyzer, mainContentNeedsJs } from '../analyzers/seo/javascript-rendering-analyzer';
 import { AnchorTextAnalyzer } from '../analyzers/seo/anchor-text-analyzer';
 import { ExternalLinksAnalyzer } from '../analyzers/seo/external-links-analyzer';
 import { CrawlBudgetAnalyzer } from '../analyzers/seo/crawl-budget-analyzer';
@@ -307,6 +308,25 @@ export function withSitemapMembership(
   const record: Record<string, unknown> = { ...sitemapUrls };
   for (const url of allUrls) record[url] ??= true;
   return record;
+}
+
+/** "CSS/JS files may be blocked" over the crawled pages, or null when robots.txt was not read. */
+export function robotsCssJsSiteIssue(
+  options: {
+    robotsUserAgents?: Record<string, { allow: string[]; disallow: string[] }>;
+    robotsServedHost?: string;
+  },
+  origin: string,
+  contentPages: Parameters<typeof cssJsBlockedIssue>[2],
+) {
+  if (!options.robotsUserAgents) return null;
+  return cssJsBlockedIssue(
+    options.robotsUserAgents,
+    origin,
+    contentPages,
+    (p) => mainContentNeedsJs(p.jsRenderingData),
+    options.robotsServedHost,
+  );
 }
 
 class AuditOrchestrator {
@@ -922,6 +942,10 @@ class AuditOrchestrator {
       sitemapIncomplete?: boolean;
       singlePage?: boolean;
       sampledCrawl?: boolean;
+      /** robots.txt rules by user agent, for "CSS/JS files may be blocked" (absent: not checked). */
+      robotsUserAgents?: Record<string, { allow: string[]; disallow: string[] }>;
+      /** Host robots.txt was served from after redirects. */
+      robotsServedHost?: string;
       /** `partialOtherwise`: the crawl is partial even without an unread sitemap (cap, lead, lost frontier). */
       partialOtherwise?: boolean;
       /** The config the CLI loaded (`--config` or `.seoauditrc`); absent → loaded from the working folder. */
@@ -1144,6 +1168,13 @@ class AuditOrchestrator {
       {
         name: 'Outbound Link Health (Site-Wide)',
         run: () => OutboundLinkChecker.analyzeSiteWide(pageData.pages),
+      },
+      {
+        name: 'robots.txt Blocks Scripts or Styles',
+        run: () => {
+          const issue = robotsCssJsSiteIssue(options, origin, contentPages);
+          return { issues: issue ? [issue] : [] };
+        },
       },
     ];
 

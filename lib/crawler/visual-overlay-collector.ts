@@ -15,6 +15,7 @@
 
 import type { ChromePage } from '../types';
 import type { CLSEntry } from './vitals-collector';
+import { renderBlockingUrls, type RenderBlockingEntry } from '../analyzers/site-checks/crawl-hints';
 
 export interface OverlayRect {
   x: number;
@@ -108,18 +109,29 @@ interface AxeTarget {
   label?: string;
 }
 
-/**
- * Collect overlay rects for every visually-evidencable issue kind. Runs one
- * in-page evaluate; all queries are cheap (the analyzers already ran heavier
- * versions of each). Returns null when the evaluate fails — overlays are
- * best-effort evidence, never a crawl blocker.
- */
+type RenderBlockingPanel = NonNullable<NonNullable<VisualOverlays['panels']>['renderBlocking']>;
+
+export function overlayRenderBlocking(entries: RenderBlockingEntry[]): RenderBlockingPanel {
+  const panel: RenderBlockingPanel = [];
+  for (const e of entries) {
+    if (panel.length >= 10) break;
+    if (e.kind !== 'other') panel.push({ url: e.url.slice(0, 300), kind: e.kind });
+  }
+  return panel;
+}
+
 /** Compact coverage shape accepted from the analyzer (matches CodeCoverageData). */
 interface CoverageInput {
   js?: { total: number; unused: number; files: CoverageFileSummary[] };
   css?: { total: number; unused: number; files: CoverageFileSummary[] };
 }
 
+/**
+ * Collect overlay rects for every visually-evidencable issue kind. Runs one
+ * in-page evaluate; all queries are cheap (the analyzers already ran heavier
+ * versions of each). Returns null when the evaluate fails — overlays are
+ * best-effort evidence, never a crawl blocker.
+ */
 export async function collectVisualOverlays(
   chromePage: ChromePage,
   url: string,
@@ -133,11 +145,7 @@ export async function collectVisualOverlays(
     missingHeaders?: string[] | null;
   },
 ): Promise<VisualOverlays | null> {
-  let collected:
-    | (Omit<VisualOverlays, 'url' | 'capturedAt' | 'cls' | 'lcp' | 'panels'> & {
-        renderBlocking: Array<{ url: string; kind: 'script' | 'style' }>;
-      })
-    | null;
+  let collected: Omit<VisualOverlays, 'url' | 'capturedAt' | 'cls' | 'lcp' | 'panels'> | null;
   try {
     collected = await chromePage.evaluate(
       ({ contrastTargets, maxPerKind }) => {
@@ -360,18 +368,6 @@ export async function collectVisualOverlays(
           hasDoctype: document.doctype !== null,
           hreflangs,
         };
-        const renderBlocking: Array<{ url: string; kind: 'script' | 'style' }> = [];
-        for (const s of Array.from(
-          document.querySelectorAll('head script[src]:not([defer]):not([async]):not([type="module"])'),
-        )) {
-          if (renderBlocking.length >= 10) break;
-          renderBlocking.push({ url: (s.getAttribute('src') ?? '').slice(0, 300), kind: 'script' });
-        }
-        for (const l of Array.from(document.querySelectorAll('head link[rel="stylesheet" i]:not([media="print"])'))) {
-          if (renderBlocking.length >= 10) break;
-          renderBlocking.push({ url: (l.getAttribute('href') ?? '').slice(0, 300), kind: 'style' });
-        }
-
         const doc = document.documentElement;
         const meta = document.querySelector('meta[name="description" i]');
         return {
@@ -385,7 +381,6 @@ export async function collectVisualOverlays(
             description: (meta?.getAttribute('content') ?? '').slice(0, 500),
           },
           head,
-          renderBlocking,
           schema: { types: schemaTypes, snippet: schemaSnippet },
           kinds,
         };
@@ -396,6 +391,12 @@ export async function collectVisualOverlays(
     return null;
   }
   if (!collected) return null;
+  let renderBlocking: RenderBlockingPanel = [];
+  try {
+    renderBlocking = overlayRenderBlocking(await chromePage.evaluate(renderBlockingUrls));
+  } catch {
+    // Keep the overlays: the render-blocking panel is optional.
+  }
 
   // Deterministic key order for byte-identical artifacts.
   const sortedKinds: VisualOverlays['kinds'] = {};
@@ -444,7 +445,7 @@ export async function collectVisualOverlays(
     css: covSummary(codeCoverage?.css ?? undefined),
   };
   const panels: VisualOverlays['panels'] = {};
-  if (collected.renderBlocking.length > 0) panels.renderBlocking = collected.renderBlocking;
+  if (renderBlocking.length > 0) panels.renderBlocking = renderBlocking;
   if (coverage.js || coverage.css) panels.coverage = coverage;
   if (extra?.missingHeaders && extra.missingHeaders.length > 0) {
     panels.securityHeaders = { missing: [...extra.missingHeaders].sort() };

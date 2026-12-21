@@ -11,6 +11,9 @@ import type { UrlAnalysis } from './types';
 // Import core URL validation from validators.js for consistency
 import { validateURL as coreValidateURL } from '../validators';
 
+/** Host without a leading `www.`: robots.txt is read per host, and the apex and `www.` are one site. */
+export const bareHost = (host: string) => host.toLowerCase().replace(/^www\./, '');
+
 // Tracking parameters to always strip (marketing, analytics, session)
 const TRACKING_PARAMS = new Set([
   // Google Analytics / Ads
@@ -1411,3 +1414,10 @@ export {
   LOG_PREFIX,
   TRACKING_PARAMS,
 };
+
+const HTML_ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"' };
+
+/** Minimal HTML-entity unescape so a captured title compares to an example. */
+export function unescapeHtml(s: string): string {
+  return s.replace(/&(amp|lt|gt|quot|#0?39|#[xX]27);/g, (_, name: string) => HTML_ENTITIES[name] ?? "'");
+}

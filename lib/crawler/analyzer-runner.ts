@@ -731,7 +731,7 @@ export async function runAnalyzers(
   reportIssues(HydrationMismatchAnalyzer.analyze(servedHtml, pageContent, url), reportIssue, url);
   reportIssues(FormHealthAnalyzer.analyze(pageContent, url, requests), reportIssue, url);
   const docHeaders = requests[pageData.finalUrl ?? url]?.headers ?? requests[url]?.headers;
-  const assetResult = AssetDeliveryAnalyzer.analyze(requests, url, docHeaders);
+  const assetResult = AssetDeliveryAnalyzer.analyze(requests, url, docHeaders, parsedPage);
   pageData.cdnCache = assetResult.info?.cdnCache;
   reportIssues(assetResult, reportIssue, url);
   // Code coverage analysis (requires perf flag, uses Coverage API started before navigation)

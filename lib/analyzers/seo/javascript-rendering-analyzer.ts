@@ -43,6 +43,17 @@ export function visibleText(html: string): string {
   return body.structuredText.replace(/\s+/g, ' ').trim();
 }
 
+/**
+ * True when the page's main content is not in the served HTML: its title, H1 or most of its body
+ * text is added by JavaScript (the `missingInRaw` facts this analyzer stores on
+ * `pageData.jsRenderingData`). Such a page cannot be read without running its scripts.
+ */
+export function mainContentNeedsJs(info: unknown): boolean {
+  const m = (info as { missingInRaw?: { title?: boolean; h1?: boolean; mainContent?: boolean } } | undefined)
+    ?.missingInRaw;
+  return m?.title === true || m?.h1 === true || m?.mainContent === true;
+}
+
 class JavaScriptRenderingAnalyzer {
   /**
    * Analyze JavaScript rendering for a page
@@ -167,8 +178,10 @@ class JavaScriptRenderingAnalyzer {
     if (this.hasSpaPatterns(rawHtml)) {
       info.jsFramework ??= 'SPA (unknown)';
 
-      // Check for SSR/hydration markers
-      if (!this.hasSSRMarkers(rawHtml)) {
+      // Check for SSR/hydration markers. An empty mount point (`<div id="root">` for a widget) on a
+      // server-rendered page is not an SPA without SSR: the page's main content (title, H1, body
+      // text) must be missing from the served HTML.
+      if (!this.hasSSRMarkers(rawHtml) && mainContentNeedsJs(info)) {
         warnings.push({
           message: 'Single Page Application without SSR detected',
           detail: `${info.jsFramework || 'SPA'} detected but no server-side rendering markers found. Consider implementing SSR for better SEO.`,

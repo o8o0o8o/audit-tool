@@ -20,7 +20,7 @@ import {
   WordPressPluginsAnalyzer,
   affectingVulns,
   compareVersions,
-  extractWpPlugins,
+  extractWpPluginsWithPath,
   parseStableTag,
 } from '../lib/analyzers/site-checks/wordpress-plugins';
 import {
@@ -264,12 +264,15 @@ void test('AbandonedScriptDomains: NXDOMAIN registrable domain => HIGH; timeouts
 // ─── WordPress plugins ──────────────────────────────────────────────────────
 
 void test('WordPress helpers', () => {
-  const p = extractWpPlugins([
-    'https://ex.com/wp-content/plugins/contact-form-7/includes/css/styles.css?ver=5.1',
-    'https://ex.com/wp-content/plugins/elementor/assets/a.js',
-    'https://ex.com/wp-content/plugins/elementor/assets/b.js?ver=3.0.0',
-    'https://ex.com/wp-content/themes/x/style.css?ver=1',
-  ]);
+  const { plugins: p } = extractWpPluginsWithPath(
+    [
+      'https://ex.com/wp-content/plugins/contact-form-7/includes/css/styles.css?ver=5.1',
+      'https://ex.com/wp-content/plugins/elementor/assets/a.js',
+      'https://ex.com/wp-content/plugins/elementor/assets/b.js?ver=3.0.0',
+      'https://ex.com/wp-content/themes/x/style.css?ver=1',
+    ],
+    'https://ex.com',
+  );
   assert.deepEqual(
     [...p],
     [

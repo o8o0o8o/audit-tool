@@ -101,6 +101,15 @@ export function resolveResumeAgentic(requested: boolean, pages: Record<string, u
   return restored.some((page) => typeof page === 'object' && page !== null && 'agentic' in page);
 }
 
+/** The robots.txt inputs of the post-crawl checks: rules by user agent and the host the file was served from. */
+export function robotsSiteWideOptions(
+  robots:
+    | { 'user-agent'?: Record<string, { allow: string[]; disallow: string[] }>; metadata?: { servedHost?: string } }
+    | undefined,
+) {
+  return { robotsUserAgents: robots?.['user-agent'], robotsServedHost: robots?.metadata?.servedHost };
+}
+
 /**
  * Every URL the sitemap lists: the list kept from an earlier pass (a resumed
  * run's `sitemaps.allUrls`) plus the entries known now, without repeats.
@@ -567,6 +576,7 @@ class SEOData {
     // Update results with parsed data
     this.#results.robots.sitemaps = result.sitemaps;
     this.#results.robots['user-agent'] = result.userAgents;
+    this.#results.robots.metadata = { servedHost: result.metadata.servedHost };
 
     // Single page: robots.txt is read only to tell whether this page may be crawled. Its own
     // problems, the AI-crawler rules and the other site files (llms.txt, security.txt, ads.txt)
@@ -1015,6 +1025,8 @@ class SEOData {
         sitemapMembership: this.#results.sitemaps?.allUrls,
         sitemapIncomplete,
         singlePage: this.#page !== null,
+        // robots.txt findings are about the site; a single-page audit reads robots.txt only for its page.
+        ...(this.#page ? {} : robotsSiteWideOptions(this.#results.robots)),
         // A sitemap that could not be read left its pages out too.
         sampledCrawl: partialOtherwise || sitemapIncomplete,
         partialOtherwise,
@@ -1041,7 +1053,7 @@ class SEOData {
           this.#results.pageData.pages,
           this.saveError.bind(this),
           {
-            robotsUserAgents: this.#results.robots?.['user-agent'],
+            ...robotsSiteWideOptions(this.#results.robots),
             sitemapUrls: this.#results.sitemaps?.urls ?? {},
             discoveredUrls: Object.keys(this.#results.pageData.incomingLinks ?? {}),
             ...siteProbeRunSettings({ passive: this.#passive, publicProfile: this.#publicProfile }),

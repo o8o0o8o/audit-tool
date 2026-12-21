@@ -68,6 +68,23 @@ claude mcp add --transport http audit-local http://localhost:3000/api/mcp --head
 
 Reset everything: `docker compose down -v && rm -rf .platform`.
 
+### Rules that must hold
+
+- Every core function takes a `Principal` and checks scopes itself.
+- The scan guard runs at start, at dispatch and on a cross-domain redirect.
+- A blocked request is never evidence (`lib/model/scan-quality.ts`).
+- Readers see only `succeeded` audits.
+- Reports open only through `/r/{token}` (sandboxed, no referrer).
+- `PLATFORM_MODE=local` is refused in Vercel production.
+
+### People, production and tests
+
+`yarn --cwd web key:create --name=… --scopes=…` makes an API key; `yarn --cwd web admin:create --email=…` adds a person who logs in to `/internal` (usage per user is at `/internal/usage`; `/internal/mcp` gives them a personal API key inside a prompt for their AI assistant). MCP is at `http://localhost:3000/api/mcp`.
+
+`PLATFORM_MODE=production` (private Blob, workers as runs of `.github/workflows/platform-worker.yml`, GitHub OIDC, a 5-minute tick and daily retention called by `.github/workflows/platform-cron.yml`) runs at `https://audit-tool-focusreactive.vercel.app` since 2026-11-23: §10 has the settings and what is still open, `docs/platform-deploy-guide.md` what was set up; a worker never gets the Blob token, only an upload address per file. The public site (`/`, `/scan/{id}`, `web/lib/core/public.ts`: quick scan or single page behind Turnstile and rate limits, public profile) is on with `PUBLIC_SCANS=on` (production: no bot check for now) or both `TURNSTILE_*` keys.
+
+Platform tests are in `tests/platform/` and need a Postgres: `DATABASE_URL_TEST` (an empty DATABASE_URL_TEST counts as unset; `web/.env.local` is then not read), else `yarn test` (`scripts/run-tests.ts`) starts a throwaway one when `initdb` / `pg_ctl` are installed (`tests/global-setup.ts`); when neither, the platform tests skip (the domain-lock test with the reason). `scripts/build-model.ts <run dir>` builds the model of a run folder. Runs made before the platform are not imported.
+
 ## 3. Where the code goes
 
 ```
@@ -242,8 +259,8 @@ Before 3.1, two pieces of design work that the design doc leaves open:
 
 ## 6. Tests
 
-- Runner: the repo's existing `tsx --test 'tests/**/*.test.ts'`. Platform tests go in `tests/platform/` and import from `web/` by relative path, as `tests/web-*.test.ts` already do.
-- Database: tests need Docker's Postgres. Each test file creates a schema with a random name in `DATABASE_URL_TEST`, runs the migrations into it, and drops it at the end, so files can run in parallel and never see each other's rows. When `DATABASE_URL_TEST` is not set the platform tests are skipped with a message, so `yarn test` still works without Docker. The exception is `tests/platform/prospect-domain-lock.test.ts`: without `DATABASE_URL_TEST` it starts a throwaway local Postgres with `initdb` / `pg_ctl` and runs; it is skipped with the reason only when no local Postgres can be found or started.
+- Runner: `yarn test` runs `scripts/run-tests.ts`, which runs `tests/global-setup.ts` once, then `tsx --test` on `tests/**/*.test.ts` (Node 18+), then tears the setup down. Platform tests go in `tests/platform/` and import from `web/` by relative path, as `tests/web-*.test.ts` already do.
+- Database: tests need Docker's Postgres. Each test file creates a schema with a random name in `DATABASE_URL_TEST`, runs the migrations into it, and drops it at the end, so files can run in parallel and never see each other's rows. When `DATABASE_URL_TEST` is not set (an empty DATABASE_URL_TEST counts as unset, and `web/.env.local` is then not read), `yarn test` starts a throwaway Postgres cluster (`initdb` + `pg_ctl`, as a non-root user) and removes it at the end; with no Postgres installed `yarn test` prints a message and the platform tests are skipped. `tests/platform/prospect-domain-lock.test.ts` also starts a throwaway local Postgres with `initdb` / `pg_ctl` on its own when `DATABASE_URL_TEST` is not set, and is skipped with the reason only when none can be found or started.
 - Time: `core` functions that depend on time take a `now` argument, as `newRunId` does today, so the reaper and expiry tests need no waiting.
 - Workers: most tests use a fake `Dispatcher` that records requests. Three tests start a real worker against a local fixture site (served from `tests/fixtures/`): one clean quick scan, one killed and resumed, one redirecting to a guarded domain. They are slow and carry a `slow` tag.
 - No test reaches the internet.

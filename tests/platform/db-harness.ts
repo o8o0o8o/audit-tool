@@ -1,6 +1,7 @@
 /**
  * Platform test harness: each test file gets a schema of its own in DATABASE_URL_TEST with the
- * migrations applied, and drops it at the end. Without DATABASE_URL_TEST the tests are skipped.
+ * migrations applied, and drops it at the end. Without DATABASE_URL_TEST most
+ * platform tests are skipped, but prospect-domain-lock.test.ts fails.
  */
 import { readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
@@ -8,9 +9,11 @@ import { createTestDb as create, type TestDb } from '../../web/db/test-db';
 
 export type { TestDb };
 
-/** Reads DATABASE_URL_TEST from the environment, else from web/.env.local. */
+/** Reads DATABASE_URL_TEST from the environment, else from web/.env.local. An
+ * empty DATABASE_URL_TEST counts as unset, and web/.env.local is not read then.
+ */
 export function testDatabaseUrl(): string | undefined {
-  if (process.env.DATABASE_URL_TEST) return process.env.DATABASE_URL_TEST;
+  if (process.env.DATABASE_URL_TEST !== undefined) return process.env.DATABASE_URL_TEST || undefined;
   const envFile = path.resolve(__dirname, '../../web/.env.local');
   if (!existsSync(envFile)) return undefined;
   const line = readFileSync(envFile, 'utf8')

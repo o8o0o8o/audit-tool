@@ -24,6 +24,7 @@ const ROUTED = [
   'tests/home-domain-move.test.ts',
   'tests/print-report.test.ts',
   'tests/cli-options.test.ts',
+  'tests/analyzer-false-positives.test.ts',
 ];
 
 const PRODUCTION_LAUNCHES = [

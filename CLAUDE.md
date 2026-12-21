@@ -90,6 +90,52 @@ Theme tokens and how to render the report preview: "Report theme preview" in `do
 
 Per-check rules (severities, what is never a finding): `docs/validation-rules.md`, read the check's section before changing it. A blocked or challenged request is never evidence: a request the site refused (401/403/429/999) or answered with a bot challenge gives no finding and never confirms or refutes one.
 
+## Configuration
+
+### Network Conditions
+
+```javascript
+networkConditions: {
+  slow3g: { download: 500000, upload: 750000, latency: 400 },
+  fast3g: { download: 1500000, upload: 750000, latency: 150 },
+  slow4g: { download: 4000000, upload: 3000000, latency: 100 },
+  normal: { noThrottle: true }
+}
+```
+
+### Viewport
+
+```javascript
+viewport: { width: 414, height: 896 } // Mobile viewport
+```
+
+## Error Handling
+
+### Automatic Restart
+
+If the process crashes (exit 1, a signal, out of memory), `start.ts` restarts it with `--proceed` to resume from the last checkpoint, up to 3 times. Exit 0 (done), 2 (bad arguments or config), 3 (`--ci` score below the threshold), 4 (a `--sites` site failed) and 130 (an interrupt, Ctrl-C; resume it by hand with `--proceed`) end the run; a `--sites` batch is never restarted (`lib/exit-codes.ts`).
+
+### Retry Logic
+
+- Up to 3 attempts per page
+- 30-second timeout per page
+- Failed pages tracked and reported
+
+### Known Errors
+
+- `ERR_TOO_MANY_REDIRECTS`
+- Network timeouts
+- Page load failures
+- Browser crashes
+
+## Limitations
+
+- Chromium browser only
+- Mobile viewport only (414x896)
+- Concurrency: 1-20 pages (default: 5)
+- 30-second timeout per page
+- Maximum 3 retries per URL
+
 ## Git Workflow
 
 Work directly on `main`. **Do not create branches in this repo** — commit to `main`, even when default guidance suggests branching first.

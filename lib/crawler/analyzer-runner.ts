@@ -41,7 +41,7 @@ import { CachingAnalyzer } from '../analyzers/performance/caching-analyzer';
 import { FontLoadingAnalyzer } from '../analyzers/performance/font-loading-analyzer';
 import { ThirdPartyAnalyzer } from '../analyzers/performance/third-party-analyzer';
 import { CriticalPathAnalyzer } from '../analyzers/performance/critical-path-analyzer';
-import { ConnectionTimingAnalyzer } from '../analyzers/performance/connection-timing-analyzer';
+import { ConnectionTimingAnalyzer, ownTtfbOf } from '../analyzers/performance/connection-timing-analyzer';
 
 // Content analyzers
 import { LinkQualityAnalyzer } from '../analyzers/content/link-quality-analyzer';
@@ -294,7 +294,7 @@ export async function runAnalyzers(
       FontLoadingAnalyzer.analyze(chromePage, parsedPage, analyzerRequests, url),
       ThirdPartyAnalyzer.analyze(chromePage, analyzerRequests, url, options.origin),
       CriticalPathAnalyzer.analyze(chromePage, parsedPage, analyzerRequests, pageData.metrics ?? {}, url),
-      ConnectionTimingAnalyzer.analyze(chromePage, analyzerRequests, url, pageData.TTFB),
+      ConnectionTimingAnalyzer.analyze(chromePage, analyzerRequests, url, ownTtfbOf(pageData)),
 
       // Advanced
       PaginationAnalyzer.analyze(chromePage, parsedPage, url, servedHtml),

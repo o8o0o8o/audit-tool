@@ -312,6 +312,13 @@ function getPageSizeCard(
   `;
 }
 
+/** The redirect share of a page's raw TTFB/LCP, under its TTFB cell. */
+function redirectNote(p: PageInfo): string {
+  const redirectTime = p.vitals?.redirectTime as number | undefined;
+  if (!redirectTime) return '';
+  return `<div style="font-size: var(--font-size-xs); font-weight: var(--font-weight-medium); color: var(--color-text-muted);">Redirect ${Math.round(redirectTime)}ms</div>`;
+}
+
 /**
  * Generate slowest pages table
  */
@@ -335,7 +342,7 @@ function getSlowestPagesSection(pagesArray: PageInfo[]) {
         <td style="padding: 8px; border-bottom: 1px solid var(--color-border-default); font-size: var(--font-size-sm); word-break: break-all;">
           <a href="${escapeHtml(p.url)}" target="_blank" style="color: var(--color-link); text-decoration: none;">${escapeHtml(shortUrl)}</a>
         </td>
-        <td style="padding: 8px; border-bottom: 1px solid var(--color-border-default); font-weight: var(--font-weight-semibold); color: ${ttfbColor}; text-align: right;">${p.TTFB}ms</td>
+        <td style="padding: 8px; border-bottom: 1px solid var(--color-border-default); font-weight: var(--font-weight-semibold); color: ${ttfbColor}; text-align: right;">${p.TTFB}ms${redirectNote(p)}</td>
         <td style="padding: 8px; border-bottom: 1px solid var(--color-border-default); font-weight: var(--font-weight-semibold); color: ${lcpColor}; text-align: right;">${p.LCP ? p.LCP + 'ms' : '—'}</td>
         <td style="padding: 8px; border-bottom: 1px solid var(--color-border-default); text-align: right;">${p.CLS ?? '—'}</td>
       </tr>

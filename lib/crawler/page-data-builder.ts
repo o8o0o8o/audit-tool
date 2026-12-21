@@ -11,6 +11,7 @@ import { summariseAxeViolations, type AxeViolationSummary } from '../analyzers/a
 import type { Page as PlaywrightPage } from 'playwright';
 import type { PageInfo, SitemapUrl, Issue, HeadingAnalysis, UrlAnalysis, CodeCoverageData } from '../types';
 import type {
+  BasicTestResult,
   RedirectEntry,
   RequestInfo,
   LinkEntry,
@@ -733,18 +734,35 @@ export function collectLinks(
 }
 
 /**
- * Check Core Web Vitals thresholds
+ * The redirect split of a page's vitals, stored in `pageData.vitals` next to the raw TTFB/FCP/LCP.
+ * Empty when no redirect time was measured, so own values are kept only where they differ.
+ */
+export function redirectVitals(
+  measured: Pick<BasicTestResult, 'redirectTime' | 'redirectTimeSource' | 'ownTTFB' | 'ownFCP' | 'ownLCP'>,
+): Record<string, unknown> {
+  const { redirectTime, redirectTimeSource, ownTTFB, ownFCP, ownLCP } = measured;
+  if (!redirectTime) return {};
+  return { redirectTime, redirectTimeSource, ownTTFB, ownFCP, ownLCP };
+}
+
+/**
+ * Check Core Web Vitals thresholds. TTFB, FCP and LCP are raw (from navigation start); a page
+ * reached through a redirect is judged on its own time, the redirect has its own finding.
  */
 export function checkVitalsThresholds(
   pageData: PageInfo,
   url: string,
-  TTFB: number,
-  FCP: number,
-  LCP: number,
+  rawTTFB: number,
+  rawFCP: number,
+  rawLCP: number,
   CLS: number,
   reportIssue: ReportIssueFn,
 ): void {
   const vitals = pageData.vitals ?? {};
+  const TTFB = (vitals.ownTTFB as number | undefined) ?? rawTTFB;
+  const FCP = (vitals.ownFCP as number | undefined) ?? rawFCP;
+  const LCP = (vitals.ownLCP as number | undefined) ?? rawLCP;
+  const redirectTime = (vitals.redirectTime as number | undefined) ?? 0;
 
   const escapedUrlForVitals = escapeHtml(url);
 
@@ -824,6 +842,7 @@ export function checkVitalsThresholds(
     const { bottleneck, percentages, recommendations, recommendation } = vitals.lcpAnalysis as Record<string, unknown>;
     if (bottleneck && bottleneck !== 'none') {
       const bottleneckNames: Record<string, string> = {
+        redirect: 'Redirect',
         ttfb: 'Server Response (TTFB)',
         resourceDelay: 'Resource Discovery Delay',
         resourceLoad: 'Resource Load Time',
@@ -833,7 +852,7 @@ export function checkVitalsThresholds(
       // percentages may be undefined if memory optimization already ran
       const pct = percentages as Record<string, number> | undefined;
       const breakdown = pct
-        ? `LCP breakdown: TTFB ${pct.ttfb}%, Resource Delay ${pct.resourceDelay}%, Load ${pct.resourceLoad}%, Render ${pct.renderDelay}%. `
+        ? `LCP breakdown: ${pct.redirect ? `Redirect ${pct.redirect}% (${Math.round(redirectTime)}ms), ` : ''}TTFB ${pct.ttfb}%, Resource Delay ${pct.resourceDelay}%, Load ${pct.resourceLoad}%, Render ${pct.renderDelay}%. `
         : '';
       reportIssue(
         `LCP bottleneck: ${bottleneckNames[bottleneck as string] || bottleneck}`,
@@ -1220,7 +1239,9 @@ function stripRedirectChain(pageData: PageInfo): void {
   const rc = pageData.redirectChain;
   if (rc && Array.isArray(rc) && rc.length > 0) {
     pageData.redirectCount = rc.length;
-    pageData.redirectChain = rc.slice(0, 10).map((r: RedirectEntry) => ({ url: r.url, status: r.status }));
+    pageData.redirectChain = rc
+      .slice(0, 10)
+      .map((r: RedirectEntry) => ({ url: r.url, status: r.status, ...(r.timing != null ? { timing: r.timing } : {}) }));
   }
 }
 

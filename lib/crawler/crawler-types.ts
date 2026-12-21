@@ -105,6 +105,8 @@ export interface RequestInfo {
 export interface RedirectEntry {
   url: string;
   status: number | string;
+  /** ms from this hop's request to its redirect response; absent when the browser gave none. */
+  timing?: number;
 }
 
 export interface BasicTestResult {
@@ -121,7 +123,12 @@ export interface BasicTestResult {
   lcpSize?: { width: number; height: number } | null;
   lcpSelector?: string | null;
   lcpRect?: { x: number; y: number; width: number; height: number } | null;
-  lcpSubParts?: { ttfb: number; resourceLoad: number; resourceDelay: number; renderDelay: number };
+  lcpSubParts?: { redirect?: number; ttfb: number; resourceLoad: number; resourceDelay: number; renderDelay: number };
+  redirectTime?: number;
+  redirectTimeSource?: 'nav' | 'hops' | 'estimate';
+  ownTTFB?: number;
+  ownFCP?: number;
+  ownLCP?: number;
   clsEntries?: unknown[];
   clsLargestShift?: number | null;
   clsShiftCount?: number;

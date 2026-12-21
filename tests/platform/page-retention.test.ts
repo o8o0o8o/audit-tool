@@ -130,7 +130,7 @@ void test(
       for (const id of [recent, running]) assert.deepEqual(await state(files.store, id), { ...fresh, droppedAt: null });
 
       // The report of such an audit is the HTML the run stored: nothing is rendered from no pages.
-      assert.equal(await renderReportHtml(t.db, files.store, old), null);
+      assert.equal(await renderReportHtml(t.db, files.store, old, { internal: true }), null);
 
       // A second run finds nothing; the whole retention step reports the count.
       assert.equal(await dropOldPageData(t.db, files.store, { now: NOW }), 0);

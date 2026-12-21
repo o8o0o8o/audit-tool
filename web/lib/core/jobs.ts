@@ -233,9 +233,10 @@ export async function registerJob(
         sql`${artifacts.deletedAt} is null`,
       ),
     );
+  // One stored PDF per audit is served to every report link, public ones too: never the internal view (History).
   const fresh =
     job.kind === 'report_print_pdf' && files
-      ? await renderPrintReportHtml(db, files, job.auditId).catch(() => null)
+      ? await renderPrintReportHtml(db, files, job.auditId, { internal: false }).catch(() => null)
       : null;
   if (!fresh && job.kind === 'report_print_pdf' && (await findArtifactByKind(db, job.auditId, src.pdf))) {
     await db.update(jobs).set({ status: 'failed', finishedAt: new Date() }).where(eq(jobs.id, job.id));

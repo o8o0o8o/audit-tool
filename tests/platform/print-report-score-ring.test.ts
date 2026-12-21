@@ -21,8 +21,8 @@ after(async () => {
 
 void test('score ring matches the dashboard', { skip: SKIP_DB }, async () => {
   const id = await loadedAuditWithPrintReport(t.db, files.store, 'ring.example');
-  const dashboard = await renderReportHtml(t.db, files.store, id);
-  const print = await renderPrintReportHtml(t.db, files.store, id);
+  const dashboard = await renderReportHtml(t.db, files.store, id, { internal: true });
+  const print = await renderPrintReportHtml(t.db, files.store, id, { internal: true });
   assert.ok(dashboard, 'the dashboard renders');
   assert.ok(print, 'the print report renders');
   const score = dashboardScore(dashboard);

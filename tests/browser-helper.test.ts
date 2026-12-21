@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { suppliedBrowserPath } from './helpers/browser';
 
 const TESTS = __dirname;
 const ROOT = path.join(TESTS, '..');
@@ -46,10 +47,28 @@ void test('every test file that needs Chromium imports the browser helper', () =
   assert.deepEqual(ROUTED.filter((file) => !/from '\.\/helpers\/browser'/.test(read(file))), []);
 });
 
-void test('the helper uses the browser the environment supplies', () => {
-  const src = read('tests/helpers/browser.ts');
-  assert.match(src, /CHROME_PATH/);
-  assert.match(src, /PUPPETEER_EXECUTABLE_PATH/);
+void test('suppliedBrowserPath prefers CHROME_PATH, then PUPPETEER_EXECUTABLE_PATH, and treats empty as unset', () => {
+  const saved = { CHROME_PATH: process.env.CHROME_PATH, PUPPETEER_EXECUTABLE_PATH: process.env.PUPPETEER_EXECUTABLE_PATH };
+  const setEnv = (chrome: string | undefined, puppeteer: string | undefined) => {
+    for (const [key, value] of [['CHROME_PATH', chrome], ['PUPPETEER_EXECUTABLE_PATH', puppeteer]] as const) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  };
+  try {
+    setEnv('/chrome', '/puppeteer');
+    assert.equal(suppliedBrowserPath(), '/chrome');
+    setEnv(undefined, '/puppeteer');
+    assert.equal(suppliedBrowserPath(), '/puppeteer');
+    setEnv('', '/puppeteer');
+    assert.equal(suppliedBrowserPath(), '/puppeteer');
+    setEnv('', '');
+    assert.equal(suppliedBrowserPath(), undefined);
+    setEnv(undefined, undefined);
+    assert.equal(suppliedBrowserPath(), undefined);
+  } finally {
+    setEnv(saved.CHROME_PATH, saved.PUPPETEER_EXECUTABLE_PATH);
+  }
 });
 
 void test('production launches pass no option the supplied browser cannot apply', () => {

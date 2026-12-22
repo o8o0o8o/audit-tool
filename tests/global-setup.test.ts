@@ -38,3 +38,21 @@ void test('domain-lock test runs against a throwaway Postgres when DATABASE_URL_
   }
   assert.match(output, /\bpass 3\b/);
 });
+
+void test('a DATABASE_URL_TEST on this machine that nothing answers falls back to a throwaway Postgres', () => {
+  const res = spawnSync(
+    process.execPath,
+    ['--import', 'tsx', 'scripts/run-tests.ts', 'tests/platform/sites.test.ts'],
+    // Port 1 is reserved, so nothing listens there.
+    { encoding: 'utf8', env: env({ DATABASE_URL_TEST: 'postgres://audit:audit@localhost:1/audit_test' }) },
+  );
+  const output = res.stdout + res.stderr;
+  assert.match(output, /DATABASE_URL_TEST takes no login/);
+  if (fallback) {
+    assert.match(output, fallback);
+    return;
+  }
+  assert.equal(res.status, 0, output);
+  assert.match(output, /\bfail 0\b/);
+  assert.match(output, /\bskipped 0\b/);
+});

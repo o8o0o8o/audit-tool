@@ -1,6 +1,7 @@
 /**
- * Runs once before the test files. Without DATABASE_URL_TEST it starts a throwaway Postgres cluster
- * (initdb + pg_ctl) so the platform tests run, and sets DATABASE_URL_TEST for every test file.
+ * Runs once before the test files. Without DATABASE_URL_TEST, or when it names a database on this machine
+ * that takes no login (Docker is off, another project holds the port), it starts a throwaway Postgres
+ * cluster (initdb + pg_ctl) so the platform tests run, and sets DATABASE_URL_TEST for every test file.
  */
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -8,6 +9,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { whyNoLogin } from '../web/db/test-db';
 import { testDatabaseUrl } from './platform/db-harness';
 
 const START_ATTEMPTS = 3;
@@ -81,9 +83,22 @@ async function startCluster(password: string): Promise<number> {
   }
 }
 
+function isLocal(url: string): boolean {
+  try {
+    return ['localhost', '127.0.0.1', '[::1]'].includes(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+}
+
 export async function globalSetup(): Promise<void> {
   process.env.AUDIT_TEST_GLOBAL_SETUP = '1';
-  if (testDatabaseUrl()) return;
+  const url = testDatabaseUrl();
+  if (url) {
+    const why = isLocal(url) ? await whyNoLogin(url) : null;
+    if (!why) return;
+    console.log(`Platform tests: DATABASE_URL_TEST takes no login (${why}); trying a throwaway Postgres instead`);
+  }
   if (!onPath('initdb') || !onPath('pg_ctl')) {
     console.log('Platform tests: install Postgres (initdb/pg_ctl) or set DATABASE_URL_TEST');
     return;

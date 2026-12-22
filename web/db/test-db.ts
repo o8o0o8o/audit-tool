@@ -13,6 +13,21 @@ export interface TestDb {
   close(): Promise<void>;
 }
 
+/** Why the database does not take a login, or null when it does. */
+export async function whyNoLogin(url: string): Promise<string | null> {
+  let client: pg.Client | undefined;
+  try {
+    client = new pg.Client({ connectionString: url, connectionTimeoutMillis: 5000 });
+    await client.connect();
+    return null;
+  } catch (err) {
+    const { code, message } = err as Error & { code?: string };
+    return message || code || 'no answer';
+  } finally {
+    await client?.end().catch(() => undefined);
+  }
+}
+
 export async function createTestDb(url: string): Promise<TestDb> {
   const schemaName = `t_${randomBytes(6).toString('hex')}`;
   await runMigrations(url, schemaName);
